@@ -133,8 +133,12 @@ func (a *Adapter) ToProvider(spec contracts.InboundSpec) (NativeInbound, error) 
 
 	// Build base inbound config
 	// Note: xray expects port as string for gRPC API
+	nativeProtocol := spec.Protocol.String()
+	if spec.Protocol == contracts.ProtocolSOCKS5 {
+		nativeProtocol = "socks"
+	}
 	native := map[string]interface{}{
-		"protocol": spec.Protocol.String(),
+		"protocol": nativeProtocol,
 		"port":     fmt.Sprintf("%d", spec.Port),
 		"tag":      spec.Tag,
 	}
@@ -278,6 +282,9 @@ func (a *Adapter) FromProvider(native NativeInbound) (contracts.InboundSpec, Unm
 
 	protocolStr, _ := inMap["protocol"].(string)
 	protocol := contracts.Protocol(protocolStr)
+	if protocolStr == "socks" {
+		protocol = contracts.ProtocolSOCKS5
+	}
 
 	// Create spec with Extensions for xray-specific fields
 	extensions := make(map[string]any)

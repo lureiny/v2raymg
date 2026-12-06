@@ -28,9 +28,9 @@ pkg/
   proxy/                   # 代理核心(原 proxyrefactor,现为主干)
     core/
       chain/               # 链式代理后端 URI 解析/安全策略(Plan A)/脱敏与 mihomo/xray 出站渲染
-      contracts/           # 领域模型(InboundSpec/InboundType/InboundMeta/UserSpec/ContainerModel/Protocol)
-      container/           # Container 抽象(Manager/Registry/Factory + ChainCapable/InboundTagUpdater/InboundMetaProvider)
-      inbound/             # Inbound 抽象
+      contracts/           # 领域模型(InboundSpec/InboundType/InboundMeta/UserSpec/ContainerModel/Protocol/NormalizeContainerType)
+      container/           # Container 抽象(Manager/Registry/Factory + ChainCapable/InboundTagUpdater/InboundMetaProvider + GetInboundDetail/ListInboundDetails)
+      inbound/             # Inbound 抽象(Inbound/TransportSecurityProvider/Detail/BuildDetail/SanitizeDetailJSONForMCP)
       subscription/        # 订阅核心(codec + converter:clash/surge/qv2ray)
     containers/
       xray/                # xray 实现(exec + grpc + adapter + profilegen + updater)
@@ -171,6 +171,10 @@ Makefile                   # build / build-full (full_dns tag) / proto
       - **启动顺序与本地接线不变量(`cmd/server.go`)**:`initClusterSync` 必须在调用 `userMgr.EnableClusterSync` **之前**将 `DefaultGroup` 播种进空 `local_node_groups` 并随后 `BackfillClusterFields()`,否则 `cachedNodeGroups` 为空导致首启 Layer 1 Fail-Open;同时 `httpServer` 显式调用 `httpServer.SetContainerMgr(containerMgr)`,确保本地 `AuthHysteria2` 两层 tag 门控不依赖 RPC 全局单例回退。
       - **UDP 轮转与端口回收不变量(`pkg/proxy/usermanager/usermanager.go`)**:`RotateUserPortForInbound` 重建 `tmpRule` 与 `finalRule` 时必须保留 `Network`、`ListenStack`、`UDPSessionIdleSec`(防止 `hy2`/`tuic` 端口轮转后退化为纯 TCP 断流);`ReleaseInboundPorts` 同步清理对应 `BindPorts` 与 `PortMappings`,防止后端端口复用命中旧映射。
     - **运行期免重启改签与订阅防重名**:`PUT /api/inbounds/tags`(MCP `set_inbound_tags` / gRPC `SetInboundAccessTags`)支持跨节点、跨全 4 容器在锁内原子更新内存与 SQLite(写库失败回滚内存),不重启代理进程且不断开仍合法用户的连接,并立即触发双向 `reconcileUsersForInbound`。链式入站订阅显示名直接使用 `remark` 或 `chain_uri` 后端代理名(不拼前置节点名,均为空回退 `tag`),直连入站为 `<NodeName>` 或 `<NodeName>-<remark>`;所有客户端格式(`Clash`/`Surge`/`Qv2ray`/`Common` Base64)统一输出 `🌿 <PROTO>_<Name>`(协议全大写,外部订阅 `ext_sub` 保留原名),发生重名时对全部重复项按 `_01`/`_02`/`_03` 去重。
+13. **全容器统一 Inbound 详情查询与 MCP 凭据脱敏(`GET /api/inbound` / `get_inbound`)**:
+    - **多态聚合查询**:`EndNodeServer.GetInbound` 不再硬编码 `xray`,统一通过 `ContainerMgr.GetInboundDetail(tag, "", chain.SummarizeURI)`(指定 `tag` 时按升序 `Types()` 跨容器查找并传播 `ToNative()` 错误)与 `ContainerMgr.ListInboundDetails("", chain.SummarizeURI)`(空 `tag` 时按 `(container, tag)` 确定性排序输出非 nil `[]*inbound.Detail`)返回统一 `inbound.Detail` JSON。
+    - **无白名单容器归一化与过滤**:`contracts.NormalizeContainerType` 仅做空白裁剪、小写及 `"hysteria2"` → `"hysteria"` 别名映射,保留任意未来容器名(零硬编码白名单)。HTTP/MCP `GET /api/inbound` 将 `container=""` 或 `"all"` 视为无过滤(查询全部容器);非空过滤时,指定 `src_tag` 若命中其他容器则将该节点记入 `failedList`(全部失败返回 500 / MCP `IsError: true`),未指定 `src_tag` 则按 `container` 过滤数组(无匹配返回 `"[]"`),并兼容缺少 `"container"` 字段的旧版 `xray` 响应。
+    - **HTTP 原样 vs MCP 脱敏**:`inbound.BuildDetail` 对扩展字段深拷贝并无条件剥离 `chain_uri`/`chain_outbound_uri`(hysteria `ToNative()` 亦不输出 `traffic_stats_secret`),HTTP Admin `GET /api/inbound` 原样返回 `Detail` 便于排障;MCP `get_inbound` 通过 `MCPSanitize` 调用 `inbound.SanitizeDetailJSONForMCP` 深拷贝并递归将 `password`/`psk`/`privateKey`/`private_key`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 非空值脱敏为 `"[REDACTED]"`。
 
 > **新增 container 必读** — `docs/container-design-principles.md` 把上述 #1/#3/#4/#5 落成三条可操作的 container 开发原则,并给出"底层是否支持多 inbound / 是否有运行时 API"的适配模式矩阵(A/B/C)。接入新代理内核前必须读完并在设计文档里声明模式。
 

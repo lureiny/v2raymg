@@ -826,6 +826,178 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			t.Errorf("GET /api/inbounds[%s] unexpected direct item: %+v", nodeA.name, *foundDirect)
 		}
 
+		// 4b. Multi-container GET /api/inbound inspection (HTTP Admin verbatim + filter + mismatch rejection).
+		t.Run("get_inbound_multi_container_http", func(t *testing.T) {
+			type detailShape struct {
+				Container     string         `json:"container"`
+				Tag           string         `json:"tag"`
+				Protocol      string         `json:"protocol"`
+				Port          uint32         `json:"port"`
+				ListenAddr    string         `json:"listen_addr"`
+				Transport     string         `json:"transport"`
+				Security      string         `json:"security"`
+				InboundType   string         `json:"inbound_type"`
+				AccessTags    []string       `json:"access_tags"`
+				Remark        string         `json:"remark"`
+				ChainProtocol string         `json:"chain_protocol"`
+				ChainTarget   string         `json:"chain_target"`
+				Extensions    map[string]any `json:"extensions"`
+				Native        map[string]any `json:"native"`
+			}
+
+			checkNoRawLeaks := func(raw string) {
+				t.Helper()
+				if strings.Contains(raw, chainSecret) || strings.Contains(raw, "chainuser") {
+					t.Fatalf("SECURITY: GET /api/inbound leaked raw chain_uri credential: %s", truncate(raw, 600))
+				}
+				if strings.Contains(raw, "chain_uri") || strings.Contains(raw, "chain_outbound_uri") {
+					t.Fatalf("SECURITY: GET /api/inbound exposed raw chain_uri field: %s", truncate(raw, 600))
+				}
+				if strings.Contains(raw, "traffic_stats_secret") {
+					t.Fatalf("SECURITY: GET /api/inbound exposed traffic_stats_secret: %s", truncate(raw, 600))
+				}
+			}
+
+			// 4b-1: Empty src_tag + empty/all container returns all containers across all 3 nodes.
+			for _, containerParam := range []string{"", "all"} {
+				params := url.Values{"target": {"all"}}
+				if containerParam != "" {
+					params.Set("container", containerParam)
+				}
+				code, body, err := nodeB.apiGet("/api/inbound", params)
+				requireOK(t, fmt.Sprintf("GET /api/inbound?target=all&container=%s", containerParam), code, body, err)
+				checkNoRawLeaks(string(body))
+
+				var byNode map[string]string
+				if err := json.Unmarshal(body, &byNode); err != nil {
+					t.Fatalf("decode GET /api/inbound node map: %v (body=%s)", err, truncate(string(body), 600))
+				}
+				for _, nodeName := range c.nodeNames() {
+					rawNodeJSON, ok := byNode[nodeName]
+					if !ok {
+						t.Fatalf("GET /api/inbound missing node %q", nodeName)
+					}
+					var items []detailShape
+					if err := json.Unmarshal([]byte(rawNodeJSON), &items); err != nil {
+						t.Fatalf("decode GET /api/inbound[%s] array: %v (json=%s)", nodeName, err, truncate(rawNodeJSON, 600))
+					}
+					seen := map[string]detailShape{}
+					for _, it := range items {
+						seen[it.Container+":"+it.Tag] = it
+					}
+					if ch, ok := seen["mihomo:"+sharedChainTag]; !ok {
+						t.Errorf("node %s missing mihomo chain inbound %s", nodeName, sharedChainTag)
+					} else if ch.ChainProtocol != "socks5" || ch.ChainTarget != "203.0.113.10:1080" || ch.InboundType != "chain" {
+						t.Errorf("node %s unexpected mihomo chain detail: %+v", nodeName, ch)
+					}
+					if sn, ok := seen["snell:snell-default"]; !ok {
+						t.Errorf("node %s missing snell-default", nodeName)
+					} else if psk, _ := sn.Native["psk"].(string); psk == "" || psk == "[REDACTED]" {
+						t.Errorf("HTTP Admin GET /api/inbound[%s] should keep verbatim snell psk, got %q", nodeName, psk)
+					}
+					if _, ok := seen["hysteria:hysteria-default"]; !ok {
+						t.Errorf("node %s missing hysteria-default", nodeName)
+					}
+					if nodeName == nodeA.name {
+						if _, ok := seen["mihomo:"+directTagged]; !ok {
+							t.Errorf("nodeA missing mihomo direct inbound %s", directTagged)
+						}
+					}
+				}
+			}
+
+			// 4b-2: Container filters with empty src_tag (mihomo, snell, hysteria2->hysteria, xray).
+			for _, tc := range []struct {
+				param      string
+				wantCT     string
+				requireTag string
+			}{
+				{"mihomo", "mihomo", sharedChainTag},
+				{"snell", "snell", "snell-default"},
+				{"hysteria2", "hysteria", "hysteria-default"},
+				{"xray", "xray", ""},
+			} {
+				code, body, err := nodeA.apiGet("/api/inbound", url.Values{
+					"target":    {nodeA.name},
+					"container": {tc.param},
+				})
+				requireOK(t, fmt.Sprintf("GET /api/inbound?container=%s", tc.param), code, body, err)
+				checkNoRawLeaks(string(body))
+
+				var byNode map[string]string
+				if err := json.Unmarshal(body, &byNode); err != nil {
+					t.Fatalf("decode filtered GET /api/inbound(%s): %v", tc.param, err)
+				}
+				var items []detailShape
+				if err := json.Unmarshal([]byte(byNode[nodeA.name]), &items); err != nil {
+					t.Fatalf("decode filtered array(%s): %v (raw=%s)", tc.param, err, byNode[nodeA.name])
+				}
+				foundRequired := tc.requireTag == ""
+				for _, it := range items {
+					if it.Container != tc.wantCT {
+						t.Errorf("filter container=%q returned unexpected item container=%q", tc.param, it.Container)
+					}
+					if it.Tag == tc.requireTag {
+						foundRequired = true
+					}
+				}
+				if !foundRequired {
+					t.Errorf("filter container=%q missing expected tag %q in %+v", tc.param, tc.requireTag, items)
+				}
+			}
+
+			// 4b-3: Lookup by src_tag without container and with matching container.
+			for _, containerParam := range []string{"", "mihomo"} {
+				params := url.Values{"target": {nodeA.name}, "src_tag": {sharedChainTag}}
+				if containerParam != "" {
+					params.Set("container", containerParam)
+				}
+				code, body, err := nodeA.apiGet("/api/inbound", params)
+				requireOK(t, "GET /api/inbound by src_tag", code, body, err)
+				checkNoRawLeaks(string(body))
+
+				var byNode map[string]string
+				if err := json.Unmarshal(body, &byNode); err != nil {
+					t.Fatalf("decode by-tag response: %v", err)
+				}
+				var det detailShape
+				if err := json.Unmarshal([]byte(byNode[nodeA.name]), &det); err != nil {
+					t.Fatalf("decode detail object: %v (raw=%s)", err, byNode[nodeA.name])
+				}
+				if det.Container != "mihomo" || det.Tag != sharedChainTag || det.ChainProtocol != "socks5" || det.ChainTarget != "203.0.113.10:1080" {
+					t.Errorf("unexpected single Detail: %+v", det)
+				}
+				// Verify HTTP Admin keeps verbatim mihomo credential in native.
+				rawNative, _ := json.Marshal(det.Native)
+				if strings.Contains(string(rawNative), "[REDACTED]") {
+					t.Errorf("HTTP Admin GET /api/inbound must not redact native credentials: %s", string(rawNative))
+				}
+			}
+
+			// 4b-4: Container mismatch rejection when src_tag belongs to another container.
+			code, body, err := nodeA.apiGet("/api/inbound", url.Values{
+				"target":    {nodeA.name},
+				"src_tag":   {sharedChainTag},
+				"container": {"xray"},
+			})
+			if err != nil {
+				t.Fatalf("GET /api/inbound mismatch transport err: %v", err)
+			}
+			if code != http.StatusInternalServerError {
+				t.Fatalf("GET /api/inbound mismatch status=%d, want 500 (body=%s)", code, truncate(string(body), 400))
+			}
+			var mismatchEnv struct {
+				Code int    `json:"code"`
+				Msg  string `json:"msg"`
+			}
+			if err := json.Unmarshal(body, &mismatchEnv); err != nil {
+				t.Fatalf("decode mismatch envelope: %v (body=%s)", err, truncate(string(body), 400))
+			}
+			if !strings.Contains(mismatchEnv.Msg, `belongs to container "mihomo", not "xray"`) {
+				t.Errorf("expected mismatch message, got: %+v", mismatchEnv)
+			}
+		})
+
 		// 5. Dynamic PUT /api/inbounds/tags across cluster nodes.
 		code, body, err = nodeA.apiPut("/api/inbounds/tags", map[string]any{
 			"target":      "all",
@@ -1221,7 +1393,29 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			t.Errorf("SECURITY: MCP list_inbounds leaked raw chain_uri credential: %s", truncate(inboundsText, 800))
 		}
 
-		// get_inbound graceful handling + validation error mapping to IsError=true.
+		// get_inbound multi-container query, container filter, mismatch rejection, and MCP redaction vs HTTP verbatim.
+		httpSnellCode, httpSnellBody, httpSnellErr := nodeA.apiGet("/api/inbound", url.Values{
+			"target":    {nodeA.name},
+			"src_tag":   {"snell-default"},
+			"container": {"snell"},
+		})
+		requireOK(t, "HTTP GET /api/inbound snell-default", httpSnellCode, httpSnellBody, httpSnellErr)
+		var httpSnellMap map[string]string
+		if err := json.Unmarshal(httpSnellBody, &httpSnellMap); err != nil {
+			t.Fatalf("decode HTTP snell-default map: %v", err)
+		}
+		var httpSnellDetail struct {
+			Native map[string]any `json:"native"`
+		}
+		if err := json.Unmarshal([]byte(httpSnellMap[nodeA.name]), &httpSnellDetail); err != nil {
+			t.Fatalf("decode HTTP snell-default detail: %v", err)
+		}
+		realSnellPSK, _ := httpSnellDetail.Native["psk"].(string)
+		if realSnellPSK == "" || realSnellPSK == "[REDACTED]" {
+			t.Fatalf("expected non-empty verbatim snell psk from HTTP GET /api/inbound, got %q", realSnellPSK)
+		}
+
+		// Missing tag -> IsError=true.
 		res, err = adminSess.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "get_inbound",
 			Arguments: map[string]any{"target": nodeA.name, "src_tag": "e2e-nonexistent"},
@@ -1229,18 +1423,118 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		if err != nil {
 			t.Fatalf("admin CallTool get_inbound transport/protocol error: %v", err)
 		}
-		if txt := extractE2EMCPText(t, res); txt == "" {
-			t.Errorf("get_inbound returned empty text content")
+		if !res.IsError {
+			t.Errorf("get_inbound(e2e-nonexistent) expected IsError=true, got: %s", extractE2EMCPText(t, res))
 		}
+
+		type mcpDetailShape struct {
+			Container     string         `json:"container"`
+			Tag           string         `json:"tag"`
+			InboundType   string         `json:"inbound_type"`
+			ChainProtocol string         `json:"chain_protocol"`
+			ChainTarget   string         `json:"chain_target"`
+			Native        map[string]any `json:"native"`
+		}
+
+		// Empty src_tag & empty container -> returns all containers across all 3 nodes with secrets redacted.
 		res, err = adminSess.CallTool(ctx, &mcp.CallToolParams{
 			Name:      "get_inbound",
-			Arguments: map[string]any{"container": "snell"},
+			Arguments: map[string]any{},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("admin CallTool get_inbound() failed: err=%v res=%+v", err, res)
+		}
+		allGetInbText := extractE2EMCPText(t, res)
+		if strings.Contains(allGetInbText, "super-secret-chain-pw-9988") ||
+			strings.Contains(allGetInbText, "chainuser") ||
+			strings.Contains(allGetInbText, "chain_uri") ||
+			strings.Contains(allGetInbText, "chain_outbound_uri") ||
+			strings.Contains(allGetInbText, "traffic_stats_secret") {
+			t.Errorf("SECURITY: MCP get_inbound leaked forbidden secret/field: %s", truncate(allGetInbText, 800))
+		}
+		if strings.Contains(allGetInbText, realSnellPSK) {
+			t.Errorf("SECURITY: MCP get_inbound leaked plaintext snell psk %q", realSnellPSK)
+		}
+		var allMCPMap map[string]string
+		if err := json.Unmarshal([]byte(allGetInbText), &allMCPMap); err != nil {
+			t.Fatalf("decode MCP get_inbound() node map: %v (text=%s)", err, truncate(allGetInbText, 600))
+		}
+		for _, wantNode := range c.nodeNames() {
+			var items []mcpDetailShape
+			if err := json.Unmarshal([]byte(allMCPMap[wantNode]), &items); err != nil {
+				t.Fatalf("decode MCP get_inbound()[%s]: %v (json=%s)", wantNode, err, truncate(allMCPMap[wantNode], 600))
+			}
+			seen := map[string]mcpDetailShape{}
+			for _, it := range items {
+				seen[it.Container+":"+it.Tag] = it
+			}
+			if ch, ok := seen["mihomo:"+sharedChainTag]; !ok || ch.ChainProtocol != "socks5" || ch.ChainTarget != "203.0.113.10:1080" {
+				t.Errorf("MCP get_inbound()[%s] missing/invalid %s: %+v", wantNode, sharedChainTag, ch)
+			}
+			if sn, ok := seen["snell:snell-default"]; !ok || sn.Native["psk"] != "[REDACTED]" {
+				t.Errorf("MCP get_inbound()[%s] expected redacted snell psk, got %+v", wantNode, sn)
+			}
+			if _, ok := seen["hysteria:hysteria-default"]; !ok {
+				t.Errorf("MCP get_inbound()[%s] missing hysteria-default", wantNode)
+			}
+		}
+
+		// container="snell" succeeds and redacts psk.
+		res, err = adminSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "get_inbound",
+			Arguments: map[string]any{"target": nodeA.name, "container": "snell"},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("admin CallTool get_inbound(snell) failed: err=%v res=%+v", err, res)
+		}
+		snellMCPText := extractE2EMCPText(t, res)
+		if strings.Contains(snellMCPText, realSnellPSK) {
+			t.Errorf("SECURITY: MCP get_inbound(snell) leaked plaintext psk %q", realSnellPSK)
+		}
+		var snellMCPMap map[string]string
+		if err := json.Unmarshal([]byte(snellMCPText), &snellMCPMap); err != nil {
+			t.Fatalf("decode MCP get_inbound(snell) map: %v (text=%s)", err, truncate(snellMCPText, 600))
+		}
+		var snellItems []mcpDetailShape
+		if err := json.Unmarshal([]byte(snellMCPMap[nodeA.name]), &snellItems); err != nil {
+			t.Fatalf("decode MCP get_inbound(snell)[%s]: %v (json=%s)", nodeA.name, err, truncate(snellMCPMap[nodeA.name], 600))
+		}
+		if len(snellItems) != 1 || snellItems[0].Container != "snell" || snellItems[0].Tag != "snell-default" || snellItems[0].Native["psk"] != "[REDACTED]" {
+			t.Errorf("MCP get_inbound(snell) unexpected items: %+v", snellItems)
+		}
+
+		// container="hysteria2" alias normalizes to "hysteria".
+		res, err = adminSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "get_inbound",
+			Arguments: map[string]any{"target": nodeA.name, "container": "hysteria2"},
+		})
+		if err != nil || res.IsError {
+			t.Fatalf("admin CallTool get_inbound(hysteria2) failed: err=%v res=%+v", err, res)
+		}
+		hyMCPText := extractE2EMCPText(t, res)
+		var hyMCPMap map[string]string
+		if err := json.Unmarshal([]byte(hyMCPText), &hyMCPMap); err != nil {
+			t.Fatalf("decode MCP get_inbound(hysteria2) map: %v (text=%s)", err, truncate(hyMCPText, 600))
+		}
+		var hyItems []mcpDetailShape
+		if err := json.Unmarshal([]byte(hyMCPMap[nodeA.name]), &hyItems); err != nil {
+			t.Fatalf("decode MCP get_inbound(hysteria2)[%s]: %v (json=%s)", nodeA.name, err, truncate(hyMCPMap[nodeA.name], 600))
+		}
+		if len(hyItems) != 1 || hyItems[0].Container != "hysteria" || hyItems[0].Tag != "hysteria-default" {
+			t.Errorf("MCP get_inbound(hysteria2) unexpected items: %+v", hyItems)
+		}
+
+		// Container mismatch rejection on src_tag -> IsError=true.
+		res, err = adminSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "get_inbound",
+			Arguments: map[string]any{"target": nodeA.name, "src_tag": sharedChainTag, "container": "xray"},
 		})
 		if err != nil {
-			t.Fatalf("admin CallTool get_inbound(snell) protocol error: %v", err)
+			t.Fatalf("admin CallTool get_inbound mismatch protocol error: %v", err)
 		}
-		if !res.IsError {
-			t.Errorf("get_inbound(snell) expected IsError=true, got success: %s", extractE2EMCPText(t, res))
+		if !res.IsError || !strings.Contains(extractE2EMCPText(t, res), `belongs to container "mihomo", not "xray"`) {
+			t.Errorf("get_inbound mismatch expected IsError=true with belongs-to message, got isErr=%v text=%s",
+				res.IsError, extractE2EMCPText(t, res))
 		}
 
 		// list_certs across all 3 nodes.

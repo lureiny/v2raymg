@@ -9,6 +9,8 @@
 //   - Stats: traffic statistics
 package contracts
 
+import "strings"
+
 // Protocol represents the proxy protocol type.
 type Protocol string
 
@@ -60,9 +62,9 @@ const (
 	TransportHTTPUpgrade Transport = "httpupgrade"
 	TransportXHTTP       Transport = "xhttp"
 	TransportSplitHTTP   Transport = "splithttp"
-	TransportMKCP        Transport = "mkcp"  // legacy, not supported in FastAdd
-	TransportQUIC        Transport = "quic"  // legacy, not supported in FastAdd
-	TransportHTTP        Transport = "http"  // legacy, removed from xray-core
+	TransportMKCP        Transport = "mkcp" // legacy, not supported in FastAdd
+	TransportQUIC        Transport = "quic" // legacy, not supported in FastAdd
+	TransportHTTP        Transport = "http" // legacy, removed from xray-core
 )
 
 // AllTransports returns all supported transports.
@@ -132,6 +134,17 @@ func (c ContainerType) IsValid() bool {
 }
 
 func (c ContainerType) String() string { return string(c) }
+
+// NormalizeContainerType trims whitespace, lowercases raw, and maps the legacy
+// alias "hysteria2" to ContainerHysteria while preserving any other trimmed
+// lowercase container name without a hardcoded whitelist.
+func NormalizeContainerType(raw string) ContainerType {
+	normalized := strings.ToLower(strings.TrimSpace(raw))
+	if normalized == "hysteria2" {
+		return ContainerHysteria
+	}
+	return ContainerType(normalized)
+}
 
 // ValidateCombination checks whether a (Protocol, Transport, Security) triple
 // is generally valid. Provider-specific restrictions are handled by InboundAdapter.

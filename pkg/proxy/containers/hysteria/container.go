@@ -2,7 +2,6 @@ package hysteria
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -31,7 +30,7 @@ type HysteriaContainer struct {
 	*container.BaseContainer
 	cfg      HysteriaConfig
 	httpPort int // v2raymg HTTP server port, used for auth callback
-	inbound  inbound.Inbound
+	inbound  *HysteriaInbound
 	runner   *process.Runner
 	userMgr  *usermanager.UserManager
 	// userEventCh is created once in NewHysteriaContainer and never closed
@@ -208,6 +207,9 @@ func NewHysteriaContainer(cfg HysteriaConfig, opts ...HysteriaOption) (*Hysteria
 	for _, opt := range opts {
 		opt(hc)
 	}
+	if hc.cfg.Domain == "" && hc.cfg.Host != "" {
+		hc.cfg.Domain = hc.cfg.Host
+	}
 	hc.BaseContainer = container.NewBaseContainer(contracts.ContainerHysteria, &hysteriaHooks{c: hc})
 
 	// The port is fixed by container config (never drawn), so this container
@@ -217,15 +219,7 @@ func NewHysteriaContainer(cfg HysteriaConfig, opts ...HysteriaOption) (*Hysteria
 	// earlier container's user forward ports from taking it. Claiming again
 	// here would collide with our own earlier claim and be indistinguishable
 	// from a real conflict.
-	hc.inbound = inbound.NewDefaultInbound(
-		defaultInboundTag,
-		contracts.ProtocolHysteria2,
-		uint32(cfg.Port),
-	)
-	// The hysteria process binds loopback only (see process.go's generateConfigFile);
-	// reflect that in the inbound metadata so upstream consumers don't get misled by
-	// cfg.Listen, which is now just a persisted configuration hint.
-	hc.inbound.(*inbound.DefaultInbound).SetListenAddr("127.0.0.1")
+	hc.inbound = hc.buildInboundLocked()
 
 	// Subscribe to user events via pub/sub channel
 	if hc.userMgr != nil {
@@ -365,23 +359,33 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 	}
 }
 
+// buildInboundLocked creates a HysteriaInbound reflecting the current container
+// config, httpPort, and Layer 2 visibility state. Caller must hold hc.mu (or
+// be in single-threaded construction).
+func (hc *HysteriaContainer) buildInboundLocked() *HysteriaInbound {
+	return NewHysteriaInboundFromConfig(
+		hc.cfg,
+		hc.httpPort,
+		WithInboundEnabled(hc.inboundEnabled),
+		WithInboundAccessTags(hc.accessTags),
+		WithInboundRemark(hc.remark),
+	)
+}
+
 // Init initializes the container with the given configuration.
 func (hc *HysteriaContainer) Init(config any) error {
 	cfg, ok := config.(*HysteriaConfig)
 	if !ok || cfg == nil {
 		return fmt.Errorf("hysteria: invalid config type, expected *HysteriaConfig")
 	}
-	inb := inbound.NewDefaultInbound(
-		defaultInboundTag,
-		contracts.ProtocolHysteria2,
-		uint32(cfg.Port),
-	)
-	// Actual listen is always 127.0.0.1 (see process.go); keep inbound metadata aligned.
-	inb.SetListenAddr("127.0.0.1")
+	c := *cfg
+	if c.Domain == "" && c.Host != "" {
+		c.Domain = c.Host
+	}
 
 	hc.mu.Lock()
-	hc.cfg = *cfg
-	hc.inbound = inb
+	hc.cfg = c
+	hc.inbound = hc.buildInboundLocked()
 	hc.mu.Unlock()
 
 	return nil
@@ -394,22 +398,29 @@ func (hc *HysteriaContainer) Reload() error {
 
 // Version returns the configured version string.
 func (hc *HysteriaContainer) Version() string {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
 	return hc.cfg.Version
 }
 
 // ConfigFile returns the config file path.
 func (hc *HysteriaContainer) ConfigFile() string {
+	hc.mu.Lock()
+	defer hc.mu.Unlock()
 	return hc.cfg.ConfigFilePath
 }
 
 // Update downloads a new version, restarts the process, and returns the result.
 func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
+	hc.mu.Lock()
+	fromVersion := hc.cfg.Version
+	binaryPath := hc.cfg.BinaryPath
+	hc.mu.Unlock()
+
 	targetVersion := req.TargetTag
 	if targetVersion == "" {
-		targetVersion = hc.cfg.Version
+		targetVersion = fromVersion
 	}
-
-	fromVersion := hc.cfg.Version
 
 	if req.DryRun {
 		return &container.UpdateResult{
@@ -419,7 +430,7 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 	}
 
 	// Download new version to a temp path
-	tmpBinary := hc.cfg.BinaryPath + ".new"
+	tmpBinary := binaryPath + ".new"
 	if err := downloadHysteria(ctx, targetVersion, tmpBinary); err != nil {
 		return nil, fmt.Errorf("hysteria: download update: %w", err)
 	}
@@ -430,10 +441,10 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 	}
 
 	// Backup current binary for rollback
-	backupPath := hc.cfg.BinaryPath + ".bak"
+	backupPath := binaryPath + ".bak"
 	hasBackup := false
-	if _, err := os.Stat(hc.cfg.BinaryPath); err == nil {
-		if err := os.Rename(hc.cfg.BinaryPath, backupPath); err != nil {
+	if _, err := os.Stat(binaryPath); err == nil {
+		if err := os.Rename(binaryPath, backupPath); err != nil {
 			os.Remove(tmpBinary)
 			_ = hc.Start()
 			return nil, fmt.Errorf("hysteria: backup binary for rollback: %w", err)
@@ -442,21 +453,26 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 	}
 
 	// Atomic swap: move new binary into place
-	if err := os.Rename(tmpBinary, hc.cfg.BinaryPath); err != nil {
+	if err := os.Rename(tmpBinary, binaryPath); err != nil {
 		os.Remove(tmpBinary)
 		if hasBackup {
-			_ = os.Rename(backupPath, hc.cfg.BinaryPath)
+			_ = os.Rename(backupPath, binaryPath)
 		}
 		_ = hc.Start()
 		return nil, fmt.Errorf("hysteria: replace binary: %w", err)
 	}
 
+	hc.mu.Lock()
 	hc.cfg.Version = targetVersion
+	if hc.inbound != nil {
+		hc.inbound.SetVersion(targetVersion)
+	}
+	hc.mu.Unlock()
 
 	// Start new process
 	if err := hc.Start(); err != nil {
 		if hasBackup {
-			_ = os.Rename(backupPath, hc.cfg.BinaryPath)
+			_ = os.Rename(backupPath, binaryPath)
 			_ = hc.Start()
 		}
 		return nil, fmt.Errorf("hysteria: start after update: %w", err)
@@ -496,6 +512,9 @@ func (hc *HysteriaContainer) RemoveInboundConfig(tag string) error {
 
 	hc.mu.Lock()
 	hc.inboundEnabled = false
+	if hc.inbound != nil {
+		hc.inbound.SetEnabled(false)
+	}
 	hc.mu.Unlock()
 	hc.releaseAllForwardRules()
 	if err := hc.saveInboundConfig(); err != nil {
@@ -603,11 +622,17 @@ func (hc *HysteriaContainer) SetInboundAccessTags(tag string, accessTags []strin
 	}
 	prevTags := cloneStringSlice(hc.accessTags)
 	hc.accessTags = cloneStringSlice(normalized)
+	if hc.inbound != nil {
+		hc.inbound.SetAccessTags(normalized)
+	}
 	hc.mu.Unlock()
 
 	if err := hc.saveInboundConfig(); err != nil {
 		hc.mu.Lock()
 		hc.accessTags = prevTags
+		if hc.inbound != nil {
+			hc.inbound.SetAccessTags(prevTags)
+		}
 		hc.mu.Unlock()
 		hc.persistMu.Unlock()
 		return fmt.Errorf("hysteria: persist access tags for %q: %w", tag, err)
@@ -638,6 +663,13 @@ func (hc *HysteriaContainer) FastAddInbound(tag string, params map[string]any) e
 	hc.inboundEnabled = true
 	hc.accessTags = cloneStringSlice(meta.accessTags)
 	hc.remark = meta.remark
+	if hc.inbound == nil {
+		hc.inbound = hc.buildInboundLocked()
+	} else {
+		hc.inbound.SetEnabled(true)
+		hc.inbound.SetAccessTags(meta.accessTags)
+		hc.inbound.SetRemark(meta.remark)
+	}
 	hc.mu.Unlock()
 
 	if err := hc.saveInboundConfig(); err != nil {
@@ -645,6 +677,11 @@ func (hc *HysteriaContainer) FastAddInbound(tag string, params map[string]any) e
 		hc.inboundEnabled = prevEnabled
 		hc.accessTags = prevTags
 		hc.remark = prevRemark
+		if hc.inbound != nil {
+			hc.inbound.SetEnabled(prevEnabled)
+			hc.inbound.SetAccessTags(prevTags)
+			hc.inbound.SetRemark(prevRemark)
+		}
 		hc.mu.Unlock()
 		hc.persistMu.Unlock()
 		return fmt.Errorf("hysteria: save inbound config on enable: %w", err)
@@ -794,30 +831,23 @@ func (hc *HysteriaContainer) revokeUserForwardRule(username, reason string) {
 	}
 }
 
-// saveInboundConfig persists the placeholder inbound config to store.
+// saveInboundConfig persists the hysteria inbound config to store via ToNative().
 func (hc *HysteriaContainer) saveInboundConfig() error {
 	if hc.storeMgr == nil {
 		return nil
 	}
 
 	hc.mu.Lock()
-	enabled := hc.inboundEnabled
+	inb := hc.inbound
+	if inb == nil {
+		inb = hc.buildInboundLocked()
+		hc.inbound = inb
+	}
 	accessTags := cloneStringSlice(hc.accessTags)
 	remark := hc.remark
-	port := hc.cfg.Port
-	listen := hc.cfg.Listen
-	domain := hc.cfg.Domain
 	hc.mu.Unlock()
 
-	data := map[string]any{
-		"tag":      defaultInboundTag,
-		"protocol": string(contracts.ProtocolHysteria2),
-		"port":     port,
-		"listen":   listen,
-		"domain":   domain,
-		"enabled":  enabled,
-	}
-	nativeJSON, err := json.Marshal(data)
+	nativeJSON, err := inb.ToNative()
 	if err != nil {
 		return fmt.Errorf("hysteria: marshal inbound config: %w", err)
 	}
@@ -834,7 +864,7 @@ func (hc *HysteriaContainer) saveInboundConfig() error {
 	return hc.storeMgr.InboundStore().Save(rec)
 }
 
-// restoreInboundConfig restores the inbound config from store.
+// restoreInboundConfig restores the inbound config from store via FromNative().
 // Fails closed (disables the inbound and returns an error) whenever the
 // persisted record cannot be loaded, decoded, or its access_tags are invalid.
 func (hc *HysteriaContainer) restoreInboundConfig() error {
@@ -846,6 +876,9 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 	if err != nil {
 		hc.mu.Lock()
 		hc.inboundEnabled = false
+		if hc.inbound != nil {
+			hc.inbound.SetEnabled(false)
+		}
 		hc.mu.Unlock()
 		return fmt.Errorf("hysteria: load inbound record %q: %w", defaultInboundTag, err)
 	}
@@ -853,10 +886,13 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 		return nil
 	}
 
-	var data map[string]any
-	if err := json.Unmarshal(rec.NativeJSON, &data); err != nil {
+	restored, err := FromNative(rec.NativeJSON)
+	if err != nil {
 		hc.mu.Lock()
 		hc.inboundEnabled = false
+		if hc.inbound != nil {
+			hc.inbound.SetEnabled(false)
+		}
 		hc.mu.Unlock()
 		return fmt.Errorf("hysteria: unmarshal stored inbound config: %w", err)
 	}
@@ -865,55 +901,47 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 	if tagErr != nil {
 		hc.mu.Lock()
 		hc.inboundEnabled = false
+		if hc.inbound != nil {
+			hc.inbound.SetEnabled(false)
+		}
 		hc.mu.Unlock()
 		return fmt.Errorf("hysteria: normalize restored access_tags: %w", tagErr)
-	}
-
-	// Validate enabled before mutating runtime fields; fail closed on corrupt type.
-	var restoredEnabled *bool
-	if rawEnabled, exists := data["enabled"]; exists {
-		enabled, ok := rawEnabled.(bool)
-		if !ok {
-			hc.mu.Lock()
-			hc.inboundEnabled = false
-			hc.mu.Unlock()
-			return fmt.Errorf("hysteria: corrupt enabled field in stored inbound config (type %T)", rawEnabled)
-		}
-		restoredEnabled = &enabled
 	}
 
 	hc.mu.Lock()
 	// Only restore from store if the config field is at its zero/default value,
 	// so explicit config always wins over persisted state.
-	if hc.cfg.Port == 0 {
-		if port, ok := data["port"].(float64); ok {
-			hc.cfg.Port = int(port)
-		}
+	if hc.cfg.Port == 0 && restored.Port() > 0 {
+		hc.cfg.Port = int(restored.Port())
 	}
-	if hc.cfg.Listen == "" {
-		if listen, ok := data["listen"].(string); ok {
-			hc.cfg.Listen = listen
-		}
+	if hc.cfg.Listen == "" && restored.ConfiguredListen() != "" {
+		hc.cfg.Listen = restored.ConfiguredListen()
 	}
-	if hc.cfg.Domain == "" {
-		if domain, ok := data["domain"].(string); ok {
-			hc.cfg.Domain = domain
-		}
+	if hc.cfg.Domain == "" && restored.Domain() != "" {
+		hc.cfg.Domain = restored.Domain()
 	}
-	if restoredEnabled != nil {
-		hc.inboundEnabled = *restoredEnabled
+	if hc.cfg.Host == "" && restored.Host() != "" {
+		hc.cfg.Host = restored.Host()
 	}
+	if hc.cfg.Domain == "" && hc.cfg.Host != "" {
+		hc.cfg.Domain = hc.cfg.Host
+	}
+	if hc.cfg.CertFile == "" && restored.CertFile() != "" {
+		hc.cfg.CertFile = restored.CertFile()
+	}
+	if hc.cfg.KeyFile == "" && restored.KeyFile() != "" {
+		hc.cfg.KeyFile = restored.KeyFile()
+	}
+	if hc.cfg.Version == "" && restored.Version() != "" {
+		hc.cfg.Version = restored.Version()
+	}
+	if hc.httpPort == 0 && restored.AuthCallbackPort() > 0 {
+		hc.httpPort = restored.AuthCallbackPort()
+	}
+	hc.inboundEnabled = restored.Enabled()
 	hc.accessTags = accessTags
 	hc.remark = rec.Remark
-	// Re-create inbound with restored config.
-	// Actual listen is always 127.0.0.1 (see process.go); keep inbound metadata aligned.
-	inb := inbound.NewDefaultInbound(
-		defaultInboundTag,
-		contracts.ProtocolHysteria2,
-		uint32(hc.cfg.Port),
-	)
-	inb.SetListenAddr("127.0.0.1")
-	hc.inbound = inb
+	hc.inbound = hc.buildInboundLocked()
 	hc.mu.Unlock()
 	return nil
 }

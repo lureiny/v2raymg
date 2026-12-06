@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lureiny/v2raymg/pkg/log"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -1005,7 +1006,11 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 	}
 
 	protocolStr, _ := raw["protocol"].(string)
+	protocolStr = strings.ToLower(strings.TrimSpace(protocolStr))
 	protocol := contracts.Protocol(protocolStr)
+	if protocolStr == "socks" {
+		protocol = contracts.ProtocolSOCKS5
+	}
 
 	var port uint32
 	switch v := raw["port"].(type) {
@@ -1021,15 +1026,24 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 	security := contracts.SecurityNone
 	if ss, ok := raw["streamSettings"].(map[string]interface{}); ok {
 		if n, ok := ss["network"].(string); ok {
+			n = strings.ToLower(strings.TrimSpace(n))
 			// xray-core uses "splithttp" as the network name internally;
 			// normalize to "xhttp" so our layer always uses a single canonical value.
 			if n == "splithttp" {
 				n = "xhttp"
 			}
-			transport = contracts.Transport(n)
+			if n != "" {
+				transport = contracts.Transport(n)
+			}
 		}
 		if s, ok := ss["security"].(string); ok {
-			security = contracts.Security(s)
+			s = strings.ToLower(strings.TrimSpace(s))
+			if s == "xtls" {
+				s = string(contracts.SecurityTLS)
+			}
+			if s != "" {
+				security = contracts.Security(s)
+			}
 		}
 	}
 
@@ -1095,7 +1109,7 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 		listenAddr:        listenAddr,
 		security:          security,
 		transport:         transport,
-		nativeJSON:        nativeInboundJSON,
+		nativeJSON:        slices.Clone(nativeInboundJSON),
 		defaultClientUUID: defaultClientUUID,
 		defaultPassword:   defaultPassword,
 		extra:             extra,
@@ -1306,16 +1320,46 @@ func extractNativeExtra(raw map[string]interface{}, transport contracts.Transpor
 		}
 	}
 
+	// Sniffing settings
+	if sniffing, ok := raw["sniffing"].(map[string]interface{}); ok {
+		if enabled, ok := sniffing["enabled"].(bool); ok && enabled {
+			extra["sniffing_enabled"] = true
+			if dests := toStringSlice(sniffing["destOverride"]); len(dests) > 0 {
+				extra["sniffing_dest_override"] = dests
+			}
+			if routeOnly, ok := sniffing["routeOnly"].(bool); ok && routeOnly {
+				extra["sniffing_route_only"] = true
+			}
+		}
+	}
+
 	// SplitHTTP / XHTTP settings
-	if shSettings, ok := ss["splithttpSettings"].(map[string]interface{}); ok {
+	if shSettings, ok := firstMap(ss["splithttpSettings"], ss["xhttpSettings"]); ok {
 		if path, ok := shSettings["path"].(string); ok {
 			extra["xhttp_path"] = path
 		}
-		if host, ok := shSettings["host"].(string); ok {
-			extra["xhttp_host"] = []string{host}
+		switch host := shSettings["host"].(type) {
+		case string:
+			if host != "" {
+				extra["xhttp_host"] = []string{host}
+			}
+		default:
+			if hosts := toStringSlice(host); len(hosts) > 0 {
+				extra["xhttp_host"] = hosts
+			}
 		}
 		if mode, ok := shSettings["mode"].(string); ok {
 			extra["xhttp_mode"] = mode
+		}
+	}
+
+	// HTTP/2 settings
+	if httpSettings, ok := ss["httpSettings"].(map[string]interface{}); ok {
+		if path, ok := httpSettings["path"].(string); ok {
+			extra["http_path"] = path
+		}
+		if hosts := toStringSlice(httpSettings["host"]); len(hosts) > 0 {
+			extra["http_host"] = hosts
 		}
 	}
 
@@ -1327,32 +1371,30 @@ func extractNativeExtra(raw map[string]interface{}, transport contracts.Transpor
 		if fp, ok := tlsSettings["fingerprint"].(string); ok {
 			extra["utls_fingerprint"] = fp
 		}
+		if alpn := toStringSlice(tlsSettings["alpn"]); len(alpn) > 0 {
+			extra["alpn"] = alpn
+		}
+		if minVer, ok := tlsSettings["minVersion"].(string); ok && minVer != "" {
+			extra["tls_min_version"] = minVer
+		}
+		if rejectUnknown, ok := tlsSettings["rejectUnknownSni"].(bool); ok && rejectUnknown {
+			extra["tls_reject_unknown_sni"] = true
+		}
 	}
 
 	// Reality settings
 	if realitySettings, ok := ss["realitySettings"].(map[string]interface{}); ok {
-		if serverNames, ok := realitySettings["serverNames"].([]interface{}); ok && len(serverNames) > 0 {
-			names := make([]string, 0, len(serverNames))
-			for _, n := range serverNames {
-				if s, ok := n.(string); ok {
-					names = append(names, s)
-				}
-			}
-			if len(names) > 0 {
-				extra["server_name"] = names[0] // keep for backward compat
-				extra["reality_server_names"] = names
-			}
+		if target, ok := realitySettings["target"].(string); ok && target != "" {
+			extra["reality_target"] = target
+		} else if dest, ok := realitySettings["dest"].(string); ok && dest != "" {
+			extra["reality_target"] = dest
 		}
-		if shortIds, ok := realitySettings["shortIds"].([]interface{}); ok && len(shortIds) > 0 {
-			sids := make([]string, 0, len(shortIds))
-			for _, s := range shortIds {
-				if sid, ok := s.(string); ok {
-					sids = append(sids, sid)
-				}
-			}
-			if len(sids) > 0 {
-				extra["reality_short_ids"] = sids
-			}
+		if names := toStringSlice(realitySettings["serverNames"]); len(names) > 0 {
+			extra["server_name"] = names[0] // keep for backward compat
+			extra["reality_server_names"] = names
+		}
+		if sids := toStringSlice(realitySettings["shortIds"]); len(sids) > 0 {
+			extra["reality_short_ids"] = sids
 		}
 		// Save private key for persistence (internal use only, not for subscription)
 		if pk, ok := realitySettings["privateKey"].(string); ok && pk != "" {
@@ -1365,6 +1407,32 @@ func extractNativeExtra(raw map[string]interface{}, transport contracts.Transpor
 	}
 
 	return extra
+}
+
+func firstMap(candidates ...interface{}) (map[string]interface{}, bool) {
+	for _, c := range candidates {
+		if m, ok := c.(map[string]interface{}); ok {
+			return m, true
+		}
+	}
+	return nil, false
+}
+
+func toStringSlice(v interface{}) []string {
+	switch raw := v.(type) {
+	case []string:
+		return slices.Clone(raw)
+	case []interface{}:
+		out := make([]string, 0, len(raw))
+		for _, item := range raw {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	default:
+		return nil
+	}
 }
 
 // RemoveInboundNative removes an inbound via gRPC and cleans up local state.
@@ -1946,34 +2014,135 @@ func (in *XrayInbound) Security() contracts.Security { return in.security }
 // Transport returns the network transport.
 func (in *XrayInbound) Transport() contracts.Transport { return in.transport }
 
-// Config returns the generic inbound configuration.
+// Config returns a fresh defensive copy of the generic inbound configuration.
 func (in *XrayInbound) Config() *inbound.Config {
+	if in == nil {
+		return nil
+	}
+	extensions := make(map[string]any)
+	if in.config != nil && in.config.Extensions != nil {
+		for k, v := range cloneExtraMap(in.config.Extensions) {
+			extensions[k] = v
+		}
+	}
+	for k, v := range cloneExtraMap(in.extra) {
+		extensions[k] = v
+	}
+	// Store xray-specific fields in extensions for portability without mutating in.extra.
+	if in.security != "" {
+		extensions["security"] = string(in.security)
+	}
+	if in.transport != "" {
+		extensions["transport"] = string(in.transport)
+	}
+
+	tag := in.tag
+	listenAddr := in.listenAddr
+	port := in.port
+	protocol := in.protocol
 	if in.config != nil {
-		return in.config
+		if tag == "" {
+			tag = in.config.Tag
+		}
+		if listenAddr == "" {
+			listenAddr = in.config.ListenAddr
+		}
+		if port == 0 {
+			port = in.config.Port
+		}
+		if protocol == "" {
+			protocol = in.config.Protocol
+		}
 	}
-	extensions := in.extra
-	if extensions == nil {
-		extensions = make(map[string]any)
-	}
-	// Store xray-specific fields in extensions for portability
-	extensions["security"] = in.security
-	extensions["transport"] = in.transport
+
 	return &inbound.Config{
-		Tag:        in.tag,
-		ListenAddr: in.listenAddr,
-		Port:       in.port,
-		Protocol:   in.protocol,
+		Tag:        tag,
+		ListenAddr: listenAddr,
+		Port:       port,
+		Protocol:   protocol,
 		Extensions: extensions,
 	}
 }
 
-// Extra returns the extra config.
-func (in *XrayInbound) Extra() map[string]interface{} { return in.extra }
+// Extra returns a fresh defensive clone of the inbound's non-secret extra config.
+func (in *XrayInbound) Extra() map[string]interface{} {
+	if in == nil {
+		return nil
+	}
+	return cloneExtraMap(in.extra)
+}
 
-// ToNative returns the native xray config JSON.
+func isSensitiveXrayExtraKey(key string) bool {
+	switch key {
+	case "reality_private_key", "chain_uri", "chain_outbound_uri":
+		return true
+	default:
+		return false
+	}
+}
+
+func cloneExtraMap(src map[string]any) map[string]any {
+	if src == nil {
+		return nil
+	}
+	dst := make(map[string]any, len(src))
+	for k, v := range src {
+		if isSensitiveXrayExtraKey(k) {
+			continue
+		}
+		dst[k] = deepCloneAny(v)
+	}
+	return dst
+}
+
+func deepCloneAny(v any) any {
+	switch val := v.(type) {
+	case map[string]any:
+		if val == nil {
+			return nil
+		}
+		out := make(map[string]any, len(val))
+		for k, item := range val {
+			if isSensitiveXrayExtraKey(k) {
+				continue
+			}
+			out[k] = deepCloneAny(item)
+		}
+		return out
+	case map[string]string:
+		return maps.Clone(val)
+	case []string:
+		return slices.Clone(val)
+	case []map[string]any:
+		if val == nil {
+			return nil
+		}
+		out := make([]map[string]any, len(val))
+		for i, item := range val {
+			cloned, _ := deepCloneAny(item).(map[string]any)
+			out[i] = cloned
+		}
+		return out
+	case []any:
+		if val == nil {
+			return nil
+		}
+		out := make([]any, len(val))
+		for i, item := range val {
+			out[i] = deepCloneAny(item)
+		}
+		return out
+	case []byte:
+		return slices.Clone(val)
+	default:
+		return v
+	}
+}
+
+// ToNative returns a defensive copy of the native xray config JSON.
 func (in *XrayInbound) ToNative() ([]byte, error) {
-	if in.nativeJSON != nil {
-		return in.nativeJSON, nil
+	if len(in.nativeJSON) > 0 {
+		return slices.Clone(in.nativeJSON), nil
 	}
 	// Generate from config
 	return json.Marshal(map[string]interface{}{
@@ -3810,6 +3979,7 @@ var _ container.ChainCapable = (*Executor)(nil)
 var _ container.InboundTagUpdater = (*Executor)(nil)
 var _ container.InboundMetaProvider = (*Executor)(nil)
 var _ inbound.Inbound = (*XrayInbound)(nil)
+var _ inbound.TransportSecurityProvider = (*XrayInbound)(nil)
 
 // init registers the xray container to the global registry.
 // This allows users to get xray containers via container.GetContainer(contracts.ContainerXray).

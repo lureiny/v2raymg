@@ -121,52 +121,53 @@ func TestInboundAddHandler_ContainerValidation(t *testing.T) {
 
 func TestInboundGetHandler_ContainerValidation(t *testing.T) {
 	cases := []struct {
-		name       string
-		query      string // appended to /inbound?...
-		wantStatus int
-		wantBody   string
+		name  string
+		query string // appended to /inbound?...
 	}{
 		{
-			name:       "no container query — defaults to xray, passes",
-			query:      "src_tag=my-inbound",
-			wantStatus: 200,
+			name:  "no container query — queries all containers",
+			query: "src_tag=my-inbound",
 		},
 		{
-			name:       "explicit container=xray — passes",
-			query:      "src_tag=my-inbound&container=xray",
-			wantStatus: 200,
+			name:  "empty container query — queries all containers",
+			query: "container=",
 		},
 		{
-			name:       "container=snell — rejected",
-			query:      "src_tag=my-inbound&container=snell",
-			wantStatus: 400,
-			wantBody:   "not supported",
+			name:  "container=all — queries all containers",
+			query: "container=all",
 		},
 		{
-			name:       "container=hysteria — rejected",
-			query:      "src_tag=my-inbound&container=hysteria",
-			wantStatus: 400,
-			wantBody:   "not supported",
+			name:  "explicit container=xray — accepted",
+			query: "src_tag=my-inbound&container=xray",
 		},
 		{
-			name:       "container=unknown — rejected",
-			query:      "container=foobar",
-			wantStatus: 400,
-			wantBody:   "not supported",
+			name:  "container=mihomo — accepted",
+			query: "src_tag=my-inbound&container=mihomo",
+		},
+		{
+			name:  "container=snell — accepted",
+			query: "src_tag=my-inbound&container=snell",
+		},
+		{
+			name:  "container=hysteria — accepted",
+			query: "src_tag=my-inbound&container=hysteria",
+		},
+		{
+			name:  "container=hysteria2 alias — accepted",
+			query: "src_tag=my-inbound&container=hysteria2",
+		},
+		{
+			name:  "future container=singbox — accepted (no whitelist)",
+			query: "container=singbox",
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			router := newTestRouter(http.MethodGet, "/inbound", func(c *gin.Context) {
-				containerType := c.DefaultQuery("container", "xray")
-				if containerType != "xray" {
-					c.String(http.StatusBadRequest,
-						"container %q not supported via GET /inbound", containerType)
-					return
-				}
-				c.String(http.StatusOK, "validation_passed")
-			})
+			s := newInboundsTestServer(t, "test-cluster-token")
+			h := &InboundGetHandler{}
+			h.setHttpServer(s)
+			router := newTestRouter(http.MethodGet, "/inbound", h.handlerFunc)
 
 			url := "/inbound"
 			if tc.query != "" {
@@ -176,11 +177,12 @@ func TestInboundGetHandler_ContainerValidation(t *testing.T) {
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 
-			if w.Code != tc.wantStatus {
-				t.Errorf("status = %d, want %d (body: %s)", w.Code, tc.wantStatus, w.Body.String())
+			// Validation passes for every container value and proceeds to node lookup (502 when no nodes are registered).
+			if w.Code != http.StatusBadGateway {
+				t.Errorf("status = %d, want 502 (validation passed, reached node lookup); body=%s", w.Code, w.Body.String())
 			}
-			if tc.wantBody != "" && !containsStr(w.Body.String(), tc.wantBody) {
-				t.Errorf("body %q does not contain %q", w.Body.String(), tc.wantBody)
+			if !containsStr(w.Body.String(), "no available node") {
+				t.Errorf("body %q does not contain 'no available node'", w.Body.String())
 			}
 		})
 	}

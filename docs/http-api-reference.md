@@ -80,7 +80,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | POST | `/api/rotateAllPorts` | User | 全部端口轮换 |
 | POST | `/api/copyUserBetweenNodes` | Admin | 节点间复制用户 |
 | **Inbound 管理** |
-| GET | `/api/inbound` | Admin | 获取 inbound 配置 |
+| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，支持按 `container`/`src_tag` 过滤） |
 | POST | `/api/inbound` | Admin | 添加 inbound（raw JSON） |
 | POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 direct / chain 链式代理与 access_tags） |
 | GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、access_tags 与脱敏链式摘要） |
@@ -576,14 +576,46 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 ### Inbound 管理
 
-#### GET /api/inbound - 获取 Inbound 配置
+#### GET /api/inbound - 获取 Inbound 详细配置
 
-**Query:** `?target=节点名&src_tag=inbound-tag&container=xray`
+跨全容器（`xray`、`mihomo`、`snell`、`hysteria` 及未来通过 `ContainerMgr` 注册的新容器）查询单个或全部 inbound 的统一结构化详情（`inbound.Detail`）。
 
-- `src_tag` 可选，不传返回全部
-- `container` 默认 `xray`
+**Query:** `?target=节点名&src_tag=inbound-tag&container=all`
 
-**Response:** inbound 配置 JSON
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（默认 `"all"`） |
+| `src_tag` | string | 否 | 可选 inbound tag；省略或留空返回该节点所有匹配 inbound 的 JSON 数组（`[]Detail`）；传入具体 tag 时返回单个 `Detail` JSON 对象 |
+| `container` | string | 否 | 可选容器过滤（如 `xray`、`mihomo`、`snell`、`hysteria` 等）；省略、留空或传 `"all"`（不区分大小写）表示不过滤、查询全部容器；通过 `NormalizeContainerType` 归一化（如 `"hysteria2"` 自动映射为 `"hysteria"`，无硬编码白名单）。同时指定 `src_tag` 与 `container` 时，若该 inbound 实际属于其他容器，对应节点将报错拒绝（全部目标节点均不匹配时返回 HTTP `500`） |
+
+**Response (200):**
+```json
+{
+  "node1": "{\"container\":\"mihomo\",\"tag\":\"chain-home-sh\",\"protocol\":\"shadowsocks\",\"port\":10001,\"listen_addr\":\"127.0.0.1\",\"transport\":\"tcp\",\"security\":\"none\",\"inbound_type\":\"chain\",\"access_tags\":[\"home-sh\"],\"remark\":\"SH-Home\",\"chain_protocol\":\"hysteria2\",\"chain_target\":\"sh-home.ddns.example:28443\",\"extensions\":{...},\"native\":{...}}"
+}
+```
+> 注：每个节点的值为序列化的 JSON 字符串（指定 `src_tag` 时为单个 `Detail` 对象，未指定 `src_tag` 时为按 `(container, tag)` 升序排列的 `[]Detail` 数组，无匹配条目时为 `"[]"`）。为兼容 v2.10.2 之前的旧版节点，缺少 `"container"` 字段的单对象响应视为 `"xray"`。
+
+**`Detail` 字段说明:**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `container` | string | 所属容器类型（如 `xray`、`mihomo`、`snell`、`hysteria`） |
+| `tag` | string | inbound tag（唯一标识） |
+| `protocol` | string | 代理协议（`vless`/`vmess`/`trojan`/`shadowsocks`/`snell`/`hysteria2`/`tuic`/`anytls` 等） |
+| `port` | uint32 | 容器监听端口 |
+| `listen_addr` | string | 容器实际监听地址（通常为 `127.0.0.1`） |
+| `transport` | string | 传输层协议（如 `tcp`/`ws`/`grpc`/`xhttp`/`quic`，为空时省略） |
+| `security` | string | 安全模式（`none`/`tls`/`reality`，为空时省略） |
+| `inbound_type` | string | `"direct"` 或 `"chain"` |
+| `access_tags` | []string | Layer 2 访问控制标签（为空时省略） |
+| `remark` | string | 展示备注（为空时省略） |
+| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要 |
+| `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
+| `extensions` | object | 容器扩展参数深拷贝（已强制剥离 `chain_uri`/`chain_outbound_uri`） |
+| `native` | object | 容器原生 JSON 配置快照 |
+
+> **安全边界**：HTTP Admin `GET /api/inbound` 保持原样返回 `Detail` JSON（`native` 中保留节点原始密钥/UUID/私钥等便于管理员排障，但**绝不**暴露原始 `chain_uri`/`chain_outbound_uri` 或 hysteria `traffic_stats_secret`）；通过 MCP 调用 `get_inbound` 时，适配器会自动通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）对所有凭据字段脱敏为 `"[REDACTED]"`。
 
 ---
 
@@ -1425,7 +1457,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
 - **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 33 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
-- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`，绝不返回原始 `chain_uri`。详见 [mcp-guide.md](mcp-guide.md)。
+- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
 

@@ -2,7 +2,6 @@ package snell
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -27,7 +26,7 @@ type SnellContainer struct {
 	*container.BaseContainer
 	cfg     SnellConfig
 	psk     string
-	inbound inbound.Inbound
+	inbound *SnellInbound
 	runner  *process.Runner
 
 	// UserManager integration
@@ -187,13 +186,7 @@ func NewSnellContainer(cfg SnellConfig, opts ...SnellOption) (*SnellContainer, e
 	// earlier container's user forward ports from taking it. Snell's default
 	// (16160) sits inside the forward pool, unlike hysteria's deliberately
 	// sub-pool 9443, so this is not hypothetical.
-	sc.inbound = inbound.NewDefaultInbound(
-		defaultInboundTag,
-		contracts.ProtocolSnell,
-		uint32(cfg.Port),
-	)
-	// snell binds loopback only; forward layer handles external access.
-	sc.inbound.(*inbound.DefaultInbound).SetListenAddr("127.0.0.1")
+	sc.inbound = NewSnellInboundFromConfig(cfg)
 
 	// Subscribe to user events via pub/sub channel
 	if sc.userMgr != nil {
@@ -230,14 +223,14 @@ func (sc *SnellContainer) Init(config any) error {
 	if !ok || cfg == nil {
 		return fmt.Errorf("snell: invalid config type, expected *SnellConfig")
 	}
-	inb := inbound.NewDefaultInbound(
-		defaultInboundTag,
-		contracts.ProtocolSnell,
-		uint32(cfg.Port),
-	)
-	inb.SetListenAddr("127.0.0.1")
+	inb := NewSnellInboundFromConfig(*cfg)
 
 	sc.mu.Lock()
+	inb.SetEnabled(sc.inboundEnabled)
+	inb.SetMeta(sc.accessTags, sc.remark)
+	if sc.inbound != nil {
+		inb.SetIPv6(sc.inbound.IPv6())
+	}
 	sc.cfg = *cfg
 	sc.psk = cfg.PSK
 	sc.inbound = inb
@@ -253,11 +246,15 @@ func (sc *SnellContainer) Reload() error {
 
 // Version returns the configured version string.
 func (sc *SnellContainer) Version() string {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
 	return sc.cfg.Version
 }
 
 // ConfigFile returns the config file path.
 func (sc *SnellContainer) ConfigFile() string {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
 	return sc.cfg.ConfigFilePath
 }
 
@@ -314,10 +311,30 @@ func (sc *SnellContainer) Update(_ context.Context, req container.UpdateRequest)
 		return nil, fmt.Errorf("snell: replace binary: %w", err)
 	}
 
+	sc.mu.Lock()
 	sc.cfg.Version = targetVersion
+	if sc.inbound != nil {
+		sc.inbound.SetVersion(targetVersion)
+	}
+	sc.mu.Unlock()
+
+	sc.persistMu.Lock()
+	if err := sc.saveInboundConfig(); err != nil {
+		slog.Warn("snell: save inbound config on update failed", "err", err)
+	}
+	sc.persistMu.Unlock()
 
 	// Start new process
 	if err := sc.Start(); err != nil {
+		sc.mu.Lock()
+		sc.cfg.Version = fromVersion
+		if sc.inbound != nil {
+			sc.inbound.SetVersion(fromVersion)
+		}
+		sc.mu.Unlock()
+		sc.persistMu.Lock()
+		_ = sc.saveInboundConfig()
+		sc.persistMu.Unlock()
 		// Rollback: restore old binary and restart
 		if hasBackup {
 			_ = os.Rename(backupPath, sc.cfg.BinaryPath)
@@ -344,10 +361,14 @@ func (sc *SnellContainer) generateConfigFile() error {
 	port := sc.cfg.Port
 	psk := sc.psk
 	cfgPath := sc.cfg.ConfigFilePath
+	ipv6 := false
+	if sc.inbound != nil {
+		ipv6 = sc.inbound.IPv6()
+	}
 	sc.mu.Unlock()
 
-	content := fmt.Sprintf("[snell-server]\nlisten = 127.0.0.1:%d\npsk = %s\nipv6 = false\n",
-		port, psk)
+	content := fmt.Sprintf("[snell-server]\nlisten = 127.0.0.1:%d\npsk = %s\nipv6 = %t\n",
+		port, psk, ipv6)
 
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
 		return fmt.Errorf("snell: create config dir: %w", err)
@@ -381,6 +402,9 @@ func (sc *SnellContainer) RemoveInboundConfig(tag string) error {
 
 	sc.mu.Lock()
 	sc.inboundEnabled = false
+	if sc.inbound != nil {
+		sc.inbound.SetEnabled(false)
+	}
 	sc.mu.Unlock()
 	sc.releaseAllForwardRules()
 	if err := sc.saveInboundConfig(); err != nil {
@@ -488,11 +512,17 @@ func (sc *SnellContainer) SetInboundAccessTags(tag string, accessTags []string) 
 	}
 	prevTags := cloneStringSlice(sc.accessTags)
 	sc.accessTags = cloneStringSlice(normalized)
+	if sc.inbound != nil {
+		sc.inbound.SetAccessTags(normalized)
+	}
 	sc.mu.Unlock()
 
 	if err := sc.saveInboundConfig(); err != nil {
 		sc.mu.Lock()
 		sc.accessTags = prevTags
+		if sc.inbound != nil {
+			sc.inbound.SetAccessTags(prevTags)
+		}
 		sc.mu.Unlock()
 		sc.persistMu.Unlock()
 		return fmt.Errorf("snell: persist access tags for %q: %w", tag, err)
@@ -523,6 +553,10 @@ func (sc *SnellContainer) FastAddInbound(tag string, params map[string]any) erro
 	sc.inboundEnabled = true
 	sc.accessTags = cloneStringSlice(meta.accessTags)
 	sc.remark = meta.remark
+	if sc.inbound != nil {
+		sc.inbound.SetEnabled(true)
+		sc.inbound.SetMeta(meta.accessTags, meta.remark)
+	}
 	sc.mu.Unlock()
 
 	if err := sc.saveInboundConfig(); err != nil {
@@ -530,6 +564,10 @@ func (sc *SnellContainer) FastAddInbound(tag string, params map[string]any) erro
 		sc.inboundEnabled = prevEnabled
 		sc.accessTags = prevTags
 		sc.remark = prevRemark
+		if sc.inbound != nil {
+			sc.inbound.SetEnabled(prevEnabled)
+			sc.inbound.SetMeta(prevTags, prevRemark)
+		}
 		sc.mu.Unlock()
 		sc.persistMu.Unlock()
 		return fmt.Errorf("snell: save inbound config on enable: %w", err)
@@ -675,29 +713,26 @@ func (sc *SnellContainer) revokeUserForwardRule(username, reason string) {
 	}
 }
 
-// saveInboundConfig persists the placeholder inbound config to store.
+// saveInboundConfig persists the SnellInbound config to store via inb.ToNative().
 func (sc *SnellContainer) saveInboundConfig() error {
 	if sc.storeMgr == nil {
 		return nil
 	}
 
 	sc.mu.Lock()
-	enabled := sc.inboundEnabled
+	inb := sc.inbound
+	if inb == nil {
+		inb = NewSnellInboundFromConfig(sc.cfg)
+		inb.SetPSK(sc.psk)
+		inb.SetEnabled(sc.inboundEnabled)
+		inb.SetMeta(sc.accessTags, sc.remark)
+		sc.inbound = inb
+	}
 	accessTags := cloneStringSlice(sc.accessTags)
 	remark := sc.remark
-	port := sc.cfg.Port
-	psk := sc.psk
 	sc.mu.Unlock()
 
-	data := map[string]any{
-		"tag":      defaultInboundTag,
-		"protocol": string(contracts.ProtocolSnell),
-		"port":     port,
-		"listen":   "127.0.0.1",
-		"psk":      psk,
-		"enabled":  enabled,
-	}
-	nativeJSON, err := json.Marshal(data)
+	nativeJSON, err := inb.ToNative()
 	if err != nil {
 		return fmt.Errorf("snell: marshal inbound config: %w", err)
 	}
@@ -714,7 +749,16 @@ func (sc *SnellContainer) saveInboundConfig() error {
 	return sc.storeMgr.InboundStore().Save(rec)
 }
 
-// restoreInboundConfig restores the inbound config from store.
+func (sc *SnellContainer) setInboundDisabledLocked() {
+	sc.mu.Lock()
+	sc.inboundEnabled = false
+	if sc.inbound != nil {
+		sc.inbound.SetEnabled(false)
+	}
+	sc.mu.Unlock()
+}
+
+// restoreInboundConfig restores the inbound config from store via FromNative.
 // Fails closed (disables the inbound and returns an error) whenever the
 // persisted record cannot be loaded, decoded, or its access_tags are invalid.
 func (sc *SnellContainer) restoreInboundConfig() error {
@@ -724,65 +768,52 @@ func (sc *SnellContainer) restoreInboundConfig() error {
 
 	rec, err := sc.storeMgr.InboundStore().Get(defaultInboundTag)
 	if err != nil {
-		sc.mu.Lock()
-		sc.inboundEnabled = false
-		sc.mu.Unlock()
+		sc.setInboundDisabledLocked()
 		return fmt.Errorf("snell: load inbound record %q: %w", defaultInboundTag, err)
 	}
 	if rec == nil || rec.ContainerType != string(contracts.ContainerSnell) {
 		return nil
 	}
 
-	var data map[string]any
-	if err := json.Unmarshal(rec.NativeJSON, &data); err != nil {
-		sc.mu.Lock()
-		sc.inboundEnabled = false
-		sc.mu.Unlock()
-		return fmt.Errorf("snell: unmarshal stored inbound config: %w", err)
+	restored, err := FromNative(rec.NativeJSON)
+	if err != nil {
+		sc.setInboundDisabledLocked()
+		return err
+	}
+	if restored.Tag() != defaultInboundTag {
+		sc.setInboundDisabledLocked()
+		return fmt.Errorf("snell: stored inbound tag %q does not match %q", restored.Tag(), defaultInboundTag)
 	}
 
 	accessTags, tagErr := contracts.NormalizeAccessTags(rec.AccessTags)
 	if tagErr != nil {
-		sc.mu.Lock()
-		sc.inboundEnabled = false
-		sc.mu.Unlock()
+		sc.setInboundDisabledLocked()
 		return fmt.Errorf("snell: normalize restored access_tags: %w", tagErr)
 	}
 
-	// Validate enabled before mutating runtime fields; fail closed on corrupt type.
-	var restoredEnabled *bool
-	if rawEnabled, exists := data["enabled"]; exists {
-		enabled, ok := rawEnabled.(bool)
-		if !ok {
-			sc.mu.Lock()
-			sc.inboundEnabled = false
-			sc.mu.Unlock()
-			return fmt.Errorf("snell: corrupt enabled field in stored inbound config (type %T)", rawEnabled)
-		}
-		restoredEnabled = &enabled
-	}
-
 	sc.mu.Lock()
-	// Restore port and psk from stored config (listen is always 127.0.0.1).
-	if port, ok := data["port"].(float64); ok {
-		sc.cfg.Port = int(port)
-	}
-	if psk, ok := data["psk"].(string); ok && psk != "" {
+	sc.cfg.Port = int(restored.Port())
+	if psk := restored.PSK(); psk != "" {
 		sc.cfg.PSK = psk
 		sc.psk = psk
+	} else if sc.psk != "" {
+		restored.SetPSK(sc.psk)
 	}
-	if restoredEnabled != nil {
-		sc.inboundEnabled = *restoredEnabled
+	if ver := restored.Version(); ver != "" {
+		sc.cfg.Version = ver
+	} else if sc.cfg.Version != "" {
+		restored.SetVersion(sc.cfg.Version)
 	}
+	if cl := restored.ConfiguredListen(); cl != "" {
+		sc.cfg.Listen = cl
+	} else if sc.cfg.Listen != "" {
+		restored.SetConfiguredListen(sc.cfg.Listen)
+	}
+	sc.inboundEnabled = restored.Enabled()
 	sc.accessTags = accessTags
 	sc.remark = rec.Remark
-	inb := inbound.NewDefaultInbound(
-		defaultInboundTag,
-		contracts.ProtocolSnell,
-		uint32(sc.cfg.Port),
-	)
-	inb.SetListenAddr("127.0.0.1")
-	sc.inbound = inb
+	restored.SetMeta(accessTags, rec.Remark)
+	sc.inbound = restored
 	sc.mu.Unlock()
 	return nil
 }

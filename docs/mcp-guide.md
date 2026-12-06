@@ -73,6 +73,7 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=9 user_tools=3
 1. **只读优先默认值**：`end_node.mcp.enabled` 默认 `false`，`end_node.mcp.read_only` 默认 `true`，即使开启也不允许 AI 执行任何变更操作，需显式配置 `read_only: false` 才开放写工具。
 2. **代理凭据脱敏（`MCPSanitize` 与后端脱敏摘要）**：
    - `list_users`、`get_profile` 与 `reset_auth_token` 返回前会在 MCP 适配层深拷贝响应，并将非空的 `auth_token` 统一替换为 `"[REDACTED]"`，避免代理明文密钥进入大模型上下文（原生 HTTP API 行为保持不变，仍返回明文）。
+   - `get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）深拷贝响应并对每个节点的 `Detail` / `[]Detail`（及旧版原生 JSON 对象）递归脱敏 `native` 与 `extensions` 中的凭据键（`password`、`psk`、`privateKey`、`private_key`、`obfs_password`、`obfs-password`、`traffic_stats_secret`、`auth_token`、`chain_uri`、`chain_outbound_uri`、`uuid`、`clients[].id` 以及 `users` map/slice 条目），将非空值替换为 `"[REDACTED]"`；原生 HTTP Admin `GET /api/inbound` 仍返回完整未脱敏的 `Detail`（且无论 HTTP 还是 MCP，服务端构建阶段均不会暴露原始 `chain_uri`/`chain_outbound_uri` 与 hysteria `traffic_stats_secret`）。
    - `list_inbounds`（及 `GET /api/inbounds`）对 `chain` 入站仅返回脱敏后的 `chain_protocol` 与 `chain_target`（`host:port`），绝不返回包含后端密钥/密码的原始 `chain_uri`。
 3. **高危注解（`ToolAnnotations`）**：
    - 所有 9 个只读工具标记 `ReadOnlyHint: true`。
@@ -200,7 +201,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `list_nodes` | `GET /api/node` | `ScopeAdmin` | 无 | 获取集群节点目录（含 `node_id`、`duplicate_name`、`groups`） |
 | `list_containers` | `GET /api/containers` | `ScopeAdmin` | `target?`（默认 `"all"`） | 获取目标节点已启用的 container 类型（`nodes`）及能力详情（`details.<node>[]` 含 `type` 与 `supports_chain` 布尔值：`xray`/`mihomo` 为 `true`，`hysteria`/`snell` 为 `false`） |
 | `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户标签过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`access_tags`、`remark` 及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
-| `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（默认 `"xray"`） | 获取 inbound 详细配置（当前仅支持 `container: "xray"`） |
+| `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（`""` 或 `"all"` 查全部；支持 `"hysteria2"`→`"hysteria"` 归一化） | 跨全部容器（`xray`/`mihomo`/`snell`/`hysteria` 等）获取统一 `Detail` / `[]Detail` 详细配置；省略 `src_tag` 返回全量数组；传 `src_tag` + `container` 时校验归属并拒绝跨容器误匹配（兼容无 `"container"` 的旧版 xray 节点响应）；MCP 返回自动脱敏所有凭据为 `"[REDACTED]"` |
 | `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息 |
 | `get_node_groups` | `GET /api/node/:name/groups` | `ScopeAdmin`（集群启用） | `name`（必填） | 获取指定节点所属 group 列表 |
 

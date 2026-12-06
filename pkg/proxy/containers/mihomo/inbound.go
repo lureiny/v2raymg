@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -199,6 +200,193 @@ func (i *MihomoInbound) GetInboundType() contracts.InboundType {
 		return contracts.InboundTypeDirect
 	}
 	return i.inboundType
+}
+
+// Transport implements inbound.TransportSecurityProvider across both the
+// ProtocolParams path and legacy SharedCred path.
+func (i *MihomoInbound) Transport() contracts.Transport {
+	if i == nil {
+		return contracts.TransportTCP
+	}
+	if i.ProtocolParams != nil {
+		if i.ProtocolParams.Transport != nil && i.ProtocolParams.Transport.Kind != "" {
+			return i.ProtocolParams.Transport.Kind
+		}
+		switch i.Protocol() {
+		case contracts.ProtocolHysteria2, contracts.ProtocolTUIC:
+			return contracts.TransportQUIC
+		default:
+			return contracts.TransportTCP
+		}
+	}
+	return contracts.TransportTCP
+}
+
+// Security implements inbound.TransportSecurityProvider across both the
+// ProtocolParams path and legacy SharedCred path.
+func (i *MihomoInbound) Security() contracts.Security {
+	if i == nil {
+		return contracts.SecurityNone
+	}
+	if i.ProtocolParams != nil {
+		if i.ProtocolParams.Security != nil && i.ProtocolParams.Security.Kind != "" {
+			return i.ProtocolParams.Security.Kind
+		}
+		return contracts.SecurityNone
+	}
+	if i.Protocol() == contracts.ProtocolTrojan && i.SharedCred.CertFile != "" {
+		return contracts.SecurityTLS
+	}
+	return contracts.SecurityNone
+}
+
+// Config returns a defensive copy of the inbound configuration populated with
+// container-agnostic non-secret metadata in Extensions.
+func (i *MihomoInbound) Config() *inbound.Config {
+	if i == nil {
+		return nil
+	}
+	return &inbound.Config{
+		Tag:        i.Tag(),
+		ListenAddr: i.ListenAddr(),
+		Port:       i.Port(),
+		Protocol:   i.Protocol(),
+		Extensions: i.Extra(),
+	}
+}
+
+// Extra returns a fresh defensive map of container-agnostic non-secret metadata
+// describing this inbound's transport, security, and protocol parameters.
+// Secrets and raw chain_outbound_uri are never copied.
+func (i *MihomoInbound) Extra() map[string]any {
+	if i == nil {
+		return nil
+	}
+	extra := map[string]any{
+		"transport":    string(i.Transport()),
+		"security":     string(i.Security()),
+		"inbound_type": string(i.GetInboundType()),
+	}
+	if i.ProtocolParams == nil {
+		extra["legacy_shared_cred"] = true
+		setNonEmptyString(extra, "cipher", i.SharedCred.Cipher)
+		setNonEmptyString(extra, "cert_source", i.SharedCred.CertSource)
+		return extra
+	}
+	populateTransportExtra(extra, i.ProtocolParams.Transport)
+	populateSecurityExtra(extra, i.ProtocolParams.Security)
+	populateProtocolExtra(extra, i.ProtocolParams)
+	return extra
+}
+
+func setNonEmptyString(dst map[string]any, key, val string) {
+	if val != "" {
+		dst[key] = val
+	}
+}
+
+func populateTransportExtra(dst map[string]any, t *protocolparams.TransportSpec) {
+	if t == nil {
+		return
+	}
+	setNonEmptyString(dst, "ws_path", t.WSPath)
+	setNonEmptyString(dst, "ws_host", t.WSHost)
+	setNonEmptyString(dst, "grpc_service_name", t.GRPCServiceName)
+	setNonEmptyString(dst, "httpupgrade_path", t.HTTPUpgradePath)
+	setNonEmptyString(dst, "httpupgrade_host", t.HTTPUpgradeHost)
+	setNonEmptyString(dst, "xhttp_path", t.XHTTPPath)
+	setNonEmptyString(dst, "xhttp_host", t.XHTTPHost)
+	setNonEmptyString(dst, "xhttp_mode", t.XHTTPMode)
+	setNonEmptyString(dst, "http_path", t.HTTPPath)
+	if len(t.HTTPHost) > 0 {
+		dst["http_host"] = slices.Clone(t.HTTPHost)
+	}
+}
+
+func populateSecurityExtra(dst map[string]any, s *protocolparams.SecuritySpec) {
+	if s == nil {
+		return
+	}
+	if s.TLS != nil {
+		setNonEmptyString(dst, "sni", s.TLS.SNI)
+		if len(s.TLS.ALPN) > 0 {
+			dst["alpn"] = slices.Clone(s.TLS.ALPN)
+		}
+		setNonEmptyString(dst, "cert_source", s.TLS.CertSource)
+		setNonEmptyString(dst, "min_version", s.TLS.MinVersion)
+		if s.TLS.RejectUnknownSNI {
+			dst["reject_unknown_sni"] = true
+		}
+		setNonEmptyString(dst, "utls_fingerprint", s.TLS.UTLSFingerprint)
+		if s.TLS.SkipCertVerify {
+			dst["skip_cert_verify"] = true
+		}
+	}
+	if s.Reality != nil {
+		setNonEmptyString(dst, "reality_target", s.Reality.Target)
+		if len(s.Reality.ServerNames) > 0 {
+			dst["reality_server_names"] = slices.Clone(s.Reality.ServerNames)
+		}
+		if len(s.Reality.ShortIDs) > 0 {
+			dst["reality_short_ids"] = slices.Clone(s.Reality.ShortIDs)
+		}
+		setNonEmptyString(dst, "reality_public_key", s.Reality.PublicKey)
+		setNonEmptyString(dst, "reality_min_client_ver", s.Reality.MinClientVer)
+		setNonEmptyString(dst, "reality_max_time_diff", s.Reality.MaxTimeDiff)
+	}
+}
+
+func populateProtocolExtra(dst map[string]any, pp *protocolparams.ProtocolParams) {
+	if pp.VLESS != nil {
+		setNonEmptyString(dst, "flow", pp.VLESS.Flow)
+		setNonEmptyString(dst, "decryption", pp.VLESS.Decryption)
+	}
+	if pp.VMess != nil {
+		if pp.VMess.AlterID != 0 {
+			dst["alter_id"] = pp.VMess.AlterID
+		}
+		setNonEmptyString(dst, "cipher", pp.VMess.Cipher)
+	}
+	if pp.SS != nil {
+		setNonEmptyString(dst, "cipher", pp.SS.Cipher)
+		dst["udp"] = pp.SS.UDP
+		setNonEmptyString(dst, "plugin", pp.SS.Plugin)
+		if len(pp.SS.PluginOpts) > 0 {
+			dst["plugin_opts"] = maps.Clone(pp.SS.PluginOpts)
+		}
+	}
+	if pp.Hysteria2 != nil {
+		setNonEmptyString(dst, "obfs", pp.Hysteria2.Obfs)
+		setNonEmptyString(dst, "up", pp.Hysteria2.Up)
+		setNonEmptyString(dst, "down", pp.Hysteria2.Down)
+		setNonEmptyString(dst, "masquerade", pp.Hysteria2.Masquerade)
+		if pp.Hysteria2.IgnoreClientBandwidth {
+			dst["ignore_client_bandwidth"] = true
+		}
+	}
+	if pp.TUIC != nil {
+		setNonEmptyString(dst, "congestion_controller", pp.TUIC.CongestionController)
+		setNonEmptyString(dst, "udp_relay_mode", pp.TUIC.UDPRelayMode)
+		if pp.TUIC.ZeroRTTHandshake {
+			dst["zero_rtt_handshake"] = true
+		}
+		setNonEmptyString(dst, "heartbeat_interval", pp.TUIC.HeartbeatInterval)
+		if pp.TUIC.DisableSNI {
+			dst["disable_sni"] = true
+		}
+	}
+	if pp.AnyTLS != nil {
+		setNonEmptyString(dst, "padding_scheme", pp.AnyTLS.PaddingScheme)
+		if pp.AnyTLS.IdleSessionCheckInterval > 0 {
+			dst["idle_session_check_interval_seconds"] = pp.AnyTLS.IdleSessionCheckInterval
+		}
+		if pp.AnyTLS.IdleSessionTimeout > 0 {
+			dst["idle_session_timeout_seconds"] = pp.AnyTLS.IdleSessionTimeout
+		}
+		if pp.AnyTLS.MinIdleSession > 0 {
+			dst["min_idle_session"] = pp.AnyTLS.MinIdleSession
+		}
+	}
 }
 
 // GetAccessTags returns a defensive copy of the inbound's Layer 2 access tags.
@@ -808,3 +996,9 @@ func (i *MihomoInbound) ReleaseAllUserPorts() error {
 	i.addedUsersMu.Unlock()
 	return nil
 }
+
+// Verify interface compliance.
+var (
+	_ inbound.Inbound                   = (*MihomoInbound)(nil)
+	_ inbound.TransportSecurityProvider = (*MihomoInbound)(nil)
+)

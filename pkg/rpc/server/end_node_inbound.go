@@ -17,6 +17,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/params"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 	"github.com/lureiny/v2raymg/pkg/store"
@@ -120,25 +121,47 @@ func (s *EndNodeServer) AddInbound(ctx context.Context, inboundOpReq *proto.Inbo
 
 func (s *EndNodeServer) GetInbound(ctx context.Context, getInboundReq *proto.GetInboundReq) (*proto.GetInboundRsp, error) {
 	getInboundRsp := &proto.GetInboundRsp{Code: 0}
-	c, err := s.getXrayContainer()
-	if err != nil {
-		errMsg := fmt.Sprintf("get xray container err > %v", err)
+	if s == nil || s.containerMgr == nil {
+		errMsg := "container manager not initialized"
 		log.Error("get inbound failed", "err", errMsg, "tag", getInboundReq.GetTag())
 		getInboundRsp.Code = 901
 		getInboundRsp.Msg = errMsg
 		return getInboundRsp, nil
 	}
-	inb, err := c.GetInboundConfig(getInboundReq.GetTag())
-	if err != nil {
-		errMsg := fmt.Sprintf("inbound with tag(%s) is not exist", getInboundReq.GetTag())
-		log.Error("get inbound failed", "err", errMsg, "tag", getInboundReq.GetTag())
-		getInboundRsp.Code = 901
-		getInboundRsp.Msg = errMsg
+
+	tag := strings.TrimSpace(getInboundReq.GetTag())
+	if tag != "" {
+		detail, err := s.containerMgr.GetInboundDetail(tag, "", chain.SummarizeURI)
+		if err != nil {
+			log.Error("get inbound failed", "err", err.Error(), "tag", tag)
+			getInboundRsp.Code = 901
+			getInboundRsp.Msg = err.Error()
+			return getInboundRsp, nil
+		}
+		data, err := json.Marshal(detail)
+		if err != nil {
+			log.Error("encode inbound failed", "err", err.Error(), "tag", tag)
+			getInboundRsp.Code = 902
+			getInboundRsp.Msg = err.Error()
+			return getInboundRsp, nil
+		}
+		getInboundRsp.Data = string(data)
 		return getInboundRsp, nil
 	}
-	data, err := inb.ToNative()
+
+	details, err := s.containerMgr.ListInboundDetails("", chain.SummarizeURI)
 	if err != nil {
-		log.Error("encode inbound failed", "err", err.Error(), "tag", getInboundReq.GetTag())
+		log.Error("list inbound details failed", "err", err.Error())
+		getInboundRsp.Code = 902
+		getInboundRsp.Msg = err.Error()
+		return getInboundRsp, nil
+	}
+	if details == nil {
+		details = []*inbound.Detail{}
+	}
+	data, err := json.Marshal(details)
+	if err != nil {
+		log.Error("encode inbound list failed", "err", err.Error())
 		getInboundRsp.Code = 902
 		getInboundRsp.Msg = err.Error()
 		return getInboundRsp, nil
