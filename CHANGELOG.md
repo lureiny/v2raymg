@@ -4,6 +4,32 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-07 — v2.11.0 动态容器启停、全容器统一 Inbound Detail 抽象与安全加固
+
+本次版本新增运行期动态容器启停与 SQLite 状态持久化（Migration 19）、全容器统一的 `inbound.Detail` 查询抽象与 MCP 深度脱敏，并完成并发安全、端口管理、CLI 对齐及 API 文档的全面加固与测试验证。
+
+### Highlights
+
+#### 1. 动态容器启停与 SQLite 状态持久化（Migration 19）
+- **运行期热启停接口**：新增 HTTP `PUT /api/containers/:type`（gRPC `SetContainerEnabled` / MCP `set_container_enabled`，标记 `DestructiveHint: true`）及 `GET /api/containers?include_disabled=true`（返回 `enabled`、`state`、`version`、`source` 与 `supports_chain`），支持集群扇出控制且保留 `nodes.<node>` 仅返回已启用容器列表的向后兼容约定；尚未完成集群双向注册的目标节点计入 `failed`（全部失败返回 `500`）
+- **无损禁用与恢复**：禁用容器时先写入 SQLite `container_states`（Fail-Closed），再停止容器进程、通过 `UserManager.SuspendContainerForwards` 摘除活跃 Forward 规则并阻塞恢复期间新建转发，但完整保留持久化 inbound 与用户 `PortMappings`；重新启用时恢复原监听与端口映射
+- **升级引导与状态优先级**：首次从旧版升级时自动将 `config.yaml` 中 `containers:` 配置引导写入 SQLite `container_states`；后续启动以 SQLite 状态为准（差异日志仅记录 `diff_keys` 不泄密）；配置文件开关容器方式现已标记为废弃，保留仅作升级迁移用途
+- **Mode A 与 `AuthHysteria2` 加固**：修复启动固定端口预占与配置覆盖优先级，确保禁用态 `snell`/`hysteria` 可随时动态启用且显式 `config` 覆盖生效；`AuthHysteria2` 对禁用容器、缺失 `InboundMetaProvider` 实现及 `hysteria-default` 禁用态一律 Fail-Closed 返回 `403`
+
+#### 2. 全容器统一 `inbound.Detail` 抽象与 MCP 脱敏加固
+- **全容器 `GET /api/inbound` 统一细节**：打通 `xray`、`mihomo`、`snell` 与 `hysteria`（含 `Mode A` 默认入站）的 `Detail` 抽象，省略 `src_tag` 时返回按 `(container, tag)` 排序的 `[]Detail` 数组，支持 `container` 归一化过滤（含 `hysteria2` → `hysteria`）；对缺少 `"container"` 字段的旧版单对象与数组响应保持兼容，仅管理员 HTTP `GET /api/inbound` 返回完整排障细节且两层共享屏蔽 `chain_uri`/`chain_outbound_uri` 与 `traffic_stats_secret`
+- **MCP 全量凭据脱敏**：`SanitizeDetailJSONForMCP` 在大小写与分隔符无关规则下覆盖 `certificates[].key`、`mldsa65Seed`、`reality_mldsa65_seed`、`reality_private_key`、`settings.accounts[].pass`、`quicSettings.key`、`kcpSettings.seed`、`secretKey`、`echServerKeys` 与 `private-key` 等敏感字段，统一脱敏为 `"[REDACTED]"`
+
+#### 3. 安全护栏、并发生命周期与 CLI / 文档完善
+- **运行时路径拦截与参数校验**：新增 `ValidateRuntimeConfigOverride` 在 `ContainerMgr` 与 RPC 层递归禁止通过 `PUT /api/containers/:type` 覆盖 `binary_path`、`config_file`、`config_file_path`、`data_dir`、`cert_file`、`key_file`；严格校验四容器端口（`<=65535`，`hysteria` 拒绝 `<0`、`mihomo` 非环回 `external_controller` 必填 `secret`），`hysteria` 配置文件收紧为 `0600` 权限，Binary 下载器增加 `5m` HTTP 超时
+- **并发与生命周期修复**：`ContainerMgr` 新增分容器 `WithContainer` 序列化、`StartAll`/`RestoreAll`/`StopAll` 短持锁快照、管理端口与旧 Mode A 固定端口失败回滚以及重复/别名容器条目校验；统一 `Xray Executor` 与 `BaseContainer` 状态机；`Mihomo` 与 `Hysteria` 启动失败时同步清理事件协程、后台任务与残留 UDP 转发规则
+- **CLI 与文档对齐**：`cmd/cli/` 新增 `ListContainers`、`SetContainerEnabled` 及 `GetInbound -container` 参数与自动补全；同步更新 `README.md`、`docs/http-api-reference.md`（v8）与 `docs/mcp-guide.md`
+
+### ⚠️ 升级注意
+- **数据库迁移与兼容性（Migration 19）**：本次新增 `container_states` 表，向后兼容旧版索引；首次从旧版本升级启动时会自动将 `config.yaml` 中 `containers:` 段迁移入库，之后动态开关应通过 `PUT /api/containers/:type` / MCP / CLI 操作，重启优先以 SQLite `container_states` 为准
+- **滚动升级行为**：向未升级至 `v2.11.0` 的旧版节点调用 `PUT /api/containers/:type` 时，旧节点返回 gRPC `Unimplemented` 并记入 `failed`（混合集群返回 `200`、全部旧节点返回 `500`）；向未升级至 `68465dc` 的旧节点省略 `src_tag` 查询 `GET /api/inbound` 遇到 Code `901` 时，混合集群仍返回已升级节点结果并记失败日志
+- **运行时配置安全边界**：通过 `PUT /api/containers/:type` / `set_container_enabled` 传 `config` 时不再允许覆盖 `binary_path`/`config_file`/`config_file_path`/`data_dir`/`cert_file`/`key_file`（返回 `500` / Code `601`）；如需修改宿主机路径请编辑本地配置文件并重启节点
+
 ## 2026-11-27 — v2.10.1 订阅显示命名统一、全局 `_01` 去重与链式代理 API 文档完善
 
 本次小版本统一了多客户端订阅节点的显示命名与全局去重规则，使链式入站直接展示后端代理名称，并补齐了链式代理及两层 Tag 相关的 HTTP API 与内置 `/help` 文档。
