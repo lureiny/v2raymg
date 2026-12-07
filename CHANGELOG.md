@@ -4,6 +4,29 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-07 — v2.13.0 统一 `user.group` 两级访问控制与 L1 空分组 Fail-Closed
+
+本次版本加固 Layer 1 空分组 Fail-Closed 不变量并重构两级访问控制模型：统一使用 `UserSpec.TargetGroup`（API `"group"`）同时参与 Node 级（L1）与 Inbound 级（L2）访问判定，彻底移除独立的 `user.inbound_tags`，并将 Inbound 的 `access_tags` 全链路重命名为 `groups`。
+
+### Highlights
+
+#### 1. Layer 1 空 `user.group` Fail-Closed 与写路径加固
+- **L1 空分组严格拦截**：集群同步模式下，`UserManager.isUserVisibleLocked` 在 `strings.TrimSpace(user.TargetGroup) == ""` 时不再 fail-open，改为拒绝可见（`return false`）并输出 `log.Warn` 日志（同时规范了 `nil` 用户判定）
+- **创建 / 更新 / 启动回填防御**：`EnableClusterSync`、`AddUser`、`SetUserGroup` 统一对 `group` / `defaultGroup` 做空白裁剪并拒绝空/空白分组（集群模式 `AddUser` 留空会回填配置的 `defaultGroup`，若解析后仍为空则拒绝；单机模式可保持为空）；`BackfillClusterFields` 在节点启动时为空/空白 `TargetGroup` 的活跃用户按单调递增 `UpdatedAtUs` 与重算 `Hash` 自动回填 `defaultGroup`（避免时钟超前记录被旧副本覆盖）
+
+#### 2. 统一 `user.group` 两级访问控制（移除 `user.inbound_tags`，Inbound `access_tags` → `groups`）
+- **两级统一求值语义**：用户使用某个 Inbound 须同时满足「活跃且未过期」→ **L1（Node 级：`user.group` 非空且存在于 `local_node_groups`）** → **L2（Inbound 级：`inbound.groups` 为空时继承 L1，非空时要求非空 `user.group` 存在于 `inbound.groups`）**，单机模式下无组用户访问受限 Inbound 拒绝访问并记录 `log.Debug`（避免周期性对账产生 `WARN` 刷屏）
+- **全链路统一清理与重命名**：
+  - 从 `contracts.User`、`pkg/proxy/usermanager/sync/hash.go`、`user_store.go` 读写、HTTP/MCP（`add_user` / `update_user` / `GET /api/user`）、CLI 与 gRPC 中彻底移除 `user.inbound_tags`（`rpc_server.proto` 将 `User` 字段 `16, 17` 标记 `reserved`）
+  - Inbound 的 `access_tags` across `contracts.InboundMeta`、`ContainerMgr`、4 容器（`xray`/`mihomo`/`snell`/`hysteria`）、订阅与 `AuthHysteria2`、gRPC（`InboundInfo.groups=4`、`FastAddInboundReq.groups=17`、`SetInboundGroupsReq` + `rpc SetInboundGroups`）、HTTP（`PUT /api/inbounds/groups`、`POST /api/inbound/fast` `groups`）、MCP（`set_inbound_groups`、`fast_add_inbound` `groups`）与 CLI（`SetInboundGroups`）统一重命名为 `groups`
+
+### ⚠️ 升级注意
+- **破坏性接口变更（HTTP / MCP / CLI / gRPC）**：
+  - `PUT /api/inbounds/tags` 已替换为 **`PUT /api/inbounds/groups`**（请求字段 `"groups"`），MCP 工具 `set_inbound_tags` 已替换为 **`set_inbound_groups`**，gRPC `SetInboundAccessTags` 已替换为 **`SetInboundGroups`**，CLI `SetInboundAccessTags` / `setInboundTags` 已替换为 **`SetInboundGroups`**
+  - `POST /api/inbound/fast` 与 `fast_add_inbound`、`GET /api/inbounds` 的字段 `"access_tags"` 已重命名为 **`"groups"`**
+  - `POST /api/user`、`PUT /api/user`、`GET /api/user` 与 MCP `add_user` / `update_user` / `list_users` 不再接受或返回 `"inbound_tags"`
+- **SQLite 向后兼容**：保留既有 `inbounds.access_tags` 列（映射为 `InboundRecord.Groups`）与历史 `users.inbound_tags` 列（`NOT NULL DEFAULT '[]'`，应用层不再读写），现有数据库无需手工迁移即可平滑升级；集群内既有空 `TargetGroup` 的活跃用户在启动 `BackfillClusterFields()` 后会自动回填为节点 `default_group`
+
 ## 2026-12-07 — v2.12.0 集群内直连入站链式下游（ChainRelay Option A）与 Snell 出站支持
 
 本次版本新增集群内节点 `direct` 入站快速联动接入链式代理下游（Option A `ChainRelay`，SQLite Migration 20）与 `snell://` 出站支持，全程复用现有 HTTP / MCP / CLI 接口且零新增 HTTP 路由或 MCP 工具，同时补齐并发锁序与凭据脱敏加固。
