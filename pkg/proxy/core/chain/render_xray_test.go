@@ -220,6 +220,7 @@ func TestRenderXrayOutbound_UnsupportedSuggestsMihomo(t *testing.T) {
 		{"hysteria2", "hy2://user:pass@home.example.com:443?sni=home.example.com", ""},
 		{"tuic", "tuic://00112233-4455-6677-8899-aabbccddeeff:pwd@home.example.com:443", ""},
 		{"anytls", "anytls://pwd@home.example.com:443?sni=home.example.com", ""},
+		{"snell", "snell://psk@home.example.com:4005?version=5", "snell"},
 		{"ss with plugin", "ss://" + ui + "@home.example.com:443?plugin=" + plugin, ""},
 		{"vless tls insecure", "vless://uuid-1@home.example.com:443?security=tls&insecure=1", "allowinsecure"},
 		{"trojan tls insecure", "trojan://tpw@home.example.com:443?insecure=1", "allowinsecure"},

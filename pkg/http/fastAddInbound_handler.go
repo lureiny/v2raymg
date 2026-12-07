@@ -2,10 +2,15 @@ package http
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/lureiny/v2raymg/pkg/cluster"
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/rpc/client"
@@ -14,15 +19,16 @@ import (
 
 const fastAddInboundHelp = `POST /api/inbound/fast
 	快速添加指定配置的inbound
-	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "access_tags":[], "remark":"", ...}
+	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "chain_target":{"node":"","container":"","inbound":"","host_override":""}, "access_tags":[], "remark":"", ...}
 	protocol: vless, vmess, trojan, shadowsocks, hysteria2, tuic, anytls (hysteria2/tuic/anytls 仅 container=mihomo)
 	transport: tcp, ws, h2(http), grpc, httpupgrade, xhttp, splithttp (也可用 stream 字段, 向后兼容)
 	security: tls(默认), reality
 	domain: 证书域名 (tls 时使用); 为空则自签
 	inbound_type: direct(默认) 或 chain (仅 127.0.0.1 本地链式代理入口; container 需支持 chain outbound)
-	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, vless://, trojan://); direct 时禁止填写
+	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, snell://, vless://, trojan://); direct 时禁止填写, 与 chain_target 互斥
+	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定, 与 chain_uri 互斥, 禁止自环与链式嵌套
 	access_tags: Layer 2 访问控制标签数组 (空数组表示所有可见用户均可使用)
-	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment)
+	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment 或出口节点-入站名)
 	reality_target, reality_server_names, reality_short_ids: Reality 参数
 	flow: VLESS flow, 一般为 "xtls-rprx-vision" (配合 reality 使用)
 	convenience fields: ws_path, grpc_service_name, http_path, http_host(逗号分隔), httpupgrade_path, xhttp_path, xhttp_mode, alpn, flow, sniffing_enabled
@@ -30,6 +36,15 @@ const fastAddInboundHelp = `POST /api/inbound/fast
 	tuic (container=mihomo): congestion_controller, udp_relay_mode, zero_rtt_handshake, heartbeat_interval(支持 "10s" / 纯毫秒数), disable_sni
 	anytls (container=mihomo): padding_scheme(server-only inline 文本), idle_session_check_interval_seconds(int, 客户端), idle_session_timeout_seconds(int, 客户端), min_idle_session(int, 客户端)
 	extra_params: map[string]string, 透传任意参数到 Executor (如 tls_min_version, tls_reject_unknown_sni, uuid, 以及尚未提升为便捷字段的协议参数)`
+
+// ChainTargetSpec specifies a cluster-internal exit node inbound to use as a
+// chained proxy downstream (automatically provisioning an isolated chain relay).
+type ChainTargetSpec struct {
+	Node         string `json:"node" jsonschema:"Exit cluster node name or node_id (required; 'all' is not allowed)"`
+	Container    string `json:"container" jsonschema:"Exit container type: 'xray', 'mihomo', 'snell', or 'hysteria' (required)"`
+	Inbound      string `json:"inbound" jsonschema:"Target direct inbound tag on the exit node (required)"`
+	HostOverride string `json:"host_override,omitempty" jsonschema:"Optional advertised host override for the relay URI written onto the entry node (defaults to exit node's proxy_host)"`
+}
 
 // FastAddInboundReq is the request payload for POST /api/inbound/fast and MCP tool fast_add_inbound.
 type FastAddInboundReq struct {
@@ -101,10 +116,11 @@ type FastAddInboundReq struct {
 	IdleSessionTimeoutSeconds       int    `json:"idle_session_timeout_seconds,omitempty" jsonschema:"AnyTLS client-only idle session timeout in seconds (0 uses runtime default)"`
 	MinIdleSession                  int    `json:"min_idle_session,omitempty" jsonschema:"AnyTLS client-only minimum idle session count (0 uses runtime default)"`
 	// Chain proxy & Layer 2 access isolation fields.
-	InboundType string   `json:"inbound_type,omitempty" jsonschema:"Inbound exposure mode: 'direct' (default) or 'chain' (loopback-only local relay bound to 127.0.0.1)"`
-	ChainURI    string   `json:"chain_uri,omitempty" jsonschema:"Upstream proxy URI for 'chain' inbounds (required when inbound_type='chain', forbidden when 'direct')"`
-	AccessTags  []string `json:"access_tags,omitempty" jsonschema:"Layer 2 access tags restricting which users may use this inbound (empty means unrestricted)"`
-	Remark      string   `json:"remark,omitempty" jsonschema:"Optional human-readable remark (chain inbounds default to the URI fragment if omitted)"`
+	InboundType string           `json:"inbound_type,omitempty" jsonschema:"Inbound exposure mode: 'direct' (default) or 'chain' (loopback-only local relay bound to 127.0.0.1)"`
+	ChainURI    string           `json:"chain_uri,omitempty" jsonschema:"Upstream proxy URI for 'chain' inbounds (mutually exclusive with chain_target; forbidden when 'direct')"`
+	ChainTarget *ChainTargetSpec `json:"chain_target,omitempty" jsonschema:"Cluster-internal exit node inbound target for 'chain' inbounds; automatically provisions a relay on the exit node (mutually exclusive with chain_uri; forbidden when 'direct')"`
+	AccessTags  []string         `json:"access_tags,omitempty" jsonschema:"Layer 2 access tags restricting which users may use this inbound (empty means unrestricted)"`
+	Remark      string           `json:"remark,omitempty" jsonschema:"Optional human-readable remark (chain inbounds default to the URI fragment if omitted)"`
 }
 
 type FastAddInboundHandler struct{ HttpHandlerImp }
@@ -168,17 +184,21 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 		Scope:          ScopeAdmin,
 		Help:           fastAddInboundHelp,
 		MCPName:        "fast_add_inbound",
-		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri), and Layer 2 access_tags options. Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
+		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and Layer 2 access_tags options. Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
 		Execute: func(ctx context.Context, caller Caller, req FastAddInboundReq) (map[string]any, error) {
 			rawType := strings.TrimSpace(req.InboundType)
 			chainURI := strings.TrimSpace(req.ChainURI)
+			hasChainTarget := req.ChainTarget != nil
+			if chainURI != "" && hasChainTarget {
+				return nil, NewEndpointErr(400, "chain_uri and chain_target are mutually exclusive")
+			}
 			var (
 				inboundType contracts.InboundType
 				err         error
 			)
-			if rawType == "" && chainURI != "" {
+			if rawType == "" && (chainURI != "" || hasChainTarget) {
 				inboundType = contracts.InboundTypeChain
 			} else {
 				inboundType, err = contracts.NormalizeInboundType(rawType)
@@ -186,12 +206,52 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 					return nil, NewEndpointErr(400, err.Error())
 				}
 			}
-			if inboundType == contracts.InboundTypeChain && chainURI == "" {
-				return nil, NewEndpointErr(400, "chain_uri is required when inbound_type is 'chain'")
+			if inboundType == contracts.InboundTypeChain && chainURI == "" && !hasChainTarget {
+				return nil, NewEndpointErr(400, "chain_uri or chain_target is required when inbound_type is 'chain'")
 			}
 			if inboundType == contracts.InboundTypeDirect && chainURI != "" {
 				return nil, NewEndpointErr(400, "chain_uri must not be specified when inbound_type is 'direct'")
 			}
+			if inboundType == contracts.InboundTypeDirect && hasChainTarget {
+				return nil, NewEndpointErr(400, "chain_target must not be specified when inbound_type is 'direct'")
+			}
+
+			var (
+				exitNodeTarget string
+				exitCT         contracts.ContainerType
+				exitInbound    string
+				hostOverride   string
+			)
+			if hasChainTarget {
+				exitNodeTarget = strings.TrimSpace(req.ChainTarget.Node)
+				if exitNodeTarget == "" {
+					return nil, NewEndpointErr(400, "chain_target.node is required")
+				}
+				if strings.EqualFold(exitNodeTarget, "all") {
+					return nil, NewEndpointErr(400, "chain_target.node cannot be 'all'")
+				}
+				rawExitCT := strings.TrimSpace(req.ChainTarget.Container)
+				if rawExitCT == "" {
+					return nil, NewEndpointErr(400, "chain_target.container is required")
+				}
+				exitCT = contracts.NormalizeContainerType(rawExitCT)
+				switch exitCT {
+				case contracts.ContainerXray, contracts.ContainerMihomo, contracts.ContainerSnell, contracts.ContainerHysteria:
+				default:
+					return nil, NewEndpointErr(400, fmt.Sprintf("unsupported chain_target.container: %s", req.ChainTarget.Container))
+				}
+				exitInbound = strings.TrimSpace(req.ChainTarget.Inbound)
+				if exitInbound == "" {
+					return nil, NewEndpointErr(400, "chain_target.inbound is required")
+				}
+				hostOverride = strings.TrimSpace(req.ChainTarget.HostOverride)
+				if trimmedTag := strings.TrimSpace(req.Tag); trimmedTag != "" {
+					if err := contracts.ValidateInboundTag(trimmedTag); err != nil {
+						return nil, NewEndpointErr(400, fmt.Sprintf("invalid tag %q: %v", trimmedTag, err))
+					}
+				}
+			}
+
 			accessTags, err := contracts.NormalizeAccessTags(req.AccessTags)
 			if err != nil {
 				return nil, NewEndpointErr(400, fmt.Sprintf("invalid access_tags: %v", err))
@@ -251,6 +311,29 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 			nodes := s.GetTargetNodes(req.Target)
 			if len(nodes) == 0 {
 				return nil, NewEndpointErr(502, "no available node")
+			}
+
+			var exitNode *cluster.Node
+			if hasChainTarget {
+				exitNodes := s.GetTargetNodes(exitNodeTarget)
+				if len(exitNodes) == 0 {
+					return nil, NewEndpointErr(502, fmt.Sprintf("no available exit node %q", exitNodeTarget))
+				}
+				if len(exitNodes) > 1 {
+					return nil, NewEndpointErr(400, fmt.Sprintf("chain_target.node %q matched multiple nodes; specify node_id instead", exitNodeTarget))
+				}
+				exitNode = exitNodes[0]
+				for _, entryNode := range nodes {
+					if isSameClusterNode(entryNode, exitNode) {
+						return nil, NewEndpointErr(400, "self-loop chain_target is not allowed")
+					}
+				}
+				if !exitNode.RegisteredRemote() {
+					return nil, NewEndpointErr(502, fmt.Sprintf("exit node %q is not available", exitNode.GetName()))
+				}
+				if s.GetLocalNode() == nil {
+					return nil, NewEndpointErr(500, "local node not initialized")
+				}
 			}
 
 			// Build extra_params: merge explicit fields + caller-provided map
@@ -339,7 +422,14 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 				}
 			}
 
+			if hasChainTarget {
+				return s.executeFastAddWithChainTarget(ctx, req, inboundType, transport, accessTags, extra, nodes, exitNode, exitCT, exitInbound, hostOverride)
+			}
+
 			rpcClient := client.NewEndNodeClient(nodes, s.GetLocalNode())
+			if rpcClient == nil {
+				return nil, NewEndpointErr(500, "local node not initialized")
+			}
 			_, failedList, _ := rpcClient.ReqToMultiEndNodeServer(ctx, client.FastAddInboundType, &proto.FastAddInboundReq{
 				InboundBuilderType: getBuilderType(req.Protocol),
 				StreamBuilderType:  getBuilderType(transport), // legacy field for backward compat
@@ -360,13 +450,257 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 				Remark:             strings.TrimSpace(req.Remark),
 			}, s.GetClusterToken())
 			if len(failedList) != 0 {
-				errMsg := joinFailedList(failedList)
+				errMsg := client.SanitizeChainURIError(joinFailedList(failedList), chainURI)
 				log.Errorf("Err=%s|Target=%s", errMsg, req.Target)
 				return nil, NewEndpointErr(500, errMsg)
 			}
 			return map[string]any{"code": 0, "msg": "ok"}, nil
 		},
 	}
+}
+
+func (s *HttpServer) executeFastAddWithChainTarget(
+	ctx context.Context,
+	req FastAddInboundReq,
+	inboundType contracts.InboundType,
+	transport string,
+	accessTags []string,
+	extra map[string]string,
+	nodes []*cluster.Node,
+	exitNode *cluster.Node,
+	exitCT contracts.ContainerType,
+	exitInbound string,
+	hostOverride string,
+) (map[string]any, error) {
+	exitClient := client.NewEndNodeClient([]*cluster.Node{exitNode}, s.GetLocalNode())
+	if exitClient == nil {
+		return nil, NewEndpointErr(500, "local node not initialized")
+	}
+
+	results := make(map[string]map[string]any, len(nodes))
+	failedList := make(map[string]string)
+
+	for _, entryNode := range nodes {
+		entryTag := strings.TrimSpace(req.Tag)
+		if entryTag == "" {
+			var tagErr error
+			entryTag, tagErr = generateChainTargetTag(req.Protocol)
+			if tagErr != nil {
+				return nil, NewEndpointErr(500, fmt.Sprintf("generate inbound tag failed: %v", tagErr))
+			}
+		}
+
+		if !entryNode.RegisteredRemote() {
+			msg := fmt.Sprintf("entry node %q is not registered/available", entryNode.GetName())
+			if len(nodes) == 1 {
+				return nil, NewEndpointErr(502, msg)
+			}
+			failedList[entryNode.GetName()] = msg
+			continue
+		}
+
+		// Step 1: Provision isolated chain relay on exitNode.
+		provSucc, provFailed, provErr := exitClient.ReqToMultiEndNodeServer(
+			ctx,
+			client.ProvisionChainRelayReqType,
+			&proto.ProvisionChainRelayReq{
+				Container:        string(exitCT),
+				InboundTag:       exitInbound,
+				SourceNodeId:     entryNode.GetNodeId(),
+				SourceNodeName:   entryNode.GetName(),
+				SourceInboundTag: entryTag,
+				HostOverride:     hostOverride,
+				Remark:           strings.TrimSpace(req.Remark),
+			},
+			s.GetClusterToken(),
+		)
+		if provErr != nil {
+			errMsg := client.SanitizeChainURIError(provErr.Error(), "")
+			log.Errorf("Err=%s|OpType=provisionChainRelay|ExitNode=%s", errMsg, exitNode.GetName())
+			if len(nodes) == 1 {
+				return nil, NewEndpointErr(classifyProvisionErrStatus(errMsg), errMsg)
+			}
+			failedList[entryNode.GetName()] = errMsg
+			continue
+		}
+		if len(provFailed) != 0 {
+			errMsg := client.SanitizeChainURIError(joinFailedList(provFailed), "")
+			log.Errorf("Err=%s|OpType=provisionChainRelay|ExitNode=%s", errMsg, exitNode.GetName())
+			if len(nodes) == 1 {
+				return nil, NewEndpointErr(classifyProvisionErrStatus(errMsg), errMsg)
+			}
+			failedList[entryNode.GetName()] = errMsg
+			continue
+		}
+		provRsp, ok := provSucc[exitNode.GetName()].(*proto.ProvisionChainRelayRsp)
+		if !ok || provRsp == nil || strings.TrimSpace(provRsp.GetRelayId()) == "" || strings.TrimSpace(provRsp.GetOutboundUri()) == "" {
+			errMsg := "provision chain relay returned invalid response"
+			log.Errorf("Err=%s|OpType=provisionChainRelay|ExitNode=%s", errMsg, exitNode.GetName())
+			if len(nodes) == 1 {
+				return nil, NewEndpointErr(http.StatusBadGateway, errMsg)
+			}
+			failedList[entryNode.GetName()] = errMsg
+			continue
+		}
+
+		// Step 2: Create chained inbound on entryNode bound 1:1 to the provisioned relay.
+		chainRefProto := &proto.ChainRef{
+			ExitNodeId:     firstNonEmptyHTTP(provRsp.GetExitNodeId(), exitNode.GetNodeId()),
+			ExitNodeName:   firstNonEmptyHTTP(provRsp.GetExitNodeName(), exitNode.GetName()),
+			ExitContainer:  string(exitCT),
+			ExitInboundTag: exitInbound,
+			RelayId:        provRsp.GetRelayId(),
+		}
+		entryClient := client.NewEndNodeClient([]*cluster.Node{entryNode}, s.GetLocalNode())
+		addSucc, addFailed, addErr := entryClient.ReqToMultiEndNodeServer(
+			ctx,
+			client.FastAddInboundType,
+			&proto.FastAddInboundReq{
+				InboundBuilderType: getBuilderType(req.Protocol),
+				StreamBuilderType:  getBuilderType(transport),
+				Transport:          transport,
+				Port:               req.Port,
+				Domain:             req.Domain,
+				IsXtls:             req.IsXtls,
+				Tag:                entryTag,
+				ContainerType:      req.Container,
+				Security:           req.Security,
+				RealityTarget:      req.RealityTarget,
+				RealityServerNames: req.RealityServerNames,
+				RealityShortIds:    req.RealityShortIDs,
+				ExtraParams:        extra,
+				InboundType:        string(inboundType),
+				ChainUri:           provRsp.GetOutboundUri(),
+				AccessTags:         accessTags,
+				Remark:             strings.TrimSpace(req.Remark),
+				ChainRef:           chainRefProto,
+			},
+			s.GetClusterToken(),
+		)
+
+		// Step 3: Roll back exitNode relay synchronously if entryNode failed.
+		if addErr != nil || len(addFailed) != 0 || len(addSucc) == 0 {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_, rbFailed, rbErr := exitClient.ReqToMultiEndNodeServer(
+				rbCtx,
+				client.RevokeChainRelayReqType,
+				&proto.RevokeChainRelayReq{RelayId: provRsp.GetRelayId()},
+				s.GetClusterToken(),
+			)
+			rbCancel()
+			if rbErr != nil || len(rbFailed) > 0 {
+				log.Warn("rollback chain relay failed after entry FastAddInbound error",
+					"relay_id", provRsp.GetRelayId(),
+					"exit_node", exitNode.GetName(),
+					"err", rbErr,
+					"failed", rbFailed,
+				)
+			}
+
+			var step2Err string
+			switch {
+			case addErr != nil:
+				step2Err = client.SanitizeChainURIError(addErr.Error(), provRsp.GetOutboundUri())
+			case len(addFailed) != 0:
+				step2Err = client.SanitizeChainURIError(joinFailedList(addFailed), provRsp.GetOutboundUri())
+			default:
+				step2Err = fmt.Sprintf("node: %s > err: entry node failed without response", entryNode.GetName())
+			}
+			log.Errorf("Err=%s|Target=%s", step2Err, entryNode.GetName())
+			if len(nodes) == 1 {
+				return nil, NewEndpointErr(500, step2Err)
+			}
+			failedList[entryNode.GetName()] = step2Err
+			continue
+		}
+
+		chainRefOut := &contracts.ChainRef{
+			ExitNodeID:     chainRefProto.GetExitNodeId(),
+			ExitNodeName:   chainRefProto.GetExitNodeName(),
+			ExitContainer:  chainRefProto.GetExitContainer(),
+			ExitInboundTag: chainRefProto.GetExitInboundTag(),
+			RelayID:        chainRefProto.GetRelayId(),
+		}
+		if len(nodes) == 1 {
+			return map[string]any{
+				"code":      0,
+				"msg":       "ok",
+				"tag":       entryTag,
+				"chain_ref": chainRefOut,
+			}, nil
+		}
+		results[entryNode.GetName()] = map[string]any{
+			"tag":       entryTag,
+			"chain_ref": chainRefOut,
+		}
+	}
+
+	if len(failedList) != 0 {
+		errMsg := joinFailedList(failedList)
+		log.Errorf("Err=%s|Target=%s", errMsg, req.Target)
+		return nil, NewEndpointErr(500, errMsg)
+	}
+	return map[string]any{
+		"code":    0,
+		"msg":     "ok",
+		"results": results,
+	}, nil
+}
+
+func isSameClusterNode(a, b *cluster.Node) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	if idA, idB := strings.TrimSpace(a.GetNodeId()), strings.TrimSpace(b.GetNodeId()); idA != "" && idB != "" {
+		return idA == idB
+	}
+	return strings.TrimSpace(a.GetName()) != "" && strings.TrimSpace(a.GetName()) == strings.TrimSpace(b.GetName())
+}
+
+func generateChainTargetTag(protocol string) (string, error) {
+	var raw [3]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	protoPart := strings.ToLower(strings.TrimSpace(protocol))
+	if protoPart == "" {
+		protoPart = "vless"
+	}
+	return fmt.Sprintf("chain-%s-%s", protoPart, hex.EncodeToString(raw[:])), nil
+}
+
+func classifyProvisionErrStatus(errMsg string) int {
+	lower := strings.ToLower(errMsg)
+	switch {
+	case strings.Contains(lower, "nesting"),
+		strings.Contains(lower, "disabled"),
+		strings.Contains(lower, "not found"),
+		strings.Contains(lower, "not enabled"),
+		strings.Contains(lower, "does not support"),
+		strings.Contains(lower, "is required"),
+		strings.Contains(lower, "invalid"):
+		return http.StatusBadRequest
+	case strings.Contains(lower, "rpc error:"),
+		strings.Contains(lower, "connection"),
+		strings.Contains(lower, "deadline exceeded"),
+		strings.Contains(lower, "unavailable"),
+		strings.Contains(lower, "eof"):
+		return http.StatusBadGateway
+	default:
+		return http.StatusInternalServerError
+	}
+}
+
+func firstNonEmptyHTTP(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func (handler *FastAddInboundHandler) handlerFunc(c *gin.Context) {

@@ -348,7 +348,7 @@ func TestInboundDeleteByNameEndpoint_HTTP(t *testing.T) {
 
 		wantHelp := `DELETE /api/inbounds
 	按 container 类型 + name 删除 inbound
-	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>"}`
+	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "force": false}`
 		if (&InboundDeleteByNameHandler{}).help() != wantHelp {
 			t.Fatalf("legacy InboundDeleteByNameHandler.help() drifted")
 		}
@@ -763,7 +763,7 @@ func TestMCP_InboundsWriteEndpoints(t *testing.T) {
 
 		// delete_inbound schema
 		delSchema := parseToolSchema(t, byName["delete_inbound"])
-		for _, field := range []string{"target", "container", "name"} {
+		for _, field := range []string{"target", "container", "name", "force"} {
 			if p, ok := delSchema.Properties[field]; !ok || p.Description == "" {
 				t.Errorf("delete_inbound schema missing property or description for %q", field)
 			}
@@ -774,7 +774,7 @@ func TestMCP_InboundsWriteEndpoints(t *testing.T) {
 			t.Errorf("delete_inbound required=%v, want [container name]", delReq)
 		}
 
-		// fast_add_inbound schema — all 50 properties present with descriptions, none required.
+		// fast_add_inbound schema — all properties present with descriptions, none required.
 		fastSchema := parseToolSchema(t, byName["fast_add_inbound"])
 		expectedFastFields := []string{
 			"target", "tag", "protocol", "stream", "transport", "domain", "is_xtls", "port",
@@ -787,7 +787,7 @@ func TestMCP_InboundsWriteEndpoints(t *testing.T) {
 			"obfs", "obfs_password", "up", "down", "masquerade", "ignore_client_bandwidth",
 			"congestion_controller", "udp_relay_mode", "zero_rtt_handshake", "heartbeat_interval", "disable_sni",
 			"padding_scheme", "idle_session_check_interval_seconds", "idle_session_timeout_seconds", "min_idle_session",
-			"inbound_type", "chain_uri", "access_tags", "remark",
+			"inbound_type", "chain_uri", "chain_target", "access_tags", "remark",
 		}
 		if len(fastSchema.Properties) != len(expectedFastFields) {
 			t.Fatalf("fast_add_inbound property count=%d, want %d", len(fastSchema.Properties), len(expectedFastFields))

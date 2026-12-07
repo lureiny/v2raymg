@@ -15,7 +15,7 @@ import (
 const inboundListHelp = `GET /api/inbounds
 	列出所有节点的所有 inbound（跨 xray/snell/hysteria/mihomo container）
 	query: target（默认当前节点）
-	返回: [{"container":"xray","name":"tag1","inbound_type":"direct|chain","access_tags":[...],"remark":"...","chain_protocol":"...","chain_target":"..."}, ...]`
+	返回: [{"container":"xray","name":"tag1","inbound_type":"direct|chain","access_tags":[...],"remark":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}, ...]`
 
 // InboundListReq is the request payload for GET /api/inbounds and MCP tool list_inbounds.
 type InboundListReq struct {
@@ -29,7 +29,7 @@ func (s *HttpServer) inboundListEndpoint() Endpoint[InboundListReq, any] {
 		Scope:          ScopeAdmin,
 		Help:           inboundListHelp,
 		MCPName:        "list_inbounds",
-		MCPDescription: "List all proxy inbounds across all containers (xray, snell, hysteria, mihomo) on the target cluster node(s). Target defaults to 'all' (every cluster node) or accepts a specific node name or node_id.",
+		MCPDescription: "List all proxy inbounds across all containers (xray, snell, hysteria, mihomo) on the target cluster node(s), including chain_ref topology metadata when present. Target defaults to 'all' (every cluster node) or accepts a specific node name or node_id.",
 		ReadOnly:       true,
 		Execute: func(ctx context.Context, caller Caller, req InboundListReq) (any, error) {
 			target := req.Target
@@ -41,6 +41,9 @@ func (s *HttpServer) inboundListEndpoint() Endpoint[InboundListReq, any] {
 				return nil, NewEndpointErr(502, "no available node")
 			}
 			rpcClient := client.NewEndNodeClient(nodes, s.GetLocalNode())
+			if rpcClient == nil {
+				return nil, NewEndpointErr(500, "local node not initialized")
+			}
 			succList, failedList, _ := rpcClient.ReqToMultiEndNodeServer(
 				ctx,
 				client.ListInboundReqType,
@@ -79,13 +82,14 @@ func (handler *InboundListHandler) help() string {
 
 const inboundDeleteByNameHelp = `DELETE /api/inbounds
 	按 container 类型 + name 删除 inbound
-	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>"}`
+	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "force": false}`
 
 // InboundDeleteByNameReq is the request payload for DELETE /api/inbounds and MCP tool delete_inbound.
 type InboundDeleteByNameReq struct {
 	Target    string `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
 	Container string `json:"container" jsonschema:"Container type owning the inbound: 'xray', 'snell', 'hysteria', or 'mihomo' (required)"`
 	Name      string `json:"name" jsonschema:"Inbound tag/name to delete (required)"`
+	Force     bool   `json:"force,omitempty" jsonschema:"Force deletion even if active chain inbounds reference this inbound (revokes downstream relays)"`
 }
 
 func (s *HttpServer) inboundDeleteByNameEndpoint() Endpoint[InboundDeleteByNameReq, map[string]any] {
@@ -95,7 +99,7 @@ func (s *HttpServer) inboundDeleteByNameEndpoint() Endpoint[InboundDeleteByNameR
 		Scope:          ScopeAdmin,
 		Help:           inboundDeleteByNameHelp,
 		MCPName:        "delete_inbound",
-		MCPDescription: "Delete an inbound by container type and inbound tag name on the target cluster node(s). This removes the inbound listener and disconnects active proxy sessions using it. Target defaults to the local node when omitted.",
+		MCPDescription: "Delete an inbound by container type and inbound tag name on the target cluster node(s). Returns 409 conflict if referenced by active upstream chain inbounds unless force=true; deleting an upstream chain inbound automatically revokes its exit relay. Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    true,
 		Execute: func(ctx context.Context, caller Caller, req InboundDeleteByNameReq) (map[string]any, error) {
@@ -111,15 +115,21 @@ func (s *HttpServer) inboundDeleteByNameEndpoint() Endpoint[InboundDeleteByNameR
 				return nil, NewEndpointErr(502, "no available node")
 			}
 			rpcClient := client.NewEndNodeClient(nodes, s.GetLocalNode())
+			if rpcClient == nil {
+				return nil, NewEndpointErr(500, "local node not initialized")
+			}
 			_, failedList, _ := rpcClient.ReqToMultiEndNodeServer(
 				ctx,
 				client.DeleteInboundByNameReqType,
-				&proto.DeleteInboundByNameReq{Container: req.Container, Name: req.Name},
+				&proto.DeleteInboundByNameReq{Container: req.Container, Name: req.Name, Force: req.Force},
 				s.GetClusterToken(),
 			)
 			if len(failedList) != 0 {
 				errMsg := joinFailedList(failedList)
 				log.Errorf("Err=%s|OpType=deleteInboundByName|Target=%s|Container=%s|Name=%s", errMsg, req.Target, req.Container, req.Name)
+				if strings.Contains(errMsg, "referenced by active chain inbound") {
+					return nil, NewEndpointErr(409, errMsg)
+				}
 				return nil, NewEndpointErr(500, errMsg)
 			}
 			return map[string]any{"code": 0, "msg": "ok"}, nil
@@ -186,6 +196,9 @@ func (s *HttpServer) inboundSetTagsEndpoint() Endpoint[SetInboundTagsReq, map[st
 				return nil, NewEndpointErr(502, "no available node")
 			}
 			rpcClient := client.NewEndNodeClient(nodes, s.GetLocalNode())
+			if rpcClient == nil {
+				return nil, NewEndpointErr(500, "local node not initialized")
+			}
 			_, failedList, _ := rpcClient.ReqToMultiEndNodeServer(
 				ctx,
 				client.SetInboundAccessTagsReqType,

@@ -27,8 +27,72 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 19 {
-		t.Errorf("expected 19 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 20 {
+		t.Errorf("expected 20 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion20_ChainRelaysAndChainRef(t *testing.T) {
+	m := migrations.All[19] // version 20
+	if m.Version != 20 {
+		t.Fatalf("expected version 20, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS chain_relays",
+		"idx_chain_relays_inbound",
+		"ALTER TABLE inbounds ADD COLUMN chain_ref_json",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 20 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v20.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	// Apply v1-19, insert a legacy inbound, then migrate to v20.
+	if err := store.Migrate(db, migrations.All[:19]); err != nil {
+		t.Fatalf("Migrate v1-19: %v", err)
+	}
+	if _, err := db.DB().Exec(`INSERT INTO inbounds (tag, container_type, native_json) VALUES ('in1', 'xray', '{}')`); err != nil {
+		t.Fatalf("insert legacy inbound: %v", err)
+	}
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v20: %v", err)
+	}
+
+	if !tableExists(t, db, "chain_relays") {
+		t.Fatal("chain_relays table should exist after v20")
+	}
+	if !indexExists(t, db, "idx_chain_relays_inbound") {
+		t.Fatal("idx_chain_relays_inbound index should exist after v20")
+	}
+
+	var chainRefJSON string
+	if err := db.DB().QueryRow(`SELECT chain_ref_json FROM inbounds WHERE tag='in1'`).Scan(&chainRefJSON); err != nil {
+		t.Fatalf("scan chain_ref_json: %v", err)
+	}
+	if chainRefJSON != "" {
+		t.Errorf("legacy inbound chain_ref_json = %q, want empty", chainRefJSON)
+	}
+
+	if _, err := db.DB().Exec(
+		`INSERT INTO chain_relays (relay_id, container_type, inbound_tag, bind_port) VALUES ('r1', 'hysteria', 'hy2-default', 30001)`,
+	); err != nil {
+		t.Fatalf("insert chain_relays: %v", err)
+	}
+	var network, authToken, srcNodeID, srcNodeName, srcTag string
+	var createdAt int64
+	if err := db.DB().QueryRow(
+		`SELECT network, auth_token, source_node_id, source_node_name, source_inbound_tag, created_at FROM chain_relays WHERE relay_id='r1'`,
+	).Scan(&network, &authToken, &srcNodeID, &srcNodeName, &srcTag, &createdAt); err != nil {
+		t.Fatalf("scan chain_relays defaults: %v", err)
+	}
+	if network != "tcp" || authToken != "" || srcNodeID != "" || srcNodeName != "" || srcTag != "" || createdAt != 0 {
+		t.Errorf("unexpected chain_relays defaults: net=%q tok=%q src=(%q,%q,%q) ts=%d", network, authToken, srcNodeID, srcNodeName, srcTag, createdAt)
 	}
 }
 

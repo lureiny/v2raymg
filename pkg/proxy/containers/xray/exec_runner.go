@@ -993,11 +993,21 @@ func (e *Executor) addInboundNativeLocked(nativeInboundJSON []byte, persist bool
 			if normErr != nil {
 				it = contracts.InboundTypeDirect
 			}
+			var chainRef *contracts.ChainRef
+			if it == contracts.InboundTypeChain && strings.TrimSpace(existingRec.ChainRefJSON) != "" {
+				var refErr error
+				chainRef, refErr = unmarshalChainRefJSON(existingRec.ChainRefJSON)
+				if refErr != nil {
+					log.Warn("[AddInboundNative] invalid chain_ref_json in existing record, ignoring",
+						"tag", tag, "err", refErr)
+				}
+			}
 			opts.meta = contracts.InboundMeta{
 				InboundType:      it,
 				AccessTags:       slices.Clone(existingRec.AccessTags),
 				ChainOutboundURI: existingRec.ChainOutboundURI,
 				Remark:           existingRec.Remark,
+				ChainRef:         chainRef,
 			}
 			if existingRec.CertSource != "" {
 				opts.certSource = existingRec.CertSource
@@ -1128,6 +1138,11 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 		extra["cert_source"] = certSource
 	}
 
+	var chainRef *contracts.ChainRef
+	if inboundType == contracts.InboundTypeChain {
+		chainRef = opts.meta.ChainRef.Clone()
+	}
+
 	xi := &XrayInbound{
 		tag:               tag,
 		protocol:          protocol,
@@ -1146,6 +1161,7 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 		accessTags:        slices.Clone(opts.meta.AccessTags),
 		chainOutboundURI:  opts.meta.ChainOutboundURI,
 		remark:            opts.meta.Remark,
+		chainRef:          chainRef,
 		addedUsers:        make(map[string]struct{}),
 	}
 
@@ -1894,6 +1910,7 @@ type XrayInbound struct {
 	accessTags       []string
 	chainOutboundURI string
 	remark           string
+	chainRef         *contracts.ChainRef
 
 	// addedUsers tracks users that have been successfully added to this inbound.
 	// Reconcile uses this to skip users that are already wired up, avoiding
@@ -1983,6 +2000,13 @@ func (in *XrayInbound) GetRemark() string {
 	return in.remark
 }
 
+// GetChainRef returns a defensive clone of the inbound's cluster chain ref.
+func (in *XrayInbound) GetChainRef() *contracts.ChainRef {
+	in.metaMu.RLock()
+	defer in.metaMu.RUnlock()
+	return in.chainRef.Clone()
+}
+
 // GetMeta returns a snapshot of the inbound's chain and visibility metadata.
 func (in *XrayInbound) GetMeta() contracts.InboundMeta {
 	in.metaMu.RLock()
@@ -1996,6 +2020,7 @@ func (in *XrayInbound) GetMeta() contracts.InboundMeta {
 		AccessTags:       slices.Clone(in.accessTags),
 		ChainOutboundURI: in.chainOutboundURI,
 		Remark:           in.remark,
+		ChainRef:         in.chainRef.Clone(),
 	}
 }
 
@@ -2019,6 +2044,7 @@ func (in *XrayInbound) toInboundRecord() *InboundRecord {
 		AccessTags:       slices.Clone(meta.AccessTags),
 		ChainOutboundURI: meta.ChainOutboundURI,
 		Remark:           meta.Remark,
+		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
 	}
 }
 
@@ -2690,6 +2716,10 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	}
 
 	remark := strings.TrimSpace(fastGetString(params, "remark", ""))
+	chainRef := extractChainRefParam(params)
+	if inboundType != contracts.InboundTypeChain {
+		chainRef = nil
+	}
 	var chainOutboundJSON []byte
 	if inboundType == contracts.InboundTypeChain {
 		specChain, rendered, chainErr := parseAndRenderXrayChainOutbound(chainOutboundTag(tag), chainURI)
@@ -3055,6 +3085,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		accessTags:        slices.Clone(accessTags),
 		chainOutboundURI:  chainURI,
 		remark:            remark,
+		chainRef:          chainRef.Clone(),
 		addedUsers:        make(map[string]struct{}),
 	}
 	// Track temp cert files so they are cleaned up when the inbound is removed (Bug 2)
@@ -3655,11 +3686,22 @@ func (e *Executor) Restore(ctx context.Context) error {
 			continue
 		}
 
+		var chainRef *contracts.ChainRef
+		if inboundType == contracts.InboundTypeChain && strings.TrimSpace(rec.ChainRefJSON) != "" {
+			var refErr error
+			chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
+			if refErr != nil {
+				log.Warn("[Restore] invalid chain_ref_json, ignoring",
+					"inbound", rec.Tag, "err", refErr)
+			}
+		}
+
 		meta := contracts.InboundMeta{
 			InboundType:      inboundType,
 			AccessTags:       accessTags,
 			ChainOutboundURI: rec.ChainOutboundURI,
 			Remark:           rec.Remark,
+			ChainRef:         chainRef,
 		}
 
 		var chainOutboundJSON []byte

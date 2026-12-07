@@ -324,6 +324,36 @@ var (
 		Default:     "",
 	}
 
+	chainNodeSuggest = prompt.Suggest{
+		Text:        "chain_node",
+		Description: "exit cluster node name or node_id for cluster-internal chain target",
+		Default:     "",
+	}
+
+	chainContainerSuggest = prompt.Suggest{
+		Text:        "chain_container",
+		Description: "exit container type (xray / mihomo / snell / hysteria) for chain target",
+		Default:     "",
+	}
+
+	chainInboundSuggest = prompt.Suggest{
+		Text:        "chain_inbound",
+		Description: "target direct inbound tag on the exit node for chain target",
+		Default:     "",
+	}
+
+	chainHostOverrideSuggest = prompt.Suggest{
+		Text:        "chain_host_override",
+		Description: "optional advertised host override for the cluster-internal chain relay URI",
+		Default:     "",
+	}
+
+	forceSuggest = prompt.Suggest{
+		Text:        "force",
+		Description: "force deletion even if active chain inbounds reference this inbound",
+		Default:     false,
+	}
+
 	accessTagsSuggest = prompt.Suggest{
 		Text:        "access_tags",
 		Description: "comma-separated Layer 2 access tags (empty = unrestricted)",
@@ -406,7 +436,7 @@ func GetSuggest(h *prompt.HandlerInfo, input string) ([]prompt.Suggest, error) {
 		currentInput := inputs[len(inputs)-1]
 
 		if isInputNodeName(lastFlag, h.SuggestPrefix) {
-			return getNodeSuggest(currentInput)
+			return getNodeSuggest(currentInput, lastFlag != h.SuggestPrefix+chainNodeSuggest.Text)
 		}
 
 		if isInputUserName(lastFlag, h.SuggestPrefix, inputs[0]) {
@@ -418,6 +448,9 @@ func GetSuggest(h *prompt.HandlerInfo, input string) ([]prompt.Suggest, error) {
 		}
 
 		if isInputInboundName(lastFlag, h.SuggestPrefix) {
+			if lastFlag == h.SuggestPrefix+chainInboundSuggest.Text {
+				return getInboundNameSuggest(getParamValue(input, chainNodeSuggest.Text), getParamValue(input, chainContainerSuggest.Text), currentInput)
+			}
 			return getInboundNameSuggest(getTargetParam(input), getContainerParam(input), currentInput)
 		}
 
@@ -432,7 +465,8 @@ func GetSuggest(h *prompt.HandlerInfo, input string) ([]prompt.Suggest, error) {
 func isInputNodeName(lastFlag, suggestPrefix string) bool {
 	return lastFlag == suggestPrefix+srcNodeSuggest.Text ||
 		lastFlag == suggestPrefix+dstNodeSuggest.Text ||
-		lastFlag == suggestPrefix+targetSuggest.Text
+		lastFlag == suggestPrefix+targetSuggest.Text ||
+		lastFlag == suggestPrefix+chainNodeSuggest.Text
 }
 
 func isInputUserName(lastFlag, suggestPrefix, handlerName string) bool {
@@ -442,7 +476,8 @@ func isInputUserName(lastFlag, suggestPrefix, handlerName string) bool {
 }
 
 func isInputContainerName(lastFlag, suggestPrefix string) bool {
-	return lastFlag == suggestPrefix+containerSuggest.Text
+	return lastFlag == suggestPrefix+containerSuggest.Text ||
+		lastFlag == suggestPrefix+chainContainerSuggest.Text
 }
 
 func isInputEnabledFlag(lastFlag, suggestPrefix string) bool {
@@ -453,7 +488,8 @@ func isInputInboundName(lastFlag, suggestPrefix string) bool {
 	return lastFlag == suggestPrefix+tagSuggest.Text ||
 		lastFlag == suggestPrefix+srcTagSuggest.Text ||
 		lastFlag == suggestPrefix+dstTagSuggest.Text ||
-		lastFlag == suggestPrefix+inboundNameSuggest.Text
+		lastFlag == suggestPrefix+inboundNameSuggest.Text ||
+		lastFlag == suggestPrefix+chainInboundSuggest.Text
 }
 
 // getTargetParam extracts the value of -target from the current input line.
@@ -517,14 +553,15 @@ func getUserSuggest(node, currentInput string) ([]prompt.Suggest, error) {
 	return suggests, nil
 }
 
-func getNodeSuggest(input string) ([]prompt.Suggest, error) {
+func getNodeSuggest(input string, includeAll bool) ([]prompt.Suggest, error) {
 	nodeMutex.Lock()
 	defer nodeMutex.Unlock()
-	results := []prompt.Suggest{
-		{
+	results := []prompt.Suggest{}
+	if includeAll {
+		results = append(results, prompt.Suggest{
 			Text:        "all",
 			SuggestType: prompt.SuggestOfHandler,
-		},
+		})
 	}
 	for _, node := range localNodeList {
 		if prompt.IsMatch(input, node.GetName()) {

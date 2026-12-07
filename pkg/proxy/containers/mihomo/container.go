@@ -770,11 +770,17 @@ func (c *MihomoContainer) parseFastAddMetadata(tag string, params map[string]any
 		}
 	}
 
+	chainRef := extractChainRefParam(params)
+	if inboundType != contracts.InboundTypeChain {
+		chainRef = nil
+	}
+
 	return contracts.InboundMeta{
 		InboundType:      inboundType,
 		AccessTags:       accessTags,
 		ChainOutboundURI: chainURI,
 		Remark:           remark,
+		ChainRef:         chainRef,
 	}, listen, listenAddr, nil
 }
 
@@ -1036,6 +1042,7 @@ func (c *MihomoContainer) persistInbound(inb *MihomoInbound) error {
 		AccessTags:       meta.AccessTags,
 		ChainOutboundURI: meta.ChainOutboundURI,
 		Remark:           meta.Remark,
+		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
 	}
 	return c.storeMgr.InboundStore().Save(rec)
 }
@@ -1178,11 +1185,20 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 				log.Warnf("mihomo: skip inbound record %q with invalid access_tags: %v", rec.Tag, err)
 				continue
 			}
+			var chainRef *contracts.ChainRef
+			if inboundType == contracts.InboundTypeChain && strings.TrimSpace(rec.ChainRefJSON) != "" {
+				var refErr error
+				chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
+				if refErr != nil {
+					log.Warnf("mihomo: invalid chain_ref_json for inbound %q, ignoring: %v", rec.Tag, refErr)
+				}
+			}
 			inb.SetMeta(contracts.InboundMeta{
 				InboundType:      inboundType,
 				AccessTags:       accessTags,
 				ChainOutboundURI: rec.ChainOutboundURI,
 				Remark:           rec.Remark,
+				ChainRef:         chainRef,
 			})
 			// Re-attach user manager to restored inbounds so user-event and
 			// reconcile paths can call AddUser/RemoveUser/ReleaseAllUserPorts.

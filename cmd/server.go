@@ -16,6 +16,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/http/auth"
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/appconfig"
+	"github.com/lureiny/v2raymg/pkg/proxy/chainrelay"
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/hysteria" // register hysteria factory
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/mihomo"   // register mihomo factory
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/snell"    // register snell factory
@@ -239,6 +240,11 @@ func runEndNode(cfg *appconfig.AppConfig) {
 		HTTPPort:    cfg.EndNode.HttpPort,
 		ProxyHost:   cfg.EndNode.ProxyHost,
 	})
+	chainRelayMgr := chainrelay.NewManager(storeMgr.ChainRelayStore(), forwardMgr, containerMgr, forwardMgr)
+	containerMgr.SetRelayLifecycleHook(chainRelayMgr)
+	if err := chainRelayMgr.PreClaimPersistedPorts(); err != nil {
+		log.Warn("pre-claim chain relay ports failed", "err", err)
+	}
 	if err := containerMgr.LoadFromConfig(cfg.Containers); err != nil {
 		log.Error("load container config failed", "err", err)
 		os.Exit(1)
@@ -284,6 +290,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 		nodeStoreAdapter{nodeStore},
 	)
 	rpcServer.SetInboundStore(storeMgr.InboundStore())
+	rpcServer.SetChainRelayManager(chainRelayMgr)
 
 	// 9a. Cluster sync — enable on UserManager when configured.
 	if cfg.ClusterUser.Enabled {
@@ -337,6 +344,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	// Inject containerMgr explicitly so local handlers (e.g. AuthHysteria2
 	// two-layer access gating) do not fall back to the global RPC singleton.
 	httpServer.SetContainerMgr(containerMgr)
+	httpServer.SetChainRelayAuth(chainRelayMgr)
 	if cfg.EndNode.EnablePrometheus {
 		http.RegisterPrometheus(httpServer)
 	}
@@ -373,6 +381,9 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	// 12. Start containers
 	if err := containerMgr.StartAll(ctx); err != nil {
 		log.Error("start containers failed", "err", err)
+	}
+	if err := chainRelayMgr.RestoreAll(); err != nil {
+		log.Warn("restore chain relays failed", "err", err)
 	}
 
 	// 13. Wait for signal

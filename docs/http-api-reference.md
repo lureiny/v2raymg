@@ -1,6 +1,6 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-12-07 (v8 - 补齐 CLI 对齐、滚动升级兼容、Hysteria 启动失败清理、AuthHysteria2 Fail-Closed 及端口/控制器校验规则)
+> 更新时间: 2026-12-07 (v9 - 新增集群内直连入站联动作为链式下游 `chain_target` / Option A `ChainRelay`、Snell 出站支持、`DELETE /api/inbounds` `force` 与 `409 Conflict`、`GET /api/inbounds` / `GET /api/inbound` `chain_ref`、`AuthHysteria2` relay 鉴权与 CLI 同步)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
@@ -80,12 +80,12 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | POST | `/api/rotateAllPorts` | User | 全部端口轮换 |
 | POST | `/api/copyUserBetweenNodes` | Admin | 节点间复制用户 |
 | **Inbound 管理** |
-| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，支持按 `container`/`src_tag` 过滤） |
+| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，含 `chain_ref`，支持按 `container`/`src_tag` 过滤） |
 | POST | `/api/inbound` | Admin | 添加 inbound（raw JSON） |
-| POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 direct / chain 链式代理与 access_tags） |
-| GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、access_tags 与脱敏链式摘要） |
+| POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 `direct` / `chain` / 集群内 `chain_target`、`snell://` 出站与 `access_tags`） |
+| GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、`access_tags`、`chain_ref` 与脱敏链式摘要） |
 | PUT | `/api/inbounds/tags` | Admin | 动态更新 inbound 的 Layer 2 访问控制标签（`access_tags`），免重启生效 |
-| DELETE | `/api/inbounds` | Admin | 删除 inbound（按容器+名称） |
+| DELETE | `/api/inbounds` | Admin | 删除 inbound（按容器+名称；支持 `force`、`409 Conflict` 引用保护与上游级联吊销） |
 | **证书管理** |
 | GET | `/api/getCerts` | Admin | 列出证书 |
 | POST | `/api/cert` | Admin | 申请证书 |
@@ -104,7 +104,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | GET | `/sub` | Public | 获取代理订阅 |
 | **其他** |
 | POST | `/api/update` | Admin | 更新代理二进制版本 |
-| POST | `/api/authHysteria2` | Public | Hysteria2 认证回调（含两层 Tag 访问校验） |
+| POST | `/api/authHysteria2` | Public | Hysteria2 认证回调（含两层 Tag 校验及 `ChainRelay` 专属令牌认证） |
 | GET | `/api/metrics` | User/Admin | Prometheus 监控指标（需开启 `enable_prometheus`） |
 | GET | `/help/*relativePath` | Public | API 帮助信息 |
 | POST/GET/DELETE | `/mcp` | User/Admin | 内嵌无状态 MCP Server（需开启 `end_node.mcp.enabled`） |
@@ -615,6 +615,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `remark` | string | 展示备注（为空时省略） |
 | `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要 |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
+| `chain_ref` | object | 仅使用 `chain_target` 创建的集群内联动入站返回：`exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
 | `extensions` | object | 容器扩展参数深拷贝（已强制剥离 `chain_uri`/`chain_outbound_uri`） |
 | `native` | object | 容器原生 JSON 配置快照 |
 
@@ -656,6 +657,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
   "container": "xray",
   "inbound_type": "direct",
   "chain_uri": "",
+  "chain_target": null,
   "access_tags": [],
   "remark": "",
   "flow": "",
@@ -699,17 +701,72 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `inbound_type` | string | 否 | `"direct"`（默认）或 `"chain"`（1:1 绑定上游代理出站的链式入口）。省略 `inbound_type` 但传入非空 `chain_uri` 时自动归一为 `"chain"` |
-| `chain_uri` | string | 条件必填 | 上游代理 URI；`inbound_type="chain"` 时必填，`"direct"` 时禁止传入（违反均返回 `400`）。支持 `vless://`、`vmess://`、`trojan://`、`ss://`、`hysteria2://`/`hy2://`、`tuic://`、`anytls://`、`socks5://`、`http://`/`https://`（受目标容器能力约束） |
+| `inbound_type` | string | 否 | `"direct"`（默认）或 `"chain"`（1:1 绑定上游代理出站的链式入口）。省略 `inbound_type` 但传入非空 `chain_uri` 或 `chain_target` 时自动归一为 `"chain"` |
+| `chain_uri` | string | 条件必填 | 上游代理 URI；`inbound_type="chain"` 时与 `chain_target` 二选一且互斥，`"direct"` 时禁止传入（违反均返回 `400`）。支持 `vless://`、`vmess://`、`trojan://`、`ss://`、`snell://`、`hysteria2://`/`hy2://`、`tuic://`、`anytls://`、`socks5://`、`http://`/`https://`（受目标容器能力约束） |
+| `chain_target` | object | 条件必填 | 集群内出口节点直连入站联动目标 `{ "node", "container", "inbound", "host_override?" }`（Option A 自动在出口节点分配隔离 relay 端口/凭据并绑定到入口节点）；与 `chain_uri` 互斥，禁止 `"all"`、禁止自环（入口与出口同一节点）、禁止链式嵌套（目标必须为 `direct` 入站） |
 | `access_tags` | []string | 否 | Layer 2 访问控制标签数组（需匹配 `^[a-zA-Z0-9._-]{1,64}$`）。为空表示对本节点可见用户全部公开；非空表示仅拥有交集 `inbound_tags` 的用户可使用 |
-| `remark` | string | 否 | 可选展示备注；`chain` 入站省略时自动取 `chain_uri` 的 `#fragment`，仍为空时回退为 `tag` |
+| `remark` | string | 否 | 可选展示备注；`chain` 入站省略时自动取 `chain_uri` 的 `#fragment`（使用 `chain_target` 时默认为 `<exit_node>-<exit_inbound>`），仍为空时回退为 `tag` |
+
+**`chain_target` 子字段说明（集群内节点联动下游）:**
+
+| 子字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `node` | string | **是** | 出口节点名称或 `node_id`；禁止 `"all"`，存在重名节点时必须传 `node_id`（匹配多个节点返回 `400`），且不能与入口节点相同（自环返回 `400`） |
+| `container` | string | **是** | 出口节点容器：`xray` \| `mihomo` \| `snell` \| `hysteria`（经 `NormalizeContainerType` 归一化，`hysteria2` → `hysteria`） |
+| `inbound` | string | **是** | 出口节点目标 `direct` 入站 tag（如 `xray`/`mihomo` 自建直连入站，或 Mode A 固定 tag `snell-default` / `hysteria-default`）；禁止指向 `chain` 入站（嵌套返回 `400`） |
+| `host_override` | string | 否 | 覆盖写入入口节点 `outbound_uri` 的出口连接主机/域名（例如反代/中转入口域名；省略时按出口节点 `proxy_host` → `s.Host` 顺序回退） |
+
+> **CLI 对应命令**：交互式 CLI 中可使用 `FastAddInbound ... -chain_node <node|id> -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]`（不可与 `-chain_uri` 混用）。
+
+**集群内联动创建示例（入口节点 `node-entry` `mihomo` → 出口节点 `node-exit` `xray` 直连入站）:**
+```json
+{
+  "target": "node-entry",
+  "container": "mihomo",
+  "protocol": "vless",
+  "transport": "tcp",
+  "security": "reality",
+  "chain_target": {
+    "node": "node-exit",
+    "container": "xray",
+    "inbound": "direct-vless-exit",
+    "host_override": "exit.example.com"
+  },
+  "access_tags": ["vip-route"]
+}
+```
+
+**Response (200):**
+- 普通请求 / `chain_uri` 请求：`{"code": 0, "msg": "ok"}`
+- `chain_target` 单入口节点请求：
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "tag": "chain-vless-a1b2c3",
+  "chain_ref": {
+    "exit_node_id": "550e8400-e29b-41d4-a716-446655440000",
+    "exit_node_name": "node-exit",
+    "exit_container": "xray",
+    "exit_inbound_tag": "direct-vless-exit",
+    "relay_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+  }
+}
+```
+- `chain_target` 多入口节点请求：`{"code": 0, "msg": "ok", "results": {"<node>": {"tag": "...", "chain_ref": {...}}}}`
+- **Option A 凭据隔离与无污染**：出口节点容器内不新增任何用户或修改现有直连入站，`chain_relays` 专属 Forward 端口（内部用户名 `__relay:<relay_id>`）不进入 `users`、`/sub`、用户流量统计或 `/api/metrics`；`xray` / `mihomo` / `snell` 复用入站既有共享凭据，`hysteria`（Mode A）额外签发每条 relay 独立的 `auth_token`。`outbound_uri` 与 `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或错误消息中；若入口创建失败会同步执行 `RevokeChainRelay` 回滚（5s 超时保护）。出口容器禁用/重启用及节点进程重启会自动保留原 `bind_port` 恢复 relay。
+
+**Error（`POST /api/inbound/fast`）:**
+- `400`：参数不合法，含 `chain_uri` 与 `chain_target` 同时传入、`direct` 入站传 `chain_uri`/`chain_target`、`chain_target.node` 为空/`"all"`/重名歧义、自环、目标容器/入站不存在或 `disabled`、试图嵌套 `chain` 入站、不支持作为下游的协议（如 `xray` 下游仅支持 `vless`/`vmess`/`trojan`/`shadowsocks`），或非法 `tag`/`access_tags`
+- `502`：入口或出口节点未就绪/未注册集群（`"no available node"` / `"no available exit node"` / gRPC 传输超时或不可达）
+- `500`：入口节点创建失败（已触发出口 relay 自动回滚；错误信息经 `SanitizeChainURIError` 脱敏，含 SIP002 `ss://` 与 `vmess://` base64 解码密钥）
 
 **链式代理关键约束与安全策略:**
-- **1:1 不可变绑定**：仅允许在**新建 inbound** 时绑定 `inbound_type="chain"` 与 `chain_uri`，不支持原地修改已有 inbound 的类型或后端 URI（如需更换上游，请先 `DELETE /api/inbounds` 再新建）。
+- **1:1 不可变绑定**：仅允许在**新建 inbound** 时绑定 `inbound_type="chain"` 与 `chain_uri` / `chain_target`，不支持原地修改已有 inbound 的类型或后端 URI（如需更换上游，请先 `DELETE /api/inbounds` 再新建）。
 - **容器能力矩阵**（可通过 `GET /api/containers` 的 `details[].supports_chain` 查询）：
-  - `mihomo`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`、`hysteria2`/`hy2`、`tuic`、`anytls`、`socks5`、`http`/`https` 后端出站；入站同时支持 `vless`/`vmess`/`trojan`/`ss`/`hysteria2`/`tuic`/`anytls`。
-  - `xray`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`（不支持外部 SIP003 plugin）、`socks5`、`http`/`https` 后端出站；**不支持** `hysteria2`/`tuic`/`anytls` 出站；且因 Xray 26.2.6+ 移除了 `allowInsecure`、`network: "http"`（`h2`）、`security: "xtls"` 及 legacy XTLS flow，含此类参数的 `chain_uri` 会被直接拒绝，请改用 `mihomo` 容器（或将传输改为 `xhttp`）。
-  - `hysteria` / `snell`（`supports_chain: false`）：不支持创建 `chain` 入站，但完整支持 `access_tags` 与 `PUT /api/inbounds/tags`。
+  - `mihomo`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`、`snell`（v1..v5，`obfs`/`obfs-host`）、`hysteria2`/`hy2`、`tuic`、`anytls`、`socks5`、`http`/`https` 后端出站；入站同时支持 `vless`/`vmess`/`trojan`/`ss`/`hysteria2`/`tuic`/`anytls`。
+  - `xray`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`（不支持外部 SIP003 plugin）、`socks5`、`http`/`https` 后端出站；**不支持** `snell`/`hysteria2`/`tuic`/`anytls` 出站；且因 Xray 26.2.6+ 移除了 `allowInsecure`、`network: "http"`（`h2`）、`security: "xtls"` 及 legacy XTLS flow，含此类参数的 `chain_uri` 会被直接拒绝，请改用 `mihomo` 容器（或将传输改为 `xhttp`）。
+  - `hysteria` / `snell`（`supports_chain: false`）：不支持创建 `chain` 入站作为入口，但完整支持 `access_tags`、`PUT /api/inbounds/tags`，且均可作为 `chain_target` 的集群内出口直连下游（搭配 `mihomo` 作为入口）。
 - **Loopback 收口与 Fail-Closed**：`FastAddInbound` 默认监听地址为 `127.0.0.1`；`inbound_type="chain"` 时**强制锁定 `listen` 与 `listen_addr` 均为 `127.0.0.1`**（若 `extra_params` 传入其他监听地址将直接拒绝），用户流量统一经 Forward 层复用既有用户级限速与流量统计。后端断连时严格 Fail-Closed，绝不回落直连。
 - **后端地址准入策略（方案 A）**：无条件拦截未指定地址（`0.0.0.0/8`、`::`）、非标准/尾部点号数值 IPv4（如 `127.1`、`2130706433`、`0x7f000001`、`127.0.0.1.`）、多播/广播、链路本地/云元数据段（`169.254.0.0/16`、`fe80::/10`）以及本机管理端口和已分配端口；默认放行公网、Tailscale（`100.64.0.0/10`）、RFC1918 与 IPv6 ULA（`fc00::/7`）；默认拒绝 loopback（`127.0.0.0/8`、`::1`、`localhost`），仅在节点配置显式开启 `end_node.allow_loopback_chain_target: true` 时放行（开启后仍硬拦截管理端口与已分配端口）；域名按原样保留以支持动态 DDNS（Xray 26+ 出站设 `targetStrategy: "AsIs"`）。
 
@@ -994,6 +1051,21 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
       "chain_target": "sh-home.ddns.example:28443"
     },
     {
+      "container": "mihomo",
+      "name": "chain-vless-a1b2c3",
+      "inbound_type": "chain",
+      "remark": "node-exit-direct-vless-exit",
+      "chain_protocol": "vless",
+      "chain_target": "exit.example.com:31245",
+      "chain_ref": {
+        "exit_node_id": "550e8400-e29b-41d4-a716-446655440000",
+        "exit_node_name": "node-exit",
+        "exit_container": "xray",
+        "exit_inbound_tag": "direct-vless-exit",
+        "relay_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+      }
+    },
+    {
       "container": "xray",
       "name": "vless-tcp",
       "inbound_type": "direct"
@@ -1012,8 +1084,9 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `inbound_type` | string | `"direct"` 或 `"chain"` |
 | `access_tags` | []string | Layer 2 访问控制标签（为空或未设置时省略，表示对节点可见用户公开） |
 | `remark` | string | 展示备注（非空时返回） |
-| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`socks5`） |
+| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`snell`、`socks5`） |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
+| `chain_ref` | object | 仅使用 `chain_target` 创建的集群内联动入站返回，包含 `exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
 
 > **安全脱敏**：`GET /api/inbounds`（及对应 MCP 工具 `list_inbounds`）绝不返回包含密码、UUID、私钥等凭据的原始 `chain_uri`，仅返回脱敏后的 `chain_protocol` 与 `chain_target`。
 
@@ -1054,23 +1127,33 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### DELETE /api/inbounds - 删除 Inbound（按容器+名称）
 
-删除指定 inbound；若为 `inbound_type="chain"` 入站，会同步拆除关联的链式出站与专属路由规则。如需更换 `chain_uri` 或在 `direct` / `chain` 间切换，需先调用本接口删除再通过 `POST /api/inbound/fast` 重建。
+删除指定 inbound；若为 `inbound_type="chain"` 入站，会同步拆除关联的链式出站与专属路由规则；若关联了集群内 `chain_ref.relay_id`，会在本地删除完成后同步 best-effort 级联调用出口节点 `RevokeChainRelay` 吊销对应下游 relay（出口节点离线/不可达时仅记警告日志，不影响本地删除成功）。如需更换 `chain_uri`/`chain_target` 或在 `direct` / `chain` 间切换，需先调用本接口删除再通过 `POST /api/inbound/fast` 重建。
 
 **Request:**
 ```json
 {
   "target": "节点名",
   "container": "xray|snell|hysteria|mihomo",
-  "name": "inbound-tag"
+  "name": "inbound-tag",
+  "force": false
 }
 ```
 - `container` 和 `name` 必填（`container` 经 `NormalizeContainerType` 归一化，支持 `hysteria2` → `hysteria`，**空串直接拒绝，绝不默认映射到 `xray`**）。
+- **下游引用冲突保护（409 Conflict）**：若目标入站正被活跃上游 `chain` 入站引用，默认（`force: false`）返回 `409`（RPC Code `602`）列出引用来源 `source_node:source_tag`；显式传入 `force: true` 可强制删除并吊销本节点关联的 chain relay 规则。
 - **Mode A 容器特殊语义（`snell` / `hysteria`）**：删除 `snell-default` / `hysteria-default` 不会停止容器进程，而是持久化 `inboundEnabled=false`（Fail-Closed）并拆除所有活跃用户的转发规则；该禁用状态跨进程重启及容器禁用/重新启用周期均保持 Fail-Closed，直至显式重建启用。
 
 **Response (200):**
 ```json
 {"code": 0, "msg": "ok"}
 ```
+
+**Error & 语义说明:**
+- `400`：`"container is required"` / `"name is required"`
+- `409 Conflict`：目标直连入站正被活跃上游链式入站引用且未传 `force: true`（RPC Code `602`，示例：`"node: node-exit > err: inbound xray:direct-vless-exit is referenced by active chain inbound(s): node-entry:chain-vless-a1b2c3; delete upstream chain inbound(s) first or pass force=true"`）
+- `500`：目标容器或入站不存在等执行失败
+- `502`：`"no available node"`
+- 注：删除上游 `chain` 入站仅吊销下游对应 `ChainRelay`，**保持出口节点原有直连入站与直连用户继续可用**；出口节点暂时离线时仍返回 `200` 并记录警告日志（不阻断上游本地删除）。
+- **CLI 对应命令**：`DeleteInboundByName -target <node|all> -container <type> -name <tag> [-force]`。
 
 ---
 
@@ -1501,10 +1584,12 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 ```
 
 **Response:**
-- 成功: `200 {"ok": true, "id": "用户名"}`
+- 人类用户或活跃 `ChainRelay` 专属 `auth_token` 校验通过:
+  - 人类用户: `200 {"ok": true, "id": "<username>"}`
+  - 集群链式 `ChainRelay`: `200 {"ok": true, "id": "__relay:<relay_id>"}`（常量时间比对；若对应 relay 已通过上游级联吊销或 `force` 删除撤销，立即失效并返回 `403`）
 - 失败: `403 {"ok": false}`
 
-> **两层 Tag 门控与 Fail-Closed**：当节点已装配 `ContainerMgr` 时，鉴权会强制检查 `hysteria` 容器已启用且实现 `InboundMetaProvider`、`hysteria-default`（或活跃入站）未被禁用，并校验用户的 Layer 1（节点组）与 Layer 2（`access_tags` ↔ 用户 `inbound_tags`）。任一条件不满足均 Fail-Closed 返回 `403 {"ok": false}`。
+> **两层 Tag 门控与 Fail-Closed**：当节点已装配 `ContainerMgr` 时，鉴权会先强制检查 `hysteria` 容器已启用且实现 `InboundMetaProvider`、`hysteria-default`（或活跃入站）未被禁用，随后校验人类用户的 Layer 1（节点组）与 Layer 2（`access_tags` ↔ 用户 `inbound_tags`）；若常规用户未命中则再核验 `ChainRelay` 专属令牌。任一 Fail-Closed 条件不满足（如 `hysteria` 容器禁用或 `hysteria-default` 被删除禁用）均直接返回 `403 {"ok": false}`，即使携带有已持久化的 relay `auth_token` 也不放行。
 
 ---
 
@@ -1532,7 +1617,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
 - **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 34 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
-- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。详见 [mcp-guide.md](mcp-guide.md)。
+- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
 
@@ -1563,6 +1648,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | `401` | 未认证 | 未提供 Token、Token 无效或需 JWT 身份上下文 |
 | `403` | 权限不足 | 非 Admin 访问管理接口、密码错误 |
 | `404` | 资源不存在 | 证书不存在、MCP 未启用（`/mcp`）等 |
+| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站引用的下游入站（未传 `force: true`） |
 | `500` | 服务端错误 | RPC 调用失败、内部处理出错 |
 | `502` | 节点不可用 | 目标节点无法连接或不存在 |
 
@@ -1588,11 +1674,11 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 用户设置与节点复制 | `pkg/http/set_user_role_handler.go`, `pkg/http/set_user_bandwidth_handler.go`, `pkg/http/set_user_client_limit_handler.go`, `pkg/http/copy_user_between_nodes_handler.go` |
 | 端口轮换 | `pkg/http/rotate_inbound_port.go`, `pkg/http/rotate_all_ports.go` |
 | Inbound 与 Tag 隔离 | `pkg/http/bound_handler.go`, `pkg/http/inbound_list_handler.go`, `pkg/http/fastAddInbound_handler.go` |
-| 链式 URI 解析与准入 | `pkg/proxy/core/chain/` |
+| 链式 URI 解析与准入 | `pkg/proxy/core/chain/`, `pkg/proxy/chainrelay/` |
 | 证书 | `pkg/http/cert_handler.go`, `pkg/http/get_certs_handler.go`, `pkg/http/tranfer_cert_handler.go`, `pkg/http/delete_cert_handler.go` |
 | 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go` |
 | 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/gateway_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
 | 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |
-| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_containers.go` |
+| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |
 | Proto 定义 | `pkg/rpc/proto/rpc_server.proto` |

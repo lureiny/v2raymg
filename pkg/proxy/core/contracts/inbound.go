@@ -18,12 +18,37 @@ const (
 	InboundTypeChain InboundType = "chain"
 )
 
+// ChainRef holds topology metadata linking a chained inbound to its
+// cluster-internal exit node inbound and provisioned chain relay.
+type ChainRef struct {
+	ExitNodeID     string `json:"exit_node_id,omitempty"`
+	ExitNodeName   string `json:"exit_node_name,omitempty"`
+	ExitContainer  string `json:"exit_container,omitempty"`
+	ExitInboundTag string `json:"exit_inbound_tag,omitempty"`
+	RelayID        string `json:"relay_id,omitempty"`
+}
+
+// Clone returns a copy of r, or nil when r is nil.
+func (r *ChainRef) Clone() *ChainRef {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	return &cp
+}
+
+// IsEmpty reports whether r is nil or all of its fields are empty.
+func (r *ChainRef) IsEmpty() bool {
+	return r == nil || (r.ExitNodeID == "" && r.ExitNodeName == "" && r.ExitContainer == "" && r.ExitInboundTag == "" && r.RelayID == "")
+}
+
 // InboundMeta holds chain-proxy and visibility metadata for an inbound.
 type InboundMeta struct {
 	InboundType      InboundType `json:"inbound_type,omitempty"`
 	AccessTags       []string    `json:"access_tags,omitempty"`
 	ChainOutboundURI string      `json:"chain_outbound_uri,omitempty"`
 	Remark           string      `json:"remark,omitempty"`
+	ChainRef         *ChainRef   `json:"chain_ref,omitempty"`
 }
 
 // NormalizeInboundType validates and normalizes a raw inbound type string.

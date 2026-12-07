@@ -27,11 +27,12 @@ main.go                    # 程序入口
 pkg/
   proxy/                   # 代理核心(原 proxyrefactor,现为主干)
     core/
-      chain/               # 链式代理后端 URI 解析/安全策略(Plan A)/脱敏与 mihomo/xray 出站渲染
-      contracts/           # 领域模型(InboundSpec/InboundType/InboundMeta/UserSpec/ContainerModel/Protocol/NormalizeContainerType)
-      container/           # Container 抽象(Manager/Registry/Factory + ChainCapable/InboundTagUpdater/InboundMetaProvider + GetInboundDetail/ListInboundDetails)
+      chain/               # 链式代理后端 URI 解析/安全策略(Plan A)/脱敏与 mihomo/xray 出站渲染(含 snell://)
+      contracts/           # 领域模型(InboundSpec/InboundType/InboundMeta/ChainRef/UserSpec/ContainerModel/Protocol/NormalizeContainerType)
+      container/           # Container 抽象(Manager/Registry/Factory + ChainCapable/ChainRelayEndpointProvider/RelayLifecycleHook/InboundTagUpdater/InboundMetaProvider + GetInboundDetail/ListInboundDetails)
       inbound/             # Inbound 抽象(Inbound/TransportSecurityProvider/Detail/BuildDetail/SanitizeDetailJSONForMCP)
       subscription/        # 订阅核心(codec + converter:clash/surge/qv2ray)
+    chainrelay/            # 集群内直连入站作为链式下游(Option A): 隔离 relay 生命周期管理/端口预占与重启恢复
     containers/
       xray/                # xray 实现(exec + grpc + adapter + profilegen + updater)
       hysteria/            # hysteria 实现
@@ -45,11 +46,11 @@ pkg/
     tools/                 # 通用工具(process/binary_swapper/checksum/downloader/github_release_client)
   rpc/                     # 集群 gRPC
     proto/                 # rpc_server.proto + 生成的 pb
-    server/                # end node server + 各业务 RPC handler（含 end_node_containers.go 容器生命周期 RPC）
+    server/                # end node server + 各业务 RPC handler（含 end_node_containers.go、end_node_chain_relay.go）
     client/                # end_node rpc client
   http/                    # HTTP API(gin)与各路 handler(user/inbound/cert/sub/bound/node/rotate...)
   cluster/                 # 节点管理、发现、cluster_manager
-  store/                   # SQLite 持久化(user/inbound/node_groups/cluster_nodes/container_states + migrations)
+  store/                   # SQLite 持久化(user/inbound/node_groups/cluster_nodes/container_states/chain_relays + migrations)
   xrayapi/                 # xray 特定 API 封装(grpc/hotreload/hotupdate/internalproto/reality/types)
   certmgmt/                # 证书管理(domain + lego 封装 + service)
   collecter/               # 节点信息/ping 采集
@@ -184,6 +185,14 @@ Makefile                   # build / build-full (full_dns tag) / proto
       - `ValidateRuntimeConfigOverride` 在 `ContainerMgr.EnableContainer` 与 RPC `SetContainerEnabled`(Code `601`)双重拦截受限路径/可执行文件覆盖键(`binary_path`、`config_file`、`config_file_path`、`data_dir`、`cert_file`、`key_file`,递归不区分大小写);`SetContainerEnabled` 在 `enabled=false` 时将 `"{}"` 视为空配置放行、拒绝非法 JSON 与非空对象(Code `601`)。
       - HTTP `PUT /api/containers/:type` 对未完成集群注册(`!RegisteredRemote()`)的目标节点记入 `failed[name] = "node not registered with cluster yet"`(全部失败返回 `500` 而非空 `200`);`GET /api/containers` 对省略 `enabled`/`state` 的旧版对端回退在 `include_disabled=true/false` 下保持一致。
       - `ContainerMgr.EnableContainer` 结合 `PortDeclarator`/`PortReserver`(`DefaultForwardManager.ReservePort`)与 `cmd/port_claim.go` 启动预扫保护默认/自定义管理端口及固定/持久化入站端口不被转发层抢占,启动就绪并回放持久化 inbound 后无缝恢复用户原 forward 端口。
+15. **集群内节点直连入站联动作为链式下游(ChainRelay, Option A, Migration 20)**:
+    - **核心架构(Option A — 转发层隔离端口 + 差异化凭据模型)**:出口节点容器内不新增任何用户或修改现有直连入站结构,由 `pkg/proxy/chainrelay.Manager` 通过容器接口 `ChainRelayEndpointProvider` 读取真实本地端点(`xray` 原生 vless/vmess/trojan/ss、`mihomo` 全部支持协议、Mode A `snell`/`hysteria` 固定单入口),分配独立 `Forward` 端口并插入专属隔离规则(`Username: "__relay:<relay_id>"`)。其中 `xray`/`mihomo`/`snell` 复用原直连入站共享凭据并由独立 Forward 端口边界管控通断;`hysteria`(Mode A)额外签发每条 relay 独立的 UUID `auth_token`,并通过 `HttpServer.SetChainRelayAuth` → `AuthHysteria2` 在现有 Fail-Closed 门控与常规用户遍历之后以常量时间核验 `ValidateAuthToken`(命中返回 `{"ok": true, "id": "__relay:" + relayID}`)。`userMgr.statsCollector` 跳过 `__relay:` 记录,确保不污染人类用户订阅、`/api/user` 列表或流量指标。
+    - **持久化、锁序与启动顺序不变量(Migration 20 + `cmd/server.go`)**:新增 `chain_relays` 表与 `inbounds.chain_ref_json` 列。锁序严格固定为 `inboundOpMu → ContainerMgr.opMu[ct] (WithContainer) → chainrelay.Manager.mu → ForwardManager.mu / SQLite`(`m.mu` 绝不跨 `WithContainer`/`ResolveRelayTarget`/`BuildRelayURI` 持有,所有 `Revoke`/恢复检查在 `m.mu` 内原子同步)。启动阶段(`cmd/server.go`)必须在 `containerMgr.LoadFromConfig` **之前**调用 `chainRelayMgr.PreClaimPersistedPorts()` 预占已持久化 relay 绑定的 `bind_port`,随后注入 `containerMgr.SetRelayLifecycleHook` / `rpcServer.SetChainRelayManager` / `httpServer.SetChainRelayAuth`,并在 `containerMgr.StartAll(ctx)` 完成后调用 `chainRelayMgr.RestoreAll()` 按原端口恢复活跃 relay。
+    - **gRPC 与编排契约(不新增 HTTP 路由 / MCP 工具)**:
+      - 新增 gRPC `ProvisionChainRelay` / `RevokeChainRelay`,并在 `FastAddInboundReq.chain_ref=19`、`InboundInfo.chain_ref=8`、`DeleteInboundByNameReq.force=4` 扩展拓扑元数据与引用保护。
+      - `POST /api/inbound/fast`(MCP `fast_add_inbound` / CLI `-chain_node`/`-chain_container`/`-chain_inbound`/`-chain_host_override`)通过 `chain_target` 编排:禁止 `node="all"`、重名节点歧义(需传 `node_id`)、入口/出口自环、链式嵌套(目标入站必须为 `direct`),支持 `snell://` 下游连入 `mihomo`(由 `xray` 拒收),目标容器或入站处于 `disabled` 时返回 HTTP `400`,未指定 `tag` 时按 `chain-<proto>-<6hex>` 生成,入口创建失败同步执行 `RevokeChainRelay` 回滚(5s 超时保护)。
+      - **删除保护与级联回收(`DeleteInboundByName` / `DELETE /api/inbounds`)**:在 `inboundOpMu` 持有 `WithContainer(ct)` 回调内原子执行 `chainRelayMgr.ListByInbound` + 删除 + 强删 `RevokeByInbound`,未传 `force=true` 被引用时返回 Code `602` / HTTP `409 Conflict`;删除带有 `chain_ref.relay_id` 的上游 `chain` 入站时,在释放锁**之后**同步执行 best-effort `RevokeChainRelay` 级联吊销(出口节点离线时仅记 `WARN` 不阻断本地删除)。
+    - **凭据安全不变量**:`outbound_uri` 与 relay `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或返回错误信息中;`client.SanitizeChainURIError`(配合 `chain.ParseURI` 解码 SIP002 `ss://` 与 `vmess://` base64 凭据)在 RPC client / RPC server / HTTP 三层统一脱敏。
 
 > **新增 container 必读** — `docs/container-design-principles.md` 把上述 #1/#3/#4/#5 落成三条可操作的 container 开发原则,并给出"底层是否支持多 inbound / 是否有运行时 API"的适配模式矩阵(A/B/C)。接入新代理内核前必须读完并在设计文档里声明模式。
 

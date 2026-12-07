@@ -232,13 +232,15 @@ func ParseURI(rawURI string) (*OutboundSpec, error) {
 		}
 	case *codec.SnellNode:
 		spec = &OutboundSpec{
-			Scheme:   scheme,
-			Protocol: contracts.ProtocolSnell,
-			Host:     n.Host,
-			Port:     n.Port,
-			Remark:   n.NodeName,
-			Password: n.PSK,
-			Obfs:     n.Obfs,
+			Scheme:       scheme,
+			Protocol:     contracts.ProtocolSnell,
+			Host:         n.Host,
+			Port:         n.Port,
+			Remark:       n.NodeName,
+			Password:     n.PSK,
+			SnellVersion: n.Version,
+			Obfs:         n.Obfs,
+			ObfsHost:     n.ObfsHost,
 		}
 	default:
 		return nil, fmt.Errorf("chain: unsupported decoded node type %T", node)

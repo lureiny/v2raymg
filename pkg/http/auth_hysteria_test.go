@@ -191,4 +191,73 @@ func TestAuthHysteria2_FailClosedWhenContainerDisabledOrUnloaded(t *testing.T) {
 			t.Fatalf("expected 200 in legacy nil ContainerMgr fallback, got %d (%s)", resp.Code, resp.Body.String())
 		}
 	})
+
+	t.Run("chain relay auth token validation and fail-closed gating", func(t *testing.T) {
+		relayChecker := &stubChainRelayAuthChecker{
+			validTokens: map[string]string{
+				"relay-secret-uuid": "relay-id-42",
+			},
+		}
+
+		// Active & enabled hysteria container accepts relay token with __relay:<id>
+		cmEnabled := container.NewContainerMgr(nil, container.BuildOptions{})
+		cmEnabled.SetForTest(contracts.ContainerHysteria, &authHysteriaActiveStubContainer{
+			hasMeta: true,
+			meta: contracts.InboundMeta{
+				InboundType: contracts.InboundTypeDirect,
+				AccessTags:  []string{"vip"}, // relays bypass human Layer 2 tags
+			},
+		})
+		s := newTestHttpServer(ul)
+		s.SetContainerMgr(cmEnabled)
+		s.SetChainRelayAuth(relayChecker)
+		s.RegisterHandler(&AuthHysteria2{}, http.MethodPost)
+
+		resp := postAuthHysteria2(s, "relay-secret-uuid")
+		if resp.Code != http.StatusOK {
+			t.Fatalf("expected 200 for valid relay token, got %d (%s)", resp.Code, resp.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if okVal, _ := out["ok"].(bool); !okVal || out["id"] != "__relay:relay-id-42" {
+			t.Fatalf("unexpected relay auth response: %v", out)
+		}
+
+		// Wrong token still rejected (403)
+		respWrong := postAuthHysteria2(s, "wrong-relay-token")
+		if respWrong.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for wrong relay token, got %d", respWrong.Code)
+		}
+
+		// Fail-closed (403) when hysteria container is unloaded even for valid relay token
+		cmUnloaded := container.NewContainerMgr(nil, container.BuildOptions{})
+		s.SetContainerMgr(cmUnloaded)
+		respUnloaded := postAuthHysteria2(s, "relay-secret-uuid")
+		if respUnloaded.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 when hysteria container unloaded, got %d", respUnloaded.Code)
+		}
+
+		// Fail-closed (403) when hysteria-default inbound is disabled even for valid relay token
+		cmDisabledInb := container.NewContainerMgr(nil, container.BuildOptions{})
+		cmDisabledInb.SetForTest(contracts.ContainerHysteria, &authHysteriaActiveStubContainer{hasMeta: false})
+		s.SetContainerMgr(cmDisabledInb)
+		respDisabled := postAuthHysteria2(s, "relay-secret-uuid")
+		if respDisabled.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 when hysteria-default disabled, got %d", respDisabled.Code)
+		}
+	})
+}
+
+type stubChainRelayAuthChecker struct {
+	validTokens map[string]string
+}
+
+func (c *stubChainRelayAuthChecker) ValidateAuthToken(ct contracts.ContainerType, inboundTag, token string) (string, bool) {
+	if ct != contracts.ContainerHysteria || inboundTag != "hysteria-default" {
+		return "", false
+	}
+	id, ok := c.validTokens[token]
+	return id, ok
 }

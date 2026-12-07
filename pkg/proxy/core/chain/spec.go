@@ -64,11 +64,15 @@ type OutboundSpec struct {
 	Plugin     string            `json:"plugin,omitempty"`
 	PluginOpts map[string]string `json:"plugin_opts,omitempty"`
 
-	// Hysteria2 options.
+	// Hysteria2 & Snell options.
 	Obfs         string `json:"obfs,omitempty"`
 	ObfsPassword string `json:"obfs_password,omitempty"`
+	ObfsHost     string `json:"obfs_host,omitempty"`
 	Ports        string `json:"ports,omitempty"` // port hopping range from ?mport=
 	PinSHA256    string `json:"pin_sha256,omitempty"`
+
+	// Snell options.
+	SnellVersion int `json:"snell_version,omitempty"`
 
 	// TUIC v5 options.
 	CongestionControl string `json:"congestion_control,omitempty"`

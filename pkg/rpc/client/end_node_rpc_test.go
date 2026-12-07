@@ -156,6 +156,34 @@ func (m *mockChainEndNodeAccessClient) GetContainers(ctx context.Context, in *pr
 	return m.contRsp, nil
 }
 
+type mockChainRelayEndNodeAccessClient struct {
+	proto.EndNodeAccessClient
+	gotProv   *proto.ProvisionChainRelayReq
+	provRsp   *proto.ProvisionChainRelayRsp
+	provErr   error
+	gotRevoke *proto.RevokeChainRelayReq
+	revokeRsp *proto.RevokeChainRelayRsp
+	revokeErr error
+	gotDel    *proto.DeleteInboundByNameReq
+	delRsp    *proto.InboundOpRsp
+	delErr    error
+}
+
+func (m *mockChainRelayEndNodeAccessClient) ProvisionChainRelay(ctx context.Context, in *proto.ProvisionChainRelayReq, opts ...grpc.CallOption) (*proto.ProvisionChainRelayRsp, error) {
+	m.gotProv = in
+	return m.provRsp, m.provErr
+}
+
+func (m *mockChainRelayEndNodeAccessClient) RevokeChainRelay(ctx context.Context, in *proto.RevokeChainRelayReq, opts ...grpc.CallOption) (*proto.RevokeChainRelayRsp, error) {
+	m.gotRevoke = in
+	return m.revokeRsp, m.revokeErr
+}
+
+func (m *mockChainRelayEndNodeAccessClient) DeleteInboundByName(ctx context.Context, in *proto.DeleteInboundByNameReq, opts ...grpc.CallOption) (*proto.InboundOpRsp, error) {
+	m.gotDel = in
+	return m.delRsp, m.delErr
+}
+
 func TestSetInboundAccessTagsAndChainClientRPC(t *testing.T) {
 	if getReqAndCallbakcFunc(SetInboundAccessTagsReqType) == nil {
 		t.Fatal("SetInboundAccessTagsReqType must be registered by init()")
@@ -227,5 +255,90 @@ func TestSetInboundAccessTagsAndChainClientRPC(t *testing.T) {
 	rsp, ok := contRes.(*proto.GetContainersRsp)
 	if !ok || len(rsp.GetContainers()) != 3 || len(rsp.GetContainerInfos()) != 3 || !rsp.GetContainerInfos()[1].GetSupportsChain() {
 		t.Fatalf("unexpected ReqGetContainers response: %#v", contRes)
+	}
+}
+
+func TestChainRelayClientRPC_AndDeleteConflict602(t *testing.T) {
+	if getReqAndCallbakcFunc(ProvisionChainRelayReqType) == nil {
+		t.Fatal("ProvisionChainRelayReqType must be registered by init()")
+	}
+	if getReqAndCallbakcFunc(RevokeChainRelayReqType) == nil {
+		t.Fatal("RevokeChainRelayReqType must be registered by init()")
+	}
+
+	auth := NewNodeAuthInfo("tok", &proto.Node{Name: "entry-a"}, &proto.Node{Name: "exit-b"})
+
+	// 1. ReqProvisionChainRelay success
+	provReqBytes, err := pb.Marshal(&proto.ProvisionChainRelayReq{
+		Container:        "hysteria",
+		InboundTag:       "hysteria-default",
+		SourceNodeId:     "id-a",
+		SourceNodeName:   "entry-a",
+		SourceInboundTag: "chain-hy",
+	})
+	if err != nil {
+		t.Fatalf("marshal ProvisionChainRelayReq: %v", err)
+	}
+	mc := &mockChainRelayEndNodeAccessClient{
+		provRsp: &proto.ProvisionChainRelayRsp{
+			Code:         0,
+			RelayId:      "relay-123",
+			OutboundUri:  "hy2://secret-token@203.0.113.2:28001#exit-b-hysteria-default",
+			BindPort:     28001,
+			Protocol:     "hysteria2",
+			ExitNodeId:   "id-b",
+			ExitNodeName: "exit-b",
+		},
+	}
+	res, err := ReqProvisionChainRelay(context.Background(), provReqBytes, mc, auth, "tok")
+	if err != nil {
+		t.Fatalf("ReqProvisionChainRelay failed: %v", err)
+	}
+	rsp, ok := res.(*proto.ProvisionChainRelayRsp)
+	if !ok || rsp.GetRelayId() != "relay-123" || rsp.GetBindPort() != 28001 || rsp.GetOutboundUri() == "" {
+		t.Fatalf("unexpected ProvisionChainRelayRsp: %#v", res)
+	}
+	if mc.gotProv == nil || mc.gotProv.GetNodeAuthInfo() == nil {
+		t.Fatal("ReqProvisionChainRelay must stamp NodeAuthInfo")
+	}
+
+	// 2. ReqProvisionChainRelay business error & transport error
+	mcErr := &mockChainRelayEndNodeAccessClient{
+		provRsp: &proto.ProvisionChainRelayRsp{Code: 1101, Msg: "nesting forbidden"},
+	}
+	if _, err := ReqProvisionChainRelay(context.Background(), provReqBytes, mcErr, auth, "tok"); err == nil || err.Error() != "nesting forbidden" {
+		t.Fatalf("expected 'nesting forbidden', got %v", err)
+	}
+	mcNetErr := &mockChainRelayEndNodeAccessClient{provErr: context.DeadlineExceeded}
+	if _, err := ReqProvisionChainRelay(context.Background(), provReqBytes, mcNetErr, auth, "tok"); err != context.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+
+	// 3. ReqRevokeChainRelay success, business error, transport error
+	revReqBytes, _ := pb.Marshal(&proto.RevokeChainRelayReq{RelayId: "relay-123"})
+	mcRev := &mockChainRelayEndNodeAccessClient{
+		revokeRsp: &proto.RevokeChainRelayRsp{Code: 0},
+	}
+	if got, err := ReqRevokeChainRelay(context.Background(), revReqBytes, mcRev, auth, "tok"); err != nil || got != nil {
+		t.Fatalf("ReqRevokeChainRelay failed: got=%v err=%v", got, err)
+	}
+	if mcRev.gotRevoke == nil || mcRev.gotRevoke.GetRelayId() != "relay-123" {
+		t.Fatalf("unexpected outgoing RevokeChainRelayReq: %+v", mcRev.gotRevoke)
+	}
+	mcRevErr := &mockChainRelayEndNodeAccessClient{
+		revokeRsp: &proto.RevokeChainRelayRsp{Code: 1101, Msg: "relay store down"},
+	}
+	if _, err := ReqRevokeChainRelay(context.Background(), revReqBytes, mcRevErr, auth, "tok"); err == nil || err.Error() != "relay store down" {
+		t.Fatalf("expected 'relay store down', got %v", err)
+	}
+
+	// 4. ReqDeleteInboundByName preserves 602 conflict phrase
+	delReqBytes, _ := pb.Marshal(&proto.DeleteInboundByNameReq{Container: "hysteria", Name: "hysteria-default"})
+	conflictMsg := "inbound hysteria:hysteria-default is referenced by active chain inbound(s): entry-a:chain-hy; delete upstream chain inbound(s) first or pass force=true"
+	mcDel := &mockChainRelayEndNodeAccessClient{
+		delRsp: &proto.InboundOpRsp{Code: 602, Msg: conflictMsg},
+	}
+	if _, err := ReqDeleteInboundByName(context.Background(), delReqBytes, mcDel, auth, "tok"); err == nil || err.Error() != conflictMsg {
+		t.Fatalf("expected conflict message %q, got %v", conflictMsg, err)
 	}
 }

@@ -154,6 +154,15 @@ func ApplyCert(host, token, target, domain string) (string, error) {
 	return result, err
 }
 
+// ChainTargetSpec identifies a cluster-internal exit node inbound to use as a
+// chained proxy downstream.
+type ChainTargetSpec struct {
+	Node         string `json:"node"`
+	Container    string `json:"container"`
+	Inbound      string `json:"inbound"`
+	HostOverride string `json:"host_override,omitempty"`
+}
+
 // FastAddInboundRequest holds all parameters for the FastAddInbound API call.
 type FastAddInboundRequest struct {
 	Target             string
@@ -201,6 +210,7 @@ type FastAddInboundRequest struct {
 	// Chain & Layer 2 isolation
 	InboundType string
 	ChainURI    string
+	ChainTarget *ChainTargetSpec
 	AccessTags  []string
 	Remark      string
 }
@@ -292,6 +302,9 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 	}
 	if req.ChainURI != "" {
 		body["chain_uri"] = req.ChainURI
+	}
+	if req.ChainTarget != nil {
+		body["chain_target"] = req.ChainTarget
 	}
 	if len(req.AccessTags) > 0 {
 		body["access_tags"] = req.AccessTags
@@ -651,7 +664,7 @@ func ListInboundsStructured(host, token, target string) (map[string][]*proto.Inb
 	return result, nil
 }
 
-func DeleteInboundByName(host, token, target, container, name string) (string, error) {
+func DeleteInboundByName(host, token, target, container, name string, force bool) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {
 		d, err := readBody(resp)
@@ -666,6 +679,9 @@ func DeleteInboundByName(host, token, target, container, name string) (string, e
 		"target":    target,
 		"container": container,
 		"name":      name,
+	}
+	if force {
+		body["force"] = true
 	}
 	err := DoDeleteRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err

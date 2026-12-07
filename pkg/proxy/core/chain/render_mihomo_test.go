@@ -4,8 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 )
 
 func TestRenderMihomoProxy_AllSupportedProtocols(t *testing.T) {
@@ -190,6 +193,109 @@ func TestRenderMihomoProxy_AllSupportedProtocols(t *testing.T) {
 			t.Errorf("http proxy must not set udp=true")
 		}
 	})
+
+	t.Run("snell v4, v5, omitted version defaults to 5, and obfs-opts", func(t *testing.T) {
+		s4, err := ParseURI("snell://snell-psk-4@snell.example.com:4004?version=4&obfs=tls&obfs-host=bing.com#Snell4")
+		if err != nil {
+			t.Fatalf("ParseURI snell v4: %v", err)
+		}
+		m4, err := RenderMihomoProxy("snell4-out", s4)
+		if err != nil {
+			t.Fatalf("RenderMihomoProxy snell v4: %v", err)
+		}
+		want4 := map[string]any{
+			"name":    "snell4-out",
+			"type":    "snell",
+			"server":  "snell.example.com",
+			"port":    4004,
+			"psk":     "snell-psk-4",
+			"version": 4,
+			"udp":     true,
+			"obfs-opts": map[string]any{
+				"mode": "tls",
+				"host": "bing.com",
+			},
+		}
+		if !reflect.DeepEqual(m4, want4) {
+			t.Errorf("snell v4 dict mismatch:\n got  %#v\n want %#v", m4, want4)
+		}
+
+		s5, err := ParseURI("snell://snell-psk-5@snell5.example.com:4005?version=5&obfs=http#Snell5")
+		if err != nil {
+			t.Fatalf("ParseURI snell v5: %v", err)
+		}
+		m5, err := RenderMihomoProxy("snell5-out", s5)
+		if err != nil {
+			t.Fatalf("RenderMihomoProxy snell v5: %v", err)
+		}
+		if m5["version"] != 5 {
+			t.Errorf("snell v5 version = %v, want 5", m5["version"])
+		}
+		obfs5, _ := m5["obfs-opts"].(map[string]any)
+		if obfs5["mode"] != "http" {
+			t.Errorf("snell v5 obfs-opts = %+v", obfs5)
+		}
+		if _, hasHost := obfs5["host"]; hasHost {
+			t.Errorf("snell v5 obfs-opts should omit empty host: %+v", obfs5)
+		}
+
+		sDefault, err := ParseURI("snell://snell-psk-0@snell0.example.com:4000")
+		if err != nil {
+			t.Fatalf("ParseURI snell omitted version: %v", err)
+		}
+		mDefault, err := RenderMihomoProxy("snell0-out", sDefault)
+		if err != nil {
+			t.Fatalf("RenderMihomoProxy snell omitted version: %v", err)
+		}
+		if mDefault["version"] != 5 {
+			t.Errorf("snell omitted version = %v, want default 5", mDefault["version"])
+		}
+		if _, hasObfs := mDefault["obfs-opts"]; hasObfs {
+			t.Errorf("snell without obfs must not emit obfs-opts: %+v", mDefault)
+		}
+	})
+}
+
+func TestRenderMihomoProxy_SnellErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		spec *OutboundSpec
+	}{
+		{
+			name: "missing psk",
+			spec: &OutboundSpec{
+				Protocol: contracts.ProtocolSnell,
+				Host:     "snell.example.com",
+				Port:     4005,
+			},
+		},
+		{
+			name: "negative version",
+			spec: &OutboundSpec{
+				Protocol:     contracts.ProtocolSnell,
+				Host:         "snell.example.com",
+				Port:         4005,
+				Password:     "psk",
+				SnellVersion: -1,
+			},
+		},
+		{
+			name: "version > 5",
+			spec: &OutboundSpec{
+				Protocol:     contracts.ProtocolSnell,
+				Host:         "snell.example.com",
+				Port:         4005,
+				Password:     "psk",
+				SnellVersion: 6,
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := RenderMihomoProxy("snell-err", tc.spec); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
 }
 
 func TestRenderMihomoProxy_UnsupportedSuggestsXray(t *testing.T) {

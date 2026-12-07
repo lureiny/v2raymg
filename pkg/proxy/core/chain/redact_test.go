@@ -103,6 +103,13 @@ func TestRedactURI_And_SummarizeURI(t *testing.T) {
 			wantProto:  "http",
 			wantTarget: "proxy.example.com:8443",
 		},
+		{
+			name:       "snell psk and obfs",
+			uri:        "snell://snell-super-psk@snell.example.com:4005?version=5&obfs=tls&obfs-host=bing.com#SnellNode",
+			secrets:    []string{"snell-super-psk"},
+			wantProto:  "snell",
+			wantTarget: "snell.example.com:4005",
+		},
 	}
 
 	for _, tc := range cases {

@@ -38,4 +38,6 @@ const (
 	SetContainerEnabledReqType
 	ResetUserTrafficReqType
 	SetInboundAccessTagsReqType
+	ProvisionChainRelayReqType
+	RevokeChainRelayReqType
 )

@@ -2180,6 +2180,83 @@ func (x *GetInboundRsp) GetData() string {
 	return ""
 }
 
+// ChainRef links a chained inbound to its cluster-internal exit node inbound and relay.
+type ChainRef struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	ExitNodeId     string                 `protobuf:"bytes,1,opt,name=exit_node_id,json=exitNodeId,proto3" json:"exit_node_id,omitempty"`
+	ExitNodeName   string                 `protobuf:"bytes,2,opt,name=exit_node_name,json=exitNodeName,proto3" json:"exit_node_name,omitempty"`
+	ExitContainer  string                 `protobuf:"bytes,3,opt,name=exit_container,json=exitContainer,proto3" json:"exit_container,omitempty"`
+	ExitInboundTag string                 `protobuf:"bytes,4,opt,name=exit_inbound_tag,json=exitInboundTag,proto3" json:"exit_inbound_tag,omitempty"`
+	RelayId        string                 `protobuf:"bytes,5,opt,name=relay_id,json=relayId,proto3" json:"relay_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ChainRef) Reset() {
+	*x = ChainRef{}
+	mi := &file_rpc_server_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ChainRef) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ChainRef) ProtoMessage() {}
+
+func (x *ChainRef) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ChainRef.ProtoReflect.Descriptor instead.
+func (*ChainRef) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *ChainRef) GetExitNodeId() string {
+	if x != nil {
+		return x.ExitNodeId
+	}
+	return ""
+}
+
+func (x *ChainRef) GetExitNodeName() string {
+	if x != nil {
+		return x.ExitNodeName
+	}
+	return ""
+}
+
+func (x *ChainRef) GetExitContainer() string {
+	if x != nil {
+		return x.ExitContainer
+	}
+	return ""
+}
+
+func (x *ChainRef) GetExitInboundTag() string {
+	if x != nil {
+		return x.ExitInboundTag
+	}
+	return ""
+}
+
+func (x *ChainRef) GetRelayId() string {
+	if x != nil {
+		return x.RelayId
+	}
+	return ""
+}
+
 // InboundInfo represents a single inbound entry across all containers.
 type InboundInfo struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -2190,13 +2267,14 @@ type InboundInfo struct {
 	Remark        string                 `protobuf:"bytes,5,opt,name=remark,proto3" json:"remark,omitempty"`
 	ChainProtocol string                 `protobuf:"bytes,6,opt,name=chain_protocol,json=chainProtocol,proto3" json:"chain_protocol,omitempty"`
 	ChainTarget   string                 `protobuf:"bytes,7,opt,name=chain_target,json=chainTarget,proto3" json:"chain_target,omitempty"`
+	ChainRef      *ChainRef              `protobuf:"bytes,8,opt,name=chain_ref,json=chainRef,proto3" json:"chain_ref,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *InboundInfo) Reset() {
 	*x = InboundInfo{}
-	mi := &file_rpc_server_proto_msgTypes[28]
+	mi := &file_rpc_server_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2208,7 +2286,7 @@ func (x *InboundInfo) String() string {
 func (*InboundInfo) ProtoMessage() {}
 
 func (x *InboundInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[28]
+	mi := &file_rpc_server_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2221,7 +2299,7 @@ func (x *InboundInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InboundInfo.ProtoReflect.Descriptor instead.
 func (*InboundInfo) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{28}
+	return file_rpc_server_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *InboundInfo) GetContainer() string {
@@ -2273,6 +2351,13 @@ func (x *InboundInfo) GetChainTarget() string {
 	return ""
 }
 
+func (x *InboundInfo) GetChainRef() *ChainRef {
+	if x != nil {
+		return x.ChainRef
+	}
+	return nil
+}
+
 type SetInboundAccessTagsReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
@@ -2285,7 +2370,7 @@ type SetInboundAccessTagsReq struct {
 
 func (x *SetInboundAccessTagsReq) Reset() {
 	*x = SetInboundAccessTagsReq{}
-	mi := &file_rpc_server_proto_msgTypes[29]
+	mi := &file_rpc_server_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2297,7 +2382,7 @@ func (x *SetInboundAccessTagsReq) String() string {
 func (*SetInboundAccessTagsReq) ProtoMessage() {}
 
 func (x *SetInboundAccessTagsReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[29]
+	mi := &file_rpc_server_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2310,7 +2395,7 @@ func (x *SetInboundAccessTagsReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetInboundAccessTagsReq.ProtoReflect.Descriptor instead.
 func (*SetInboundAccessTagsReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{29}
+	return file_rpc_server_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *SetInboundAccessTagsReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2350,7 +2435,7 @@ type ListInboundReq struct {
 
 func (x *ListInboundReq) Reset() {
 	*x = ListInboundReq{}
-	mi := &file_rpc_server_proto_msgTypes[30]
+	mi := &file_rpc_server_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2362,7 +2447,7 @@ func (x *ListInboundReq) String() string {
 func (*ListInboundReq) ProtoMessage() {}
 
 func (x *ListInboundReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[30]
+	mi := &file_rpc_server_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2375,7 +2460,7 @@ func (x *ListInboundReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListInboundReq.ProtoReflect.Descriptor instead.
 func (*ListInboundReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{30}
+	return file_rpc_server_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ListInboundReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2396,7 +2481,7 @@ type ListInboundRsp struct {
 
 func (x *ListInboundRsp) Reset() {
 	*x = ListInboundRsp{}
-	mi := &file_rpc_server_proto_msgTypes[31]
+	mi := &file_rpc_server_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2408,7 +2493,7 @@ func (x *ListInboundRsp) String() string {
 func (*ListInboundRsp) ProtoMessage() {}
 
 func (x *ListInboundRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[31]
+	mi := &file_rpc_server_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2421,7 +2506,7 @@ func (x *ListInboundRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListInboundRsp.ProtoReflect.Descriptor instead.
 func (*ListInboundRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{31}
+	return file_rpc_server_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ListInboundRsp) GetCode() int32 {
@@ -2450,13 +2535,14 @@ type DeleteInboundByNameReq struct {
 	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
 	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"` // "xray" / "snell" / "hysteria"
 	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`           // inbound tag
+	Force         bool                   `protobuf:"varint,4,opt,name=force,proto3" json:"force,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DeleteInboundByNameReq) Reset() {
 	*x = DeleteInboundByNameReq{}
-	mi := &file_rpc_server_proto_msgTypes[32]
+	mi := &file_rpc_server_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2468,7 +2554,7 @@ func (x *DeleteInboundByNameReq) String() string {
 func (*DeleteInboundByNameReq) ProtoMessage() {}
 
 func (x *DeleteInboundByNameReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[32]
+	mi := &file_rpc_server_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2481,7 +2567,7 @@ func (x *DeleteInboundByNameReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteInboundByNameReq.ProtoReflect.Descriptor instead.
 func (*DeleteInboundByNameReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{32}
+	return file_rpc_server_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *DeleteInboundByNameReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2505,6 +2591,13 @@ func (x *DeleteInboundByNameReq) GetName() string {
 	return ""
 }
 
+func (x *DeleteInboundByNameReq) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
+}
+
 type UpdateProxyReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
@@ -2515,7 +2608,7 @@ type UpdateProxyReq struct {
 
 func (x *UpdateProxyReq) Reset() {
 	*x = UpdateProxyReq{}
-	mi := &file_rpc_server_proto_msgTypes[33]
+	mi := &file_rpc_server_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2527,7 +2620,7 @@ func (x *UpdateProxyReq) String() string {
 func (*UpdateProxyReq) ProtoMessage() {}
 
 func (x *UpdateProxyReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[33]
+	mi := &file_rpc_server_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2540,7 +2633,7 @@ func (x *UpdateProxyReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateProxyReq.ProtoReflect.Descriptor instead.
 func (*UpdateProxyReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{33}
+	return file_rpc_server_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *UpdateProxyReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2567,7 +2660,7 @@ type UpdateProxyRsp struct {
 
 func (x *UpdateProxyRsp) Reset() {
 	*x = UpdateProxyRsp{}
-	mi := &file_rpc_server_proto_msgTypes[34]
+	mi := &file_rpc_server_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2579,7 +2672,7 @@ func (x *UpdateProxyRsp) String() string {
 func (*UpdateProxyRsp) ProtoMessage() {}
 
 func (x *UpdateProxyRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[34]
+	mi := &file_rpc_server_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2592,7 +2685,7 @@ func (x *UpdateProxyRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateProxyRsp.ProtoReflect.Descriptor instead.
 func (*UpdateProxyRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{34}
+	return file_rpc_server_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *UpdateProxyRsp) GetCode() int32 {
@@ -2620,7 +2713,7 @@ type AdaptiveOpReq struct {
 
 func (x *AdaptiveOpReq) Reset() {
 	*x = AdaptiveOpReq{}
-	mi := &file_rpc_server_proto_msgTypes[35]
+	mi := &file_rpc_server_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2632,7 +2725,7 @@ func (x *AdaptiveOpReq) String() string {
 func (*AdaptiveOpReq) ProtoMessage() {}
 
 func (x *AdaptiveOpReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[35]
+	mi := &file_rpc_server_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2645,7 +2738,7 @@ func (x *AdaptiveOpReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdaptiveOpReq.ProtoReflect.Descriptor instead.
 func (*AdaptiveOpReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{35}
+	return file_rpc_server_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *AdaptiveOpReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2679,7 +2772,7 @@ type AdaptiveReq struct {
 
 func (x *AdaptiveReq) Reset() {
 	*x = AdaptiveReq{}
-	mi := &file_rpc_server_proto_msgTypes[36]
+	mi := &file_rpc_server_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2691,7 +2784,7 @@ func (x *AdaptiveReq) String() string {
 func (*AdaptiveReq) ProtoMessage() {}
 
 func (x *AdaptiveReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[36]
+	mi := &file_rpc_server_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2704,7 +2797,7 @@ func (x *AdaptiveReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdaptiveReq.ProtoReflect.Descriptor instead.
 func (*AdaptiveReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{36}
+	return file_rpc_server_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *AdaptiveReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2731,7 +2824,7 @@ type AdaptiveRsp struct {
 
 func (x *AdaptiveRsp) Reset() {
 	*x = AdaptiveRsp{}
-	mi := &file_rpc_server_proto_msgTypes[37]
+	mi := &file_rpc_server_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2743,7 +2836,7 @@ func (x *AdaptiveRsp) String() string {
 func (*AdaptiveRsp) ProtoMessage() {}
 
 func (x *AdaptiveRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[37]
+	mi := &file_rpc_server_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2756,7 +2849,7 @@ func (x *AdaptiveRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdaptiveRsp.ProtoReflect.Descriptor instead.
 func (*AdaptiveRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{37}
+	return file_rpc_server_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *AdaptiveRsp) GetCode() int32 {
@@ -2783,7 +2876,7 @@ type SetGatewayModelReq struct {
 
 func (x *SetGatewayModelReq) Reset() {
 	*x = SetGatewayModelReq{}
-	mi := &file_rpc_server_proto_msgTypes[38]
+	mi := &file_rpc_server_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2795,7 +2888,7 @@ func (x *SetGatewayModelReq) String() string {
 func (*SetGatewayModelReq) ProtoMessage() {}
 
 func (x *SetGatewayModelReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[38]
+	mi := &file_rpc_server_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2808,7 +2901,7 @@ func (x *SetGatewayModelReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGatewayModelReq.ProtoReflect.Descriptor instead.
 func (*SetGatewayModelReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{38}
+	return file_rpc_server_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *SetGatewayModelReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2835,7 +2928,7 @@ type SetGatewayModelRsp struct {
 
 func (x *SetGatewayModelRsp) Reset() {
 	*x = SetGatewayModelRsp{}
-	mi := &file_rpc_server_proto_msgTypes[39]
+	mi := &file_rpc_server_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2847,7 +2940,7 @@ func (x *SetGatewayModelRsp) String() string {
 func (*SetGatewayModelRsp) ProtoMessage() {}
 
 func (x *SetGatewayModelRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[39]
+	mi := &file_rpc_server_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2860,7 +2953,7 @@ func (x *SetGatewayModelRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetGatewayModelRsp.ProtoReflect.Descriptor instead.
 func (*SetGatewayModelRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{39}
+	return file_rpc_server_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *SetGatewayModelRsp) GetCode() int32 {
@@ -2887,7 +2980,7 @@ type ObtainNewCertReq struct {
 
 func (x *ObtainNewCertReq) Reset() {
 	*x = ObtainNewCertReq{}
-	mi := &file_rpc_server_proto_msgTypes[40]
+	mi := &file_rpc_server_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2899,7 +2992,7 @@ func (x *ObtainNewCertReq) String() string {
 func (*ObtainNewCertReq) ProtoMessage() {}
 
 func (x *ObtainNewCertReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[40]
+	mi := &file_rpc_server_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2912,7 +3005,7 @@ func (x *ObtainNewCertReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObtainNewCertReq.ProtoReflect.Descriptor instead.
 func (*ObtainNewCertReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{40}
+	return file_rpc_server_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *ObtainNewCertReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -2939,7 +3032,7 @@ type ObtainNewCertRsp struct {
 
 func (x *ObtainNewCertRsp) Reset() {
 	*x = ObtainNewCertRsp{}
-	mi := &file_rpc_server_proto_msgTypes[41]
+	mi := &file_rpc_server_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2951,7 +3044,7 @@ func (x *ObtainNewCertRsp) String() string {
 func (*ObtainNewCertRsp) ProtoMessage() {}
 
 func (x *ObtainNewCertRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[41]
+	mi := &file_rpc_server_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2964,7 +3057,7 @@ func (x *ObtainNewCertRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ObtainNewCertRsp.ProtoReflect.Descriptor instead.
 func (*ObtainNewCertRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{41}
+	return file_rpc_server_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *ObtainNewCertRsp) GetCode() int32 {
@@ -3001,13 +3094,14 @@ type FastAddInboundReq struct {
 	ChainUri           string                 `protobuf:"bytes,16,opt,name=chain_uri,json=chainUri,proto3" json:"chain_uri,omitempty"`
 	AccessTags         []string               `protobuf:"bytes,17,rep,name=access_tags,json=accessTags,proto3" json:"access_tags,omitempty"`
 	Remark             string                 `protobuf:"bytes,18,opt,name=remark,proto3" json:"remark,omitempty"`
+	ChainRef           *ChainRef              `protobuf:"bytes,19,opt,name=chain_ref,json=chainRef,proto3" json:"chain_ref,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
 
 func (x *FastAddInboundReq) Reset() {
 	*x = FastAddInboundReq{}
-	mi := &file_rpc_server_proto_msgTypes[42]
+	mi := &file_rpc_server_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3019,7 +3113,7 @@ func (x *FastAddInboundReq) String() string {
 func (*FastAddInboundReq) ProtoMessage() {}
 
 func (x *FastAddInboundReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[42]
+	mi := &file_rpc_server_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3032,7 +3126,7 @@ func (x *FastAddInboundReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FastAddInboundReq.ProtoReflect.Descriptor instead.
 func (*FastAddInboundReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{42}
+	return file_rpc_server_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *FastAddInboundReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -3161,6 +3255,13 @@ func (x *FastAddInboundReq) GetRemark() string {
 	return ""
 }
 
+func (x *FastAddInboundReq) GetChainRef() *ChainRef {
+	if x != nil {
+		return x.ChainRef
+	}
+	return nil
+}
+
 type FastAddInboundRsp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
@@ -3171,7 +3272,7 @@ type FastAddInboundRsp struct {
 
 func (x *FastAddInboundRsp) Reset() {
 	*x = FastAddInboundRsp{}
-	mi := &file_rpc_server_proto_msgTypes[43]
+	mi := &file_rpc_server_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3183,7 +3284,7 @@ func (x *FastAddInboundRsp) String() string {
 func (*FastAddInboundRsp) ProtoMessage() {}
 
 func (x *FastAddInboundRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[43]
+	mi := &file_rpc_server_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3196,7 +3297,7 @@ func (x *FastAddInboundRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FastAddInboundRsp.ProtoReflect.Descriptor instead.
 func (*FastAddInboundRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{43}
+	return file_rpc_server_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *FastAddInboundRsp) GetCode() int32 {
@@ -3225,7 +3326,7 @@ type TransferCertReq struct {
 
 func (x *TransferCertReq) Reset() {
 	*x = TransferCertReq{}
-	mi := &file_rpc_server_proto_msgTypes[44]
+	mi := &file_rpc_server_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3237,7 +3338,7 @@ func (x *TransferCertReq) String() string {
 func (*TransferCertReq) ProtoMessage() {}
 
 func (x *TransferCertReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[44]
+	mi := &file_rpc_server_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3250,7 +3351,7 @@ func (x *TransferCertReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferCertReq.ProtoReflect.Descriptor instead.
 func (*TransferCertReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{44}
+	return file_rpc_server_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *TransferCertReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -3291,7 +3392,7 @@ type TransferCertRsp struct {
 
 func (x *TransferCertRsp) Reset() {
 	*x = TransferCertRsp{}
-	mi := &file_rpc_server_proto_msgTypes[45]
+	mi := &file_rpc_server_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3303,7 +3404,7 @@ func (x *TransferCertRsp) String() string {
 func (*TransferCertRsp) ProtoMessage() {}
 
 func (x *TransferCertRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[45]
+	mi := &file_rpc_server_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3316,7 +3417,7 @@ func (x *TransferCertRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TransferCertRsp.ProtoReflect.Descriptor instead.
 func (*TransferCertRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{45}
+	return file_rpc_server_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *TransferCertRsp) GetCode() int32 {
@@ -3345,7 +3446,7 @@ type Cert struct {
 
 func (x *Cert) Reset() {
 	*x = Cert{}
-	mi := &file_rpc_server_proto_msgTypes[46]
+	mi := &file_rpc_server_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3357,7 +3458,7 @@ func (x *Cert) String() string {
 func (*Cert) ProtoMessage() {}
 
 func (x *Cert) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[46]
+	mi := &file_rpc_server_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3370,7 +3471,7 @@ func (x *Cert) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Cert.ProtoReflect.Descriptor instead.
 func (*Cert) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{46}
+	return file_rpc_server_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *Cert) GetDomain() string {
@@ -3410,7 +3511,7 @@ type GetCertsReq struct {
 
 func (x *GetCertsReq) Reset() {
 	*x = GetCertsReq{}
-	mi := &file_rpc_server_proto_msgTypes[47]
+	mi := &file_rpc_server_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3422,7 +3523,7 @@ func (x *GetCertsReq) String() string {
 func (*GetCertsReq) ProtoMessage() {}
 
 func (x *GetCertsReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[47]
+	mi := &file_rpc_server_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3435,7 +3536,7 @@ func (x *GetCertsReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertsReq.ProtoReflect.Descriptor instead.
 func (*GetCertsReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{47}
+	return file_rpc_server_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *GetCertsReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -3455,7 +3556,7 @@ type GetCertsRsp struct {
 
 func (x *GetCertsRsp) Reset() {
 	*x = GetCertsRsp{}
-	mi := &file_rpc_server_proto_msgTypes[48]
+	mi := &file_rpc_server_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3467,7 +3568,7 @@ func (x *GetCertsRsp) String() string {
 func (*GetCertsRsp) ProtoMessage() {}
 
 func (x *GetCertsRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[48]
+	mi := &file_rpc_server_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3480,7 +3581,7 @@ func (x *GetCertsRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertsRsp.ProtoReflect.Descriptor instead.
 func (*GetCertsRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{48}
+	return file_rpc_server_proto_rawDescGZIP(), []int{49}
 }
 
 func (x *GetCertsRsp) GetCode() int32 {
@@ -3507,7 +3608,7 @@ type DeleteCertReq struct {
 
 func (x *DeleteCertReq) Reset() {
 	*x = DeleteCertReq{}
-	mi := &file_rpc_server_proto_msgTypes[49]
+	mi := &file_rpc_server_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3519,7 +3620,7 @@ func (x *DeleteCertReq) String() string {
 func (*DeleteCertReq) ProtoMessage() {}
 
 func (x *DeleteCertReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[49]
+	mi := &file_rpc_server_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3532,7 +3633,7 @@ func (x *DeleteCertReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCertReq.ProtoReflect.Descriptor instead.
 func (*DeleteCertReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{49}
+	return file_rpc_server_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *DeleteCertReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -3559,7 +3660,7 @@ type DeleteCertRsp struct {
 
 func (x *DeleteCertRsp) Reset() {
 	*x = DeleteCertRsp{}
-	mi := &file_rpc_server_proto_msgTypes[50]
+	mi := &file_rpc_server_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3571,7 +3672,7 @@ func (x *DeleteCertRsp) String() string {
 func (*DeleteCertRsp) ProtoMessage() {}
 
 func (x *DeleteCertRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[50]
+	mi := &file_rpc_server_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3584,7 +3685,7 @@ func (x *DeleteCertRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCertRsp.ProtoReflect.Descriptor instead.
 func (*DeleteCertRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{50}
+	return file_rpc_server_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *DeleteCertRsp) GetCode() int32 {
@@ -3612,7 +3713,7 @@ type PingMetric struct {
 
 func (x *PingMetric) Reset() {
 	*x = PingMetric{}
-	mi := &file_rpc_server_proto_msgTypes[51]
+	mi := &file_rpc_server_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3624,7 +3725,7 @@ func (x *PingMetric) String() string {
 func (*PingMetric) ProtoMessage() {}
 
 func (x *PingMetric) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[51]
+	mi := &file_rpc_server_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3637,7 +3738,7 @@ func (x *PingMetric) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingMetric.ProtoReflect.Descriptor instead.
 func (*PingMetric) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{51}
+	return file_rpc_server_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *PingMetric) GetHost() string {
@@ -3679,7 +3780,7 @@ type PingResult struct {
 
 func (x *PingResult) Reset() {
 	*x = PingResult{}
-	mi := &file_rpc_server_proto_msgTypes[52]
+	mi := &file_rpc_server_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3691,7 +3792,7 @@ func (x *PingResult) String() string {
 func (*PingResult) ProtoMessage() {}
 
 func (x *PingResult) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[52]
+	mi := &file_rpc_server_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3704,7 +3805,7 @@ func (x *PingResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PingResult.ProtoReflect.Descriptor instead.
 func (*PingResult) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{52}
+	return file_rpc_server_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *PingResult) GetGeo() string {
@@ -3786,7 +3887,7 @@ type GetPingMetricReq struct {
 
 func (x *GetPingMetricReq) Reset() {
 	*x = GetPingMetricReq{}
-	mi := &file_rpc_server_proto_msgTypes[53]
+	mi := &file_rpc_server_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3798,7 +3899,7 @@ func (x *GetPingMetricReq) String() string {
 func (*GetPingMetricReq) ProtoMessage() {}
 
 func (x *GetPingMetricReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[53]
+	mi := &file_rpc_server_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3811,7 +3912,7 @@ func (x *GetPingMetricReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPingMetricReq.ProtoReflect.Descriptor instead.
 func (*GetPingMetricReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{53}
+	return file_rpc_server_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *GetPingMetricReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -3832,7 +3933,7 @@ type GetPingMetricRsp struct {
 
 func (x *GetPingMetricRsp) Reset() {
 	*x = GetPingMetricRsp{}
-	mi := &file_rpc_server_proto_msgTypes[54]
+	mi := &file_rpc_server_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3844,7 +3945,7 @@ func (x *GetPingMetricRsp) String() string {
 func (*GetPingMetricRsp) ProtoMessage() {}
 
 func (x *GetPingMetricRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[54]
+	mi := &file_rpc_server_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3857,7 +3958,7 @@ func (x *GetPingMetricRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPingMetricRsp.ProtoReflect.Descriptor instead.
 func (*GetPingMetricRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{54}
+	return file_rpc_server_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *GetPingMetricRsp) GetCode() int32 {
@@ -3891,7 +3992,7 @@ type SetPingCheckReq struct {
 
 func (x *SetPingCheckReq) Reset() {
 	*x = SetPingCheckReq{}
-	mi := &file_rpc_server_proto_msgTypes[55]
+	mi := &file_rpc_server_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3903,7 +4004,7 @@ func (x *SetPingCheckReq) String() string {
 func (*SetPingCheckReq) ProtoMessage() {}
 
 func (x *SetPingCheckReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[55]
+	mi := &file_rpc_server_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3916,7 +4017,7 @@ func (x *SetPingCheckReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPingCheckReq.ProtoReflect.Descriptor instead.
 func (*SetPingCheckReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{55}
+	return file_rpc_server_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *SetPingCheckReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -3943,7 +4044,7 @@ type SetPingCheckRsp struct {
 
 func (x *SetPingCheckRsp) Reset() {
 	*x = SetPingCheckRsp{}
-	mi := &file_rpc_server_proto_msgTypes[56]
+	mi := &file_rpc_server_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3955,7 +4056,7 @@ func (x *SetPingCheckRsp) String() string {
 func (*SetPingCheckRsp) ProtoMessage() {}
 
 func (x *SetPingCheckRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[56]
+	mi := &file_rpc_server_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3968,7 +4069,7 @@ func (x *SetPingCheckRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetPingCheckRsp.ProtoReflect.Descriptor instead.
 func (*SetPingCheckRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{56}
+	return file_rpc_server_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *SetPingCheckRsp) GetCode() int32 {
@@ -3996,7 +4097,7 @@ type NodeMetrics struct {
 
 func (x *NodeMetrics) Reset() {
 	*x = NodeMetrics{}
-	mi := &file_rpc_server_proto_msgTypes[57]
+	mi := &file_rpc_server_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4008,7 +4109,7 @@ func (x *NodeMetrics) String() string {
 func (*NodeMetrics) ProtoMessage() {}
 
 func (x *NodeMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[57]
+	mi := &file_rpc_server_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4021,7 +4122,7 @@ func (x *NodeMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeMetrics.ProtoReflect.Descriptor instead.
 func (*NodeMetrics) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{57}
+	return file_rpc_server_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *NodeMetrics) GetHost() string {
@@ -4054,7 +4155,7 @@ type GetNodeMetricReq struct {
 
 func (x *GetNodeMetricReq) Reset() {
 	*x = GetNodeMetricReq{}
-	mi := &file_rpc_server_proto_msgTypes[58]
+	mi := &file_rpc_server_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4066,7 +4167,7 @@ func (x *GetNodeMetricReq) String() string {
 func (*GetNodeMetricReq) ProtoMessage() {}
 
 func (x *GetNodeMetricReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[58]
+	mi := &file_rpc_server_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4079,7 +4180,7 @@ func (x *GetNodeMetricReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeMetricReq.ProtoReflect.Descriptor instead.
 func (*GetNodeMetricReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{58}
+	return file_rpc_server_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *GetNodeMetricReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4100,7 +4201,7 @@ type GetNodeMetricRsp struct {
 
 func (x *GetNodeMetricRsp) Reset() {
 	*x = GetNodeMetricRsp{}
-	mi := &file_rpc_server_proto_msgTypes[59]
+	mi := &file_rpc_server_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4112,7 +4213,7 @@ func (x *GetNodeMetricRsp) String() string {
 func (*GetNodeMetricRsp) ProtoMessage() {}
 
 func (x *GetNodeMetricRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[59]
+	mi := &file_rpc_server_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4125,7 +4226,7 @@ func (x *GetNodeMetricRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeMetricRsp.ProtoReflect.Descriptor instead.
 func (*GetNodeMetricRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{59}
+	return file_rpc_server_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *GetNodeMetricRsp) GetCode() int32 {
@@ -4171,7 +4272,7 @@ type NodeStatus struct {
 
 func (x *NodeStatus) Reset() {
 	*x = NodeStatus{}
-	mi := &file_rpc_server_proto_msgTypes[60]
+	mi := &file_rpc_server_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4183,7 +4284,7 @@ func (x *NodeStatus) String() string {
 func (*NodeStatus) ProtoMessage() {}
 
 func (x *NodeStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[60]
+	mi := &file_rpc_server_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4196,7 +4297,7 @@ func (x *NodeStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeStatus.ProtoReflect.Descriptor instead.
 func (*NodeStatus) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{60}
+	return file_rpc_server_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *NodeStatus) GetNodeName() string {
@@ -4306,7 +4407,7 @@ type GetStatusReq struct {
 
 func (x *GetStatusReq) Reset() {
 	*x = GetStatusReq{}
-	mi := &file_rpc_server_proto_msgTypes[61]
+	mi := &file_rpc_server_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4318,7 +4419,7 @@ func (x *GetStatusReq) String() string {
 func (*GetStatusReq) ProtoMessage() {}
 
 func (x *GetStatusReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[61]
+	mi := &file_rpc_server_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4331,7 +4432,7 @@ func (x *GetStatusReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusReq.ProtoReflect.Descriptor instead.
 func (*GetStatusReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{61}
+	return file_rpc_server_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *GetStatusReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4352,7 +4453,7 @@ type GetStatusRsp struct {
 
 func (x *GetStatusRsp) Reset() {
 	*x = GetStatusRsp{}
-	mi := &file_rpc_server_proto_msgTypes[62]
+	mi := &file_rpc_server_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4364,7 +4465,7 @@ func (x *GetStatusRsp) String() string {
 func (*GetStatusRsp) ProtoMessage() {}
 
 func (x *GetStatusRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[62]
+	mi := &file_rpc_server_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4377,7 +4478,7 @@ func (x *GetStatusRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetStatusRsp.ProtoReflect.Descriptor instead.
 func (*GetStatusRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{62}
+	return file_rpc_server_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *GetStatusRsp) GetCode() int32 {
@@ -4410,7 +4511,7 @@ type GetNodeGroupsReq struct {
 
 func (x *GetNodeGroupsReq) Reset() {
 	*x = GetNodeGroupsReq{}
-	mi := &file_rpc_server_proto_msgTypes[63]
+	mi := &file_rpc_server_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4422,7 +4523,7 @@ func (x *GetNodeGroupsReq) String() string {
 func (*GetNodeGroupsReq) ProtoMessage() {}
 
 func (x *GetNodeGroupsReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[63]
+	mi := &file_rpc_server_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4435,7 +4536,7 @@ func (x *GetNodeGroupsReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeGroupsReq.ProtoReflect.Descriptor instead.
 func (*GetNodeGroupsReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{63}
+	return file_rpc_server_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *GetNodeGroupsReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4456,7 +4557,7 @@ type GetNodeGroupsRsp struct {
 
 func (x *GetNodeGroupsRsp) Reset() {
 	*x = GetNodeGroupsRsp{}
-	mi := &file_rpc_server_proto_msgTypes[64]
+	mi := &file_rpc_server_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4468,7 +4569,7 @@ func (x *GetNodeGroupsRsp) String() string {
 func (*GetNodeGroupsRsp) ProtoMessage() {}
 
 func (x *GetNodeGroupsRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[64]
+	mi := &file_rpc_server_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4481,7 +4582,7 @@ func (x *GetNodeGroupsRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetNodeGroupsRsp.ProtoReflect.Descriptor instead.
 func (*GetNodeGroupsRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{64}
+	return file_rpc_server_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *GetNodeGroupsRsp) GetCode() int32 {
@@ -4515,7 +4616,7 @@ type SetNodeGroupsReq struct {
 
 func (x *SetNodeGroupsReq) Reset() {
 	*x = SetNodeGroupsReq{}
-	mi := &file_rpc_server_proto_msgTypes[65]
+	mi := &file_rpc_server_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4527,7 +4628,7 @@ func (x *SetNodeGroupsReq) String() string {
 func (*SetNodeGroupsReq) ProtoMessage() {}
 
 func (x *SetNodeGroupsReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[65]
+	mi := &file_rpc_server_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4540,7 +4641,7 @@ func (x *SetNodeGroupsReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetNodeGroupsReq.ProtoReflect.Descriptor instead.
 func (*SetNodeGroupsReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{65}
+	return file_rpc_server_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *SetNodeGroupsReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4567,7 +4668,7 @@ type SetNodeGroupsRsp struct {
 
 func (x *SetNodeGroupsRsp) Reset() {
 	*x = SetNodeGroupsRsp{}
-	mi := &file_rpc_server_proto_msgTypes[66]
+	mi := &file_rpc_server_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4579,7 +4680,7 @@ func (x *SetNodeGroupsRsp) String() string {
 func (*SetNodeGroupsRsp) ProtoMessage() {}
 
 func (x *SetNodeGroupsRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[66]
+	mi := &file_rpc_server_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4592,7 +4693,7 @@ func (x *SetNodeGroupsRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetNodeGroupsRsp.ProtoReflect.Descriptor instead.
 func (*SetNodeGroupsRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{66}
+	return file_rpc_server_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *SetNodeGroupsRsp) GetCode() int32 {
@@ -4620,7 +4721,7 @@ type UpsertClusterUsersReq struct {
 
 func (x *UpsertClusterUsersReq) Reset() {
 	*x = UpsertClusterUsersReq{}
-	mi := &file_rpc_server_proto_msgTypes[67]
+	mi := &file_rpc_server_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4632,7 +4733,7 @@ func (x *UpsertClusterUsersReq) String() string {
 func (*UpsertClusterUsersReq) ProtoMessage() {}
 
 func (x *UpsertClusterUsersReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[67]
+	mi := &file_rpc_server_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4645,7 +4746,7 @@ func (x *UpsertClusterUsersReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertClusterUsersReq.ProtoReflect.Descriptor instead.
 func (*UpsertClusterUsersReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{67}
+	return file_rpc_server_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *UpsertClusterUsersReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4679,7 +4780,7 @@ type UpsertClusterUsersRsp struct {
 
 func (x *UpsertClusterUsersRsp) Reset() {
 	*x = UpsertClusterUsersRsp{}
-	mi := &file_rpc_server_proto_msgTypes[68]
+	mi := &file_rpc_server_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4691,7 +4792,7 @@ func (x *UpsertClusterUsersRsp) String() string {
 func (*UpsertClusterUsersRsp) ProtoMessage() {}
 
 func (x *UpsertClusterUsersRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[68]
+	mi := &file_rpc_server_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4704,7 +4805,7 @@ func (x *UpsertClusterUsersRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertClusterUsersRsp.ProtoReflect.Descriptor instead.
 func (*UpsertClusterUsersRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{68}
+	return file_rpc_server_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *UpsertClusterUsersRsp) GetCode() int32 {
@@ -4734,7 +4835,7 @@ type RotateInboundPortReq struct {
 
 func (x *RotateInboundPortReq) Reset() {
 	*x = RotateInboundPortReq{}
-	mi := &file_rpc_server_proto_msgTypes[69]
+	mi := &file_rpc_server_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4746,7 +4847,7 @@ func (x *RotateInboundPortReq) String() string {
 func (*RotateInboundPortReq) ProtoMessage() {}
 
 func (x *RotateInboundPortReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[69]
+	mi := &file_rpc_server_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4759,7 +4860,7 @@ func (x *RotateInboundPortReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateInboundPortReq.ProtoReflect.Descriptor instead.
 func (*RotateInboundPortReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{69}
+	return file_rpc_server_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *RotateInboundPortReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4808,7 +4909,7 @@ type RotateInboundPortRsp struct {
 
 func (x *RotateInboundPortRsp) Reset() {
 	*x = RotateInboundPortRsp{}
-	mi := &file_rpc_server_proto_msgTypes[70]
+	mi := &file_rpc_server_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4820,7 +4921,7 @@ func (x *RotateInboundPortRsp) String() string {
 func (*RotateInboundPortRsp) ProtoMessage() {}
 
 func (x *RotateInboundPortRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[70]
+	mi := &file_rpc_server_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4833,7 +4934,7 @@ func (x *RotateInboundPortRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateInboundPortRsp.ProtoReflect.Descriptor instead.
 func (*RotateInboundPortRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{70}
+	return file_rpc_server_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *RotateInboundPortRsp) GetCode() int32 {
@@ -4867,7 +4968,7 @@ type RotateAllPortsReq struct {
 
 func (x *RotateAllPortsReq) Reset() {
 	*x = RotateAllPortsReq{}
-	mi := &file_rpc_server_proto_msgTypes[71]
+	mi := &file_rpc_server_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4879,7 +4980,7 @@ func (x *RotateAllPortsReq) String() string {
 func (*RotateAllPortsReq) ProtoMessage() {}
 
 func (x *RotateAllPortsReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[71]
+	mi := &file_rpc_server_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4892,7 +4993,7 @@ func (x *RotateAllPortsReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateAllPortsReq.ProtoReflect.Descriptor instead.
 func (*RotateAllPortsReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{71}
+	return file_rpc_server_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *RotateAllPortsReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -4920,7 +5021,7 @@ type RotateAllPortsRsp struct {
 
 func (x *RotateAllPortsRsp) Reset() {
 	*x = RotateAllPortsRsp{}
-	mi := &file_rpc_server_proto_msgTypes[72]
+	mi := &file_rpc_server_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4932,7 +5033,7 @@ func (x *RotateAllPortsRsp) String() string {
 func (*RotateAllPortsRsp) ProtoMessage() {}
 
 func (x *RotateAllPortsRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[72]
+	mi := &file_rpc_server_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4945,7 +5046,7 @@ func (x *RotateAllPortsRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateAllPortsRsp.ProtoReflect.Descriptor instead.
 func (*RotateAllPortsRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{72}
+	return file_rpc_server_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *RotateAllPortsRsp) GetCode() int32 {
@@ -4980,7 +5081,7 @@ type ResetAuthTokenReq struct {
 
 func (x *ResetAuthTokenReq) Reset() {
 	*x = ResetAuthTokenReq{}
-	mi := &file_rpc_server_proto_msgTypes[73]
+	mi := &file_rpc_server_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4992,7 +5093,7 @@ func (x *ResetAuthTokenReq) String() string {
 func (*ResetAuthTokenReq) ProtoMessage() {}
 
 func (x *ResetAuthTokenReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[73]
+	mi := &file_rpc_server_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5005,7 +5106,7 @@ func (x *ResetAuthTokenReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetAuthTokenReq.ProtoReflect.Descriptor instead.
 func (*ResetAuthTokenReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{73}
+	return file_rpc_server_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *ResetAuthTokenReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -5040,7 +5141,7 @@ type ResetAuthTokenRsp struct {
 
 func (x *ResetAuthTokenRsp) Reset() {
 	*x = ResetAuthTokenRsp{}
-	mi := &file_rpc_server_proto_msgTypes[74]
+	mi := &file_rpc_server_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5052,7 +5153,7 @@ func (x *ResetAuthTokenRsp) String() string {
 func (*ResetAuthTokenRsp) ProtoMessage() {}
 
 func (x *ResetAuthTokenRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[74]
+	mi := &file_rpc_server_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5065,7 +5166,7 @@ func (x *ResetAuthTokenRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetAuthTokenRsp.ProtoReflect.Descriptor instead.
 func (*ResetAuthTokenRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{74}
+	return file_rpc_server_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *ResetAuthTokenRsp) GetCode() int32 {
@@ -5103,7 +5204,7 @@ type ContainerInfo struct {
 
 func (x *ContainerInfo) Reset() {
 	*x = ContainerInfo{}
-	mi := &file_rpc_server_proto_msgTypes[75]
+	mi := &file_rpc_server_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5115,7 +5216,7 @@ func (x *ContainerInfo) String() string {
 func (*ContainerInfo) ProtoMessage() {}
 
 func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[75]
+	mi := &file_rpc_server_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5128,7 +5229,7 @@ func (x *ContainerInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContainerInfo.ProtoReflect.Descriptor instead.
 func (*ContainerInfo) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{75}
+	return file_rpc_server_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *ContainerInfo) GetType() string {
@@ -5183,7 +5284,7 @@ type GetContainersReq struct {
 
 func (x *GetContainersReq) Reset() {
 	*x = GetContainersReq{}
-	mi := &file_rpc_server_proto_msgTypes[76]
+	mi := &file_rpc_server_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5195,7 +5296,7 @@ func (x *GetContainersReq) String() string {
 func (*GetContainersReq) ProtoMessage() {}
 
 func (x *GetContainersReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[76]
+	mi := &file_rpc_server_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5208,7 +5309,7 @@ func (x *GetContainersReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContainersReq.ProtoReflect.Descriptor instead.
 func (*GetContainersReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{76}
+	return file_rpc_server_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *GetContainersReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -5237,7 +5338,7 @@ type GetContainersRsp struct {
 
 func (x *GetContainersRsp) Reset() {
 	*x = GetContainersRsp{}
-	mi := &file_rpc_server_proto_msgTypes[77]
+	mi := &file_rpc_server_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5249,7 +5350,7 @@ func (x *GetContainersRsp) String() string {
 func (*GetContainersRsp) ProtoMessage() {}
 
 func (x *GetContainersRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[77]
+	mi := &file_rpc_server_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5262,7 +5363,7 @@ func (x *GetContainersRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetContainersRsp.ProtoReflect.Descriptor instead.
 func (*GetContainersRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{77}
+	return file_rpc_server_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *GetContainersRsp) GetCode() int32 {
@@ -5305,7 +5406,7 @@ type SetContainerEnabledReq struct {
 
 func (x *SetContainerEnabledReq) Reset() {
 	*x = SetContainerEnabledReq{}
-	mi := &file_rpc_server_proto_msgTypes[78]
+	mi := &file_rpc_server_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5317,7 +5418,7 @@ func (x *SetContainerEnabledReq) String() string {
 func (*SetContainerEnabledReq) ProtoMessage() {}
 
 func (x *SetContainerEnabledReq) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[78]
+	mi := &file_rpc_server_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5330,7 +5431,7 @@ func (x *SetContainerEnabledReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetContainerEnabledReq.ProtoReflect.Descriptor instead.
 func (*SetContainerEnabledReq) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{78}
+	return file_rpc_server_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *SetContainerEnabledReq) GetNodeAuthInfo() *NodeAuthInfo {
@@ -5372,7 +5473,7 @@ type SetContainerEnabledRsp struct {
 
 func (x *SetContainerEnabledRsp) Reset() {
 	*x = SetContainerEnabledRsp{}
-	mi := &file_rpc_server_proto_msgTypes[79]
+	mi := &file_rpc_server_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5384,7 +5485,7 @@ func (x *SetContainerEnabledRsp) String() string {
 func (*SetContainerEnabledRsp) ProtoMessage() {}
 
 func (x *SetContainerEnabledRsp) ProtoReflect() protoreflect.Message {
-	mi := &file_rpc_server_proto_msgTypes[79]
+	mi := &file_rpc_server_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5397,7 +5498,7 @@ func (x *SetContainerEnabledRsp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetContainerEnabledRsp.ProtoReflect.Descriptor instead.
 func (*SetContainerEnabledRsp) Descriptor() ([]byte, []int) {
-	return file_rpc_server_proto_rawDescGZIP(), []int{79}
+	return file_rpc_server_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *SetContainerEnabledRsp) GetCode() int32 {
@@ -5419,6 +5520,310 @@ func (x *SetContainerEnabledRsp) GetContainerInfo() *ContainerInfo {
 		return x.ContainerInfo
 	}
 	return nil
+}
+
+type ProvisionChainRelayReq struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo     *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	Container        string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	InboundTag       string                 `protobuf:"bytes,3,opt,name=inbound_tag,json=inboundTag,proto3" json:"inbound_tag,omitempty"`
+	SourceNodeId     string                 `protobuf:"bytes,4,opt,name=source_node_id,json=sourceNodeId,proto3" json:"source_node_id,omitempty"`
+	SourceNodeName   string                 `protobuf:"bytes,5,opt,name=source_node_name,json=sourceNodeName,proto3" json:"source_node_name,omitempty"`
+	SourceInboundTag string                 `protobuf:"bytes,6,opt,name=source_inbound_tag,json=sourceInboundTag,proto3" json:"source_inbound_tag,omitempty"`
+	HostOverride     string                 `protobuf:"bytes,7,opt,name=host_override,json=hostOverride,proto3" json:"host_override,omitempty"`
+	Remark           string                 `protobuf:"bytes,8,opt,name=remark,proto3" json:"remark,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *ProvisionChainRelayReq) Reset() {
+	*x = ProvisionChainRelayReq{}
+	mi := &file_rpc_server_proto_msgTypes[81]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProvisionChainRelayReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProvisionChainRelayReq) ProtoMessage() {}
+
+func (x *ProvisionChainRelayReq) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[81]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProvisionChainRelayReq.ProtoReflect.Descriptor instead.
+func (*ProvisionChainRelayReq) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{81}
+}
+
+func (x *ProvisionChainRelayReq) GetNodeAuthInfo() *NodeAuthInfo {
+	if x != nil {
+		return x.NodeAuthInfo
+	}
+	return nil
+}
+
+func (x *ProvisionChainRelayReq) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayReq) GetInboundTag() string {
+	if x != nil {
+		return x.InboundTag
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayReq) GetSourceNodeId() string {
+	if x != nil {
+		return x.SourceNodeId
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayReq) GetSourceNodeName() string {
+	if x != nil {
+		return x.SourceNodeName
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayReq) GetSourceInboundTag() string {
+	if x != nil {
+		return x.SourceInboundTag
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayReq) GetHostOverride() string {
+	if x != nil {
+		return x.HostOverride
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayReq) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
+type ProvisionChainRelayRsp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	RelayId       string                 `protobuf:"bytes,3,opt,name=relay_id,json=relayId,proto3" json:"relay_id,omitempty"`
+	OutboundUri   string                 `protobuf:"bytes,4,opt,name=outbound_uri,json=outboundUri,proto3" json:"outbound_uri,omitempty"`
+	BindPort      uint32                 `protobuf:"varint,5,opt,name=bind_port,json=bindPort,proto3" json:"bind_port,omitempty"`
+	Protocol      string                 `protobuf:"bytes,6,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	ExitNodeId    string                 `protobuf:"bytes,7,opt,name=exit_node_id,json=exitNodeId,proto3" json:"exit_node_id,omitempty"`
+	ExitNodeName  string                 `protobuf:"bytes,8,opt,name=exit_node_name,json=exitNodeName,proto3" json:"exit_node_name,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProvisionChainRelayRsp) Reset() {
+	*x = ProvisionChainRelayRsp{}
+	mi := &file_rpc_server_proto_msgTypes[82]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProvisionChainRelayRsp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProvisionChainRelayRsp) ProtoMessage() {}
+
+func (x *ProvisionChainRelayRsp) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[82]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProvisionChainRelayRsp.ProtoReflect.Descriptor instead.
+func (*ProvisionChainRelayRsp) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{82}
+}
+
+func (x *ProvisionChainRelayRsp) GetCode() int32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *ProvisionChainRelayRsp) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayRsp) GetRelayId() string {
+	if x != nil {
+		return x.RelayId
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayRsp) GetOutboundUri() string {
+	if x != nil {
+		return x.OutboundUri
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayRsp) GetBindPort() uint32 {
+	if x != nil {
+		return x.BindPort
+	}
+	return 0
+}
+
+func (x *ProvisionChainRelayRsp) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayRsp) GetExitNodeId() string {
+	if x != nil {
+		return x.ExitNodeId
+	}
+	return ""
+}
+
+func (x *ProvisionChainRelayRsp) GetExitNodeName() string {
+	if x != nil {
+		return x.ExitNodeName
+	}
+	return ""
+}
+
+type RevokeChainRelayReq struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	RelayId       string                 `protobuf:"bytes,2,opt,name=relay_id,json=relayId,proto3" json:"relay_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeChainRelayReq) Reset() {
+	*x = RevokeChainRelayReq{}
+	mi := &file_rpc_server_proto_msgTypes[83]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeChainRelayReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeChainRelayReq) ProtoMessage() {}
+
+func (x *RevokeChainRelayReq) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[83]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeChainRelayReq.ProtoReflect.Descriptor instead.
+func (*RevokeChainRelayReq) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{83}
+}
+
+func (x *RevokeChainRelayReq) GetNodeAuthInfo() *NodeAuthInfo {
+	if x != nil {
+		return x.NodeAuthInfo
+	}
+	return nil
+}
+
+func (x *RevokeChainRelayReq) GetRelayId() string {
+	if x != nil {
+		return x.RelayId
+	}
+	return ""
+}
+
+type RevokeChainRelayRsp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokeChainRelayRsp) Reset() {
+	*x = RevokeChainRelayRsp{}
+	mi := &file_rpc_server_proto_msgTypes[84]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokeChainRelayRsp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokeChainRelayRsp) ProtoMessage() {}
+
+func (x *RevokeChainRelayRsp) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[84]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokeChainRelayRsp.ProtoReflect.Descriptor instead.
+func (*RevokeChainRelayRsp) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{84}
+}
+
+func (x *RevokeChainRelayRsp) GetCode() int32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *RevokeChainRelayRsp) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
 }
 
 var File_rpc_server_proto protoreflect.FileDescriptor
@@ -5598,7 +6003,14 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\rGetInboundRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x12\x12\n" +
-	"\x04data\x18\x03 \x01(\tR\x04data\"\xe5\x01\n" +
+	"\x04data\x18\x03 \x01(\tR\x04data\"\xbe\x01\n" +
+	"\bChainRef\x12 \n" +
+	"\fexit_node_id\x18\x01 \x01(\tR\n" +
+	"exitNodeId\x12$\n" +
+	"\x0eexit_node_name\x18\x02 \x01(\tR\fexitNodeName\x12%\n" +
+	"\x0eexit_container\x18\x03 \x01(\tR\rexitContainer\x12(\n" +
+	"\x10exit_inbound_tag\x18\x04 \x01(\tR\x0eexitInboundTag\x12\x19\n" +
+	"\brelay_id\x18\x05 \x01(\tR\arelayId\"\x93\x02\n" +
 	"\vInboundInfo\x12\x1c\n" +
 	"\tcontainer\x18\x01 \x01(\tR\tcontainer\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
@@ -5607,7 +6019,8 @@ const file_rpc_server_proto_rawDesc = "" +
 	"accessTags\x12\x16\n" +
 	"\x06remark\x18\x05 \x01(\tR\x06remark\x12%\n" +
 	"\x0echain_protocol\x18\x06 \x01(\tR\rchainProtocol\x12!\n" +
-	"\fchain_target\x18\a \x01(\tR\vchainTarget\"\xa7\x01\n" +
+	"\fchain_target\x18\a \x01(\tR\vchainTarget\x12,\n" +
+	"\tchain_ref\x18\b \x01(\v2\x0f.proto.ChainRefR\bchainRef\"\xa7\x01\n" +
 	"\x17SetInboundAccessTagsReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
 	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x12\n" +
@@ -5619,11 +6032,12 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0eListInboundRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x12.\n" +
-	"\binbounds\x18\x03 \x03(\v2\x12.proto.InboundInfoR\binbounds\"\x85\x01\n" +
+	"\binbounds\x18\x03 \x03(\v2\x12.proto.InboundInfoR\binbounds\"\x9b\x01\n" +
 	"\x16DeleteInboundByNameReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
 	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\"]\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x14\n" +
+	"\x05force\x18\x04 \x01(\bR\x05force\"]\n" +
 	"\x0eUpdateProxyReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x10\n" +
 	"\x03tag\x18\x02 \x01(\tR\x03tag\"6\n" +
@@ -5651,7 +6065,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x06domain\x18\x02 \x01(\tR\x06domain\"8\n" +
 	"\x10ObtainNewCertRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
-	"\x03msg\x18\x02 \x01(\tR\x03msg\"\x97\x06\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\"\xc5\x06\n" +
 	"\x11FastAddInboundReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12B\n" +
 	"\x12inboundBuilderType\x18\x02 \x01(\x0e2\x12.proto.BuilderTypeR\x12inboundBuilderType\x12@\n" +
@@ -5672,7 +6086,8 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\tchain_uri\x18\x10 \x01(\tR\bchainUri\x12\x1f\n" +
 	"\vaccess_tags\x18\x11 \x03(\tR\n" +
 	"accessTags\x12\x16\n" +
-	"\x06remark\x18\x12 \x01(\tR\x06remark\x1a>\n" +
+	"\x06remark\x18\x12 \x01(\tR\x06remark\x12,\n" +
+	"\tchain_ref\x18\x13 \x01(\v2\x0f.proto.ChainRefR\bchainRef\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"9\n" +
@@ -5851,7 +6266,33 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x16SetContainerEnabledRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x12;\n" +
-	"\x0econtainer_info\x18\x03 \x01(\v2\x14.proto.ContainerInfoR\rcontainerInfo*\xec\x02\n" +
+	"\x0econtainer_info\x18\x03 \x01(\v2\x14.proto.ContainerInfoR\rcontainerInfo\"\xcd\x02\n" +
+	"\x16ProvisionChainRelayReq\x129\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
+	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x1f\n" +
+	"\vinbound_tag\x18\x03 \x01(\tR\n" +
+	"inboundTag\x12$\n" +
+	"\x0esource_node_id\x18\x04 \x01(\tR\fsourceNodeId\x12(\n" +
+	"\x10source_node_name\x18\x05 \x01(\tR\x0esourceNodeName\x12,\n" +
+	"\x12source_inbound_tag\x18\x06 \x01(\tR\x10sourceInboundTag\x12#\n" +
+	"\rhost_override\x18\a \x01(\tR\fhostOverride\x12\x16\n" +
+	"\x06remark\x18\b \x01(\tR\x06remark\"\xfd\x01\n" +
+	"\x16ProvisionChainRelayRsp\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\x12\x19\n" +
+	"\brelay_id\x18\x03 \x01(\tR\arelayId\x12!\n" +
+	"\foutbound_uri\x18\x04 \x01(\tR\voutboundUri\x12\x1b\n" +
+	"\tbind_port\x18\x05 \x01(\rR\bbindPort\x12\x1a\n" +
+	"\bprotocol\x18\x06 \x01(\tR\bprotocol\x12 \n" +
+	"\fexit_node_id\x18\a \x01(\tR\n" +
+	"exitNodeId\x12$\n" +
+	"\x0eexit_node_name\x18\b \x01(\tR\fexitNodeName\"k\n" +
+	"\x13RevokeChainRelayReq\x129\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x19\n" +
+	"\brelay_id\x18\x02 \x01(\tR\arelayId\";\n" +
+	"\x13RevokeChainRelayRsp\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg*\xec\x02\n" +
 	"\vBuilderType\x12\x15\n" +
 	"\x11UnknowBuilderType\x10\x00\x12\x1b\n" +
 	"\x17VLESSSettingBuilderType\x10\n" +
@@ -5867,7 +6308,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0fQuicBuilderType\x10\x16\x12\x13\n" +
 	"\x0fMkcpBuilderType\x10\x17\x12\x13\n" +
 	"\x0fGrpcBuilderType\x10\x18\x12\x13\n" +
-	"\x0fHttpBuilderType\x10\x192\xf6\x14\n" +
+	"\x0fHttpBuilderType\x10\x192\x9b\x16\n" +
 	"\rEndNodeAccess\x124\n" +
 	"\bGetUsers\x12\x12.proto.GetUsersReq\x1a\x12.proto.GetUsersRsp\"\x00\x12:\n" +
 	"\n" +
@@ -5913,7 +6354,9 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x12UpsertClusterUsers\x12\x1c.proto.UpsertClusterUsersReq\x1a\x1c.proto.UpsertClusterUsersRsp\"\x00\x127\n" +
 	"\tGetStatus\x12\x13.proto.GetStatusReq\x1a\x13.proto.GetStatusRsp\"\x00\x12C\n" +
 	"\rGetContainers\x12\x17.proto.GetContainersReq\x1a\x17.proto.GetContainersRsp\"\x00\x12U\n" +
-	"\x13SetContainerEnabled\x12\x1d.proto.SetContainerEnabledReq\x1a\x1d.proto.SetContainerEnabledRsp\"\x00B)Z'github.com/lureiny/v2raymg/server/protob\x06proto3"
+	"\x13SetContainerEnabled\x12\x1d.proto.SetContainerEnabledReq\x1a\x1d.proto.SetContainerEnabledRsp\"\x00\x12U\n" +
+	"\x13ProvisionChainRelay\x12\x1d.proto.ProvisionChainRelayReq\x1a\x1d.proto.ProvisionChainRelayRsp\"\x00\x12L\n" +
+	"\x10RevokeChainRelay\x12\x1a.proto.RevokeChainRelayReq\x1a\x1a.proto.RevokeChainRelayRsp\"\x00B)Z'github.com/lureiny/v2raymg/server/protob\x06proto3"
 
 var (
 	file_rpc_server_proto_rawDescOnce sync.Once
@@ -5928,7 +6371,7 @@ func file_rpc_server_proto_rawDescGZIP() []byte {
 }
 
 var file_rpc_server_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_rpc_server_proto_msgTypes = make([]protoimpl.MessageInfo, 84)
+var file_rpc_server_proto_msgTypes = make([]protoimpl.MessageInfo, 89)
 var file_rpc_server_proto_goTypes = []any{
 	(BuilderType)(0),                // 0: proto.BuilderType
 	(*User)(nil),                    // 1: proto.User
@@ -5959,62 +6402,67 @@ var file_rpc_server_proto_goTypes = []any{
 	(*CopyUserReq)(nil),             // 26: proto.CopyUserReq
 	(*GetInboundReq)(nil),           // 27: proto.GetInboundReq
 	(*GetInboundRsp)(nil),           // 28: proto.GetInboundRsp
-	(*InboundInfo)(nil),             // 29: proto.InboundInfo
-	(*SetInboundAccessTagsReq)(nil), // 30: proto.SetInboundAccessTagsReq
-	(*ListInboundReq)(nil),          // 31: proto.ListInboundReq
-	(*ListInboundRsp)(nil),          // 32: proto.ListInboundRsp
-	(*DeleteInboundByNameReq)(nil),  // 33: proto.DeleteInboundByNameReq
-	(*UpdateProxyReq)(nil),          // 34: proto.UpdateProxyReq
-	(*UpdateProxyRsp)(nil),          // 35: proto.UpdateProxyRsp
-	(*AdaptiveOpReq)(nil),           // 36: proto.AdaptiveOpReq
-	(*AdaptiveReq)(nil),             // 37: proto.AdaptiveReq
-	(*AdaptiveRsp)(nil),             // 38: proto.AdaptiveRsp
-	(*SetGatewayModelReq)(nil),      // 39: proto.SetGatewayModelReq
-	(*SetGatewayModelRsp)(nil),      // 40: proto.SetGatewayModelRsp
-	(*ObtainNewCertReq)(nil),        // 41: proto.ObtainNewCertReq
-	(*ObtainNewCertRsp)(nil),        // 42: proto.ObtainNewCertRsp
-	(*FastAddInboundReq)(nil),       // 43: proto.FastAddInboundReq
-	(*FastAddInboundRsp)(nil),       // 44: proto.FastAddInboundRsp
-	(*TransferCertReq)(nil),         // 45: proto.TransferCertReq
-	(*TransferCertRsp)(nil),         // 46: proto.TransferCertRsp
-	(*Cert)(nil),                    // 47: proto.Cert
-	(*GetCertsReq)(nil),             // 48: proto.GetCertsReq
-	(*GetCertsRsp)(nil),             // 49: proto.GetCertsRsp
-	(*DeleteCertReq)(nil),           // 50: proto.DeleteCertReq
-	(*DeleteCertRsp)(nil),           // 51: proto.DeleteCertRsp
-	(*PingMetric)(nil),              // 52: proto.PingMetric
-	(*PingResult)(nil),              // 53: proto.PingResult
-	(*GetPingMetricReq)(nil),        // 54: proto.GetPingMetricReq
-	(*GetPingMetricRsp)(nil),        // 55: proto.GetPingMetricRsp
-	(*SetPingCheckReq)(nil),         // 56: proto.SetPingCheckReq
-	(*SetPingCheckRsp)(nil),         // 57: proto.SetPingCheckRsp
-	(*NodeMetrics)(nil),             // 58: proto.NodeMetrics
-	(*GetNodeMetricReq)(nil),        // 59: proto.GetNodeMetricReq
-	(*GetNodeMetricRsp)(nil),        // 60: proto.GetNodeMetricRsp
-	(*NodeStatus)(nil),              // 61: proto.NodeStatus
-	(*GetStatusReq)(nil),            // 62: proto.GetStatusReq
-	(*GetStatusRsp)(nil),            // 63: proto.GetStatusRsp
-	(*GetNodeGroupsReq)(nil),        // 64: proto.GetNodeGroupsReq
-	(*GetNodeGroupsRsp)(nil),        // 65: proto.GetNodeGroupsRsp
-	(*SetNodeGroupsReq)(nil),        // 66: proto.SetNodeGroupsReq
-	(*SetNodeGroupsRsp)(nil),        // 67: proto.SetNodeGroupsRsp
-	(*UpsertClusterUsersReq)(nil),   // 68: proto.UpsertClusterUsersReq
-	(*UpsertClusterUsersRsp)(nil),   // 69: proto.UpsertClusterUsersRsp
-	(*RotateInboundPortReq)(nil),    // 70: proto.RotateInboundPortReq
-	(*RotateInboundPortRsp)(nil),    // 71: proto.RotateInboundPortRsp
-	(*RotateAllPortsReq)(nil),       // 72: proto.RotateAllPortsReq
-	(*RotateAllPortsRsp)(nil),       // 73: proto.RotateAllPortsRsp
-	(*ResetAuthTokenReq)(nil),       // 74: proto.ResetAuthTokenReq
-	(*ResetAuthTokenRsp)(nil),       // 75: proto.ResetAuthTokenRsp
-	(*ContainerInfo)(nil),           // 76: proto.ContainerInfo
-	(*GetContainersReq)(nil),        // 77: proto.GetContainersReq
-	(*GetContainersRsp)(nil),        // 78: proto.GetContainersRsp
-	(*SetContainerEnabledReq)(nil),  // 79: proto.SetContainerEnabledReq
-	(*SetContainerEnabledRsp)(nil),  // 80: proto.SetContainerEnabledRsp
-	nil,                             // 81: proto.HeartBeatReq.NodesEntry
-	nil,                             // 82: proto.HeartBeatRsp.NodesMapEntry
-	nil,                             // 83: proto.FastAddInboundReq.ExtraParamsEntry
-	nil,                             // 84: proto.RotateAllPortsRsp.PortsEntry
+	(*ChainRef)(nil),                // 29: proto.ChainRef
+	(*InboundInfo)(nil),             // 30: proto.InboundInfo
+	(*SetInboundAccessTagsReq)(nil), // 31: proto.SetInboundAccessTagsReq
+	(*ListInboundReq)(nil),          // 32: proto.ListInboundReq
+	(*ListInboundRsp)(nil),          // 33: proto.ListInboundRsp
+	(*DeleteInboundByNameReq)(nil),  // 34: proto.DeleteInboundByNameReq
+	(*UpdateProxyReq)(nil),          // 35: proto.UpdateProxyReq
+	(*UpdateProxyRsp)(nil),          // 36: proto.UpdateProxyRsp
+	(*AdaptiveOpReq)(nil),           // 37: proto.AdaptiveOpReq
+	(*AdaptiveReq)(nil),             // 38: proto.AdaptiveReq
+	(*AdaptiveRsp)(nil),             // 39: proto.AdaptiveRsp
+	(*SetGatewayModelReq)(nil),      // 40: proto.SetGatewayModelReq
+	(*SetGatewayModelRsp)(nil),      // 41: proto.SetGatewayModelRsp
+	(*ObtainNewCertReq)(nil),        // 42: proto.ObtainNewCertReq
+	(*ObtainNewCertRsp)(nil),        // 43: proto.ObtainNewCertRsp
+	(*FastAddInboundReq)(nil),       // 44: proto.FastAddInboundReq
+	(*FastAddInboundRsp)(nil),       // 45: proto.FastAddInboundRsp
+	(*TransferCertReq)(nil),         // 46: proto.TransferCertReq
+	(*TransferCertRsp)(nil),         // 47: proto.TransferCertRsp
+	(*Cert)(nil),                    // 48: proto.Cert
+	(*GetCertsReq)(nil),             // 49: proto.GetCertsReq
+	(*GetCertsRsp)(nil),             // 50: proto.GetCertsRsp
+	(*DeleteCertReq)(nil),           // 51: proto.DeleteCertReq
+	(*DeleteCertRsp)(nil),           // 52: proto.DeleteCertRsp
+	(*PingMetric)(nil),              // 53: proto.PingMetric
+	(*PingResult)(nil),              // 54: proto.PingResult
+	(*GetPingMetricReq)(nil),        // 55: proto.GetPingMetricReq
+	(*GetPingMetricRsp)(nil),        // 56: proto.GetPingMetricRsp
+	(*SetPingCheckReq)(nil),         // 57: proto.SetPingCheckReq
+	(*SetPingCheckRsp)(nil),         // 58: proto.SetPingCheckRsp
+	(*NodeMetrics)(nil),             // 59: proto.NodeMetrics
+	(*GetNodeMetricReq)(nil),        // 60: proto.GetNodeMetricReq
+	(*GetNodeMetricRsp)(nil),        // 61: proto.GetNodeMetricRsp
+	(*NodeStatus)(nil),              // 62: proto.NodeStatus
+	(*GetStatusReq)(nil),            // 63: proto.GetStatusReq
+	(*GetStatusRsp)(nil),            // 64: proto.GetStatusRsp
+	(*GetNodeGroupsReq)(nil),        // 65: proto.GetNodeGroupsReq
+	(*GetNodeGroupsRsp)(nil),        // 66: proto.GetNodeGroupsRsp
+	(*SetNodeGroupsReq)(nil),        // 67: proto.SetNodeGroupsReq
+	(*SetNodeGroupsRsp)(nil),        // 68: proto.SetNodeGroupsRsp
+	(*UpsertClusterUsersReq)(nil),   // 69: proto.UpsertClusterUsersReq
+	(*UpsertClusterUsersRsp)(nil),   // 70: proto.UpsertClusterUsersRsp
+	(*RotateInboundPortReq)(nil),    // 71: proto.RotateInboundPortReq
+	(*RotateInboundPortRsp)(nil),    // 72: proto.RotateInboundPortRsp
+	(*RotateAllPortsReq)(nil),       // 73: proto.RotateAllPortsReq
+	(*RotateAllPortsRsp)(nil),       // 74: proto.RotateAllPortsRsp
+	(*ResetAuthTokenReq)(nil),       // 75: proto.ResetAuthTokenReq
+	(*ResetAuthTokenRsp)(nil),       // 76: proto.ResetAuthTokenRsp
+	(*ContainerInfo)(nil),           // 77: proto.ContainerInfo
+	(*GetContainersReq)(nil),        // 78: proto.GetContainersReq
+	(*GetContainersRsp)(nil),        // 79: proto.GetContainersRsp
+	(*SetContainerEnabledReq)(nil),  // 80: proto.SetContainerEnabledReq
+	(*SetContainerEnabledRsp)(nil),  // 81: proto.SetContainerEnabledRsp
+	(*ProvisionChainRelayReq)(nil),  // 82: proto.ProvisionChainRelayReq
+	(*ProvisionChainRelayRsp)(nil),  // 83: proto.ProvisionChainRelayRsp
+	(*RevokeChainRelayReq)(nil),     // 84: proto.RevokeChainRelayReq
+	(*RevokeChainRelayRsp)(nil),     // 85: proto.RevokeChainRelayRsp
+	nil,                             // 86: proto.HeartBeatReq.NodesEntry
+	nil,                             // 87: proto.HeartBeatRsp.NodesMapEntry
+	nil,                             // 88: proto.FastAddInboundReq.ExtraParamsEntry
+	nil,                             // 89: proto.RotateAllPortsRsp.PortsEntry
 }
 var file_rpc_server_proto_depIdxs = []int32{
 	15,  // 0: proto.NodeAuthInfo.node:type_name -> proto.Node
@@ -6029,8 +6477,8 @@ var file_rpc_server_proto_depIdxs = []int32{
 	1,   // 9: proto.ClusterUserSync.user:type_name -> proto.User
 	2,   // 10: proto.HeartBeatReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	12,  // 11: proto.HeartBeatReq.user_digests:type_name -> proto.UserDigest
-	81,  // 12: proto.HeartBeatReq.nodes:type_name -> proto.HeartBeatReq.NodesEntry
-	82,  // 13: proto.HeartBeatRsp.nodesMap:type_name -> proto.HeartBeatRsp.NodesMapEntry
+	86,  // 12: proto.HeartBeatReq.nodes:type_name -> proto.HeartBeatReq.NodesEntry
+	87,  // 13: proto.HeartBeatRsp.nodesMap:type_name -> proto.HeartBeatRsp.NodesMapEntry
 	2,   // 14: proto.RegisterNodeReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 15: proto.GetBandwidthStatsReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	20,  // 16: proto.GetBandwidthStatsRsp.stats:type_name -> proto.Stats
@@ -6039,132 +6487,140 @@ var file_rpc_server_proto_depIdxs = []int32{
 	2,   // 19: proto.CopyInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 20: proto.CopyUserReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 21: proto.GetInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 22: proto.SetInboundAccessTagsReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 23: proto.ListInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	29,  // 24: proto.ListInboundRsp.inbounds:type_name -> proto.InboundInfo
-	2,   // 25: proto.DeleteInboundByNameReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 26: proto.UpdateProxyReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 27: proto.AdaptiveOpReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 28: proto.AdaptiveReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 29: proto.SetGatewayModelReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 30: proto.ObtainNewCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 31: proto.FastAddInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	0,   // 32: proto.FastAddInboundReq.inboundBuilderType:type_name -> proto.BuilderType
-	0,   // 33: proto.FastAddInboundReq.streamBuilderType:type_name -> proto.BuilderType
-	83,  // 34: proto.FastAddInboundReq.extra_params:type_name -> proto.FastAddInboundReq.ExtraParamsEntry
-	2,   // 35: proto.TransferCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 36: proto.GetCertsReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	47,  // 37: proto.GetCertsRsp.certs:type_name -> proto.Cert
-	2,   // 38: proto.DeleteCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	53,  // 39: proto.PingMetric.results:type_name -> proto.PingResult
-	2,   // 40: proto.GetPingMetricReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	52,  // 41: proto.GetPingMetricRsp.metric:type_name -> proto.PingMetric
-	2,   // 42: proto.SetPingCheckReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 43: proto.GetNodeMetricReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	58,  // 44: proto.GetNodeMetricRsp.node_metrics:type_name -> proto.NodeMetrics
-	2,   // 45: proto.GetStatusReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	61,  // 46: proto.GetStatusRsp.status:type_name -> proto.NodeStatus
-	2,   // 47: proto.GetNodeGroupsReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 48: proto.SetNodeGroupsReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 49: proto.UpsertClusterUsersReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	13,  // 50: proto.UpsertClusterUsersReq.users:type_name -> proto.ClusterUserSync
-	2,   // 51: proto.RotateInboundPortReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 52: proto.RotateAllPortsReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	84,  // 53: proto.RotateAllPortsRsp.ports:type_name -> proto.RotateAllPortsRsp.PortsEntry
-	2,   // 54: proto.ResetAuthTokenReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	2,   // 55: proto.GetContainersReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	76,  // 56: proto.GetContainersRsp.container_infos:type_name -> proto.ContainerInfo
-	2,   // 57: proto.SetContainerEnabledReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	76,  // 58: proto.SetContainerEnabledRsp.container_info:type_name -> proto.ContainerInfo
-	15,  // 59: proto.HeartBeatReq.NodesEntry.value:type_name -> proto.Node
-	15,  // 60: proto.HeartBeatRsp.NodesMapEntry.value:type_name -> proto.Node
-	3,   // 61: proto.EndNodeAccess.GetUsers:input_type -> proto.GetUsersReq
-	6,   // 62: proto.EndNodeAccess.GetProfile:input_type -> proto.GetProfileReq
-	8,   // 63: proto.EndNodeAccess.AddUsers:input_type -> proto.UserOpReq
-	8,   // 64: proto.EndNodeAccess.DeleteUsers:input_type -> proto.UserOpReq
-	8,   // 65: proto.EndNodeAccess.UpdateUsers:input_type -> proto.UserOpReq
-	8,   // 66: proto.EndNodeAccess.ResetUser:input_type -> proto.UserOpReq
-	8,   // 67: proto.EndNodeAccess.ResetUserTraffic:input_type -> proto.UserOpReq
-	74,  // 68: proto.EndNodeAccess.ResetAuthToken:input_type -> proto.ResetAuthTokenReq
-	70,  // 69: proto.EndNodeAccess.RotateInboundPort:input_type -> proto.RotateInboundPortReq
-	72,  // 70: proto.EndNodeAccess.RotateAllPorts:input_type -> proto.RotateAllPortsReq
-	10,  // 71: proto.EndNodeAccess.GetSub:input_type -> proto.GetSubReq
-	19,  // 72: proto.EndNodeAccess.GetBandWidthStats:input_type -> proto.GetBandwidthStatsReq
-	14,  // 73: proto.EndNodeAccess.HeartBeat:input_type -> proto.HeartBeatReq
-	17,  // 74: proto.EndNodeAccess.RegisterNode:input_type -> proto.RegisterNodeReq
-	39,  // 75: proto.EndNodeAccess.SetGatewayModel:input_type -> proto.SetGatewayModelReq
-	56,  // 76: proto.EndNodeAccess.SetPingCheck:input_type -> proto.SetPingCheckReq
-	22,  // 77: proto.EndNodeAccess.AddInbound:input_type -> proto.InboundOpReq
-	24,  // 78: proto.EndNodeAccess.TransferInbound:input_type -> proto.TransferInboundReq
-	25,  // 79: proto.EndNodeAccess.CopyInbound:input_type -> proto.CopyInboundReq
-	26,  // 80: proto.EndNodeAccess.CopyUser:input_type -> proto.CopyUserReq
-	27,  // 81: proto.EndNodeAccess.GetInbound:input_type -> proto.GetInboundReq
-	31,  // 82: proto.EndNodeAccess.ListInbound:input_type -> proto.ListInboundReq
-	33,  // 83: proto.EndNodeAccess.DeleteInboundByName:input_type -> proto.DeleteInboundByNameReq
-	30,  // 84: proto.EndNodeAccess.SetInboundAccessTags:input_type -> proto.SetInboundAccessTagsReq
-	34,  // 85: proto.EndNodeAccess.UpdateProxy:input_type -> proto.UpdateProxyReq
-	36,  // 86: proto.EndNodeAccess.AddAdaptiveConfig:input_type -> proto.AdaptiveOpReq
-	36,  // 87: proto.EndNodeAccess.DeleteAdaptiveConfig:input_type -> proto.AdaptiveOpReq
-	37,  // 88: proto.EndNodeAccess.Adaptive:input_type -> proto.AdaptiveReq
-	43,  // 89: proto.EndNodeAccess.FastAddInbound:input_type -> proto.FastAddInboundReq
-	41,  // 90: proto.EndNodeAccess.ObtainNewCert:input_type -> proto.ObtainNewCertReq
-	45,  // 91: proto.EndNodeAccess.TransferCert:input_type -> proto.TransferCertReq
-	48,  // 92: proto.EndNodeAccess.GetCerts:input_type -> proto.GetCertsReq
-	50,  // 93: proto.EndNodeAccess.DeleteCert:input_type -> proto.DeleteCertReq
-	54,  // 94: proto.EndNodeAccess.GetPingMetric:input_type -> proto.GetPingMetricReq
-	59,  // 95: proto.EndNodeAccess.GetNodeMetric:input_type -> proto.GetNodeMetricReq
-	64,  // 96: proto.EndNodeAccess.GetNodeGroups:input_type -> proto.GetNodeGroupsReq
-	66,  // 97: proto.EndNodeAccess.SetNodeGroups:input_type -> proto.SetNodeGroupsReq
-	68,  // 98: proto.EndNodeAccess.UpsertClusterUsers:input_type -> proto.UpsertClusterUsersReq
-	62,  // 99: proto.EndNodeAccess.GetStatus:input_type -> proto.GetStatusReq
-	77,  // 100: proto.EndNodeAccess.GetContainers:input_type -> proto.GetContainersReq
-	79,  // 101: proto.EndNodeAccess.SetContainerEnabled:input_type -> proto.SetContainerEnabledReq
-	4,   // 102: proto.EndNodeAccess.GetUsers:output_type -> proto.GetUsersRsp
-	7,   // 103: proto.EndNodeAccess.GetProfile:output_type -> proto.GetProfileRsp
-	9,   // 104: proto.EndNodeAccess.AddUsers:output_type -> proto.UserOpRsp
-	9,   // 105: proto.EndNodeAccess.DeleteUsers:output_type -> proto.UserOpRsp
-	9,   // 106: proto.EndNodeAccess.UpdateUsers:output_type -> proto.UserOpRsp
-	9,   // 107: proto.EndNodeAccess.ResetUser:output_type -> proto.UserOpRsp
-	9,   // 108: proto.EndNodeAccess.ResetUserTraffic:output_type -> proto.UserOpRsp
-	75,  // 109: proto.EndNodeAccess.ResetAuthToken:output_type -> proto.ResetAuthTokenRsp
-	71,  // 110: proto.EndNodeAccess.RotateInboundPort:output_type -> proto.RotateInboundPortRsp
-	73,  // 111: proto.EndNodeAccess.RotateAllPorts:output_type -> proto.RotateAllPortsRsp
-	11,  // 112: proto.EndNodeAccess.GetSub:output_type -> proto.GetSubRsp
-	21,  // 113: proto.EndNodeAccess.GetBandWidthStats:output_type -> proto.GetBandwidthStatsRsp
-	16,  // 114: proto.EndNodeAccess.HeartBeat:output_type -> proto.HeartBeatRsp
-	18,  // 115: proto.EndNodeAccess.RegisterNode:output_type -> proto.RegisterNodeRsp
-	40,  // 116: proto.EndNodeAccess.SetGatewayModel:output_type -> proto.SetGatewayModelRsp
-	57,  // 117: proto.EndNodeAccess.SetPingCheck:output_type -> proto.SetPingCheckRsp
-	23,  // 118: proto.EndNodeAccess.AddInbound:output_type -> proto.InboundOpRsp
-	23,  // 119: proto.EndNodeAccess.TransferInbound:output_type -> proto.InboundOpRsp
-	23,  // 120: proto.EndNodeAccess.CopyInbound:output_type -> proto.InboundOpRsp
-	23,  // 121: proto.EndNodeAccess.CopyUser:output_type -> proto.InboundOpRsp
-	28,  // 122: proto.EndNodeAccess.GetInbound:output_type -> proto.GetInboundRsp
-	32,  // 123: proto.EndNodeAccess.ListInbound:output_type -> proto.ListInboundRsp
-	23,  // 124: proto.EndNodeAccess.DeleteInboundByName:output_type -> proto.InboundOpRsp
-	23,  // 125: proto.EndNodeAccess.SetInboundAccessTags:output_type -> proto.InboundOpRsp
-	35,  // 126: proto.EndNodeAccess.UpdateProxy:output_type -> proto.UpdateProxyRsp
-	38,  // 127: proto.EndNodeAccess.AddAdaptiveConfig:output_type -> proto.AdaptiveRsp
-	38,  // 128: proto.EndNodeAccess.DeleteAdaptiveConfig:output_type -> proto.AdaptiveRsp
-	38,  // 129: proto.EndNodeAccess.Adaptive:output_type -> proto.AdaptiveRsp
-	44,  // 130: proto.EndNodeAccess.FastAddInbound:output_type -> proto.FastAddInboundRsp
-	42,  // 131: proto.EndNodeAccess.ObtainNewCert:output_type -> proto.ObtainNewCertRsp
-	46,  // 132: proto.EndNodeAccess.TransferCert:output_type -> proto.TransferCertRsp
-	49,  // 133: proto.EndNodeAccess.GetCerts:output_type -> proto.GetCertsRsp
-	51,  // 134: proto.EndNodeAccess.DeleteCert:output_type -> proto.DeleteCertRsp
-	55,  // 135: proto.EndNodeAccess.GetPingMetric:output_type -> proto.GetPingMetricRsp
-	60,  // 136: proto.EndNodeAccess.GetNodeMetric:output_type -> proto.GetNodeMetricRsp
-	65,  // 137: proto.EndNodeAccess.GetNodeGroups:output_type -> proto.GetNodeGroupsRsp
-	67,  // 138: proto.EndNodeAccess.SetNodeGroups:output_type -> proto.SetNodeGroupsRsp
-	69,  // 139: proto.EndNodeAccess.UpsertClusterUsers:output_type -> proto.UpsertClusterUsersRsp
-	63,  // 140: proto.EndNodeAccess.GetStatus:output_type -> proto.GetStatusRsp
-	78,  // 141: proto.EndNodeAccess.GetContainers:output_type -> proto.GetContainersRsp
-	80,  // 142: proto.EndNodeAccess.SetContainerEnabled:output_type -> proto.SetContainerEnabledRsp
-	102, // [102:143] is the sub-list for method output_type
-	61,  // [61:102] is the sub-list for method input_type
-	61,  // [61:61] is the sub-list for extension type_name
-	61,  // [61:61] is the sub-list for extension extendee
-	0,   // [0:61] is the sub-list for field type_name
+	29,  // 22: proto.InboundInfo.chain_ref:type_name -> proto.ChainRef
+	2,   // 23: proto.SetInboundAccessTagsReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 24: proto.ListInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	30,  // 25: proto.ListInboundRsp.inbounds:type_name -> proto.InboundInfo
+	2,   // 26: proto.DeleteInboundByNameReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 27: proto.UpdateProxyReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 28: proto.AdaptiveOpReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 29: proto.AdaptiveReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 30: proto.SetGatewayModelReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 31: proto.ObtainNewCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 32: proto.FastAddInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	0,   // 33: proto.FastAddInboundReq.inboundBuilderType:type_name -> proto.BuilderType
+	0,   // 34: proto.FastAddInboundReq.streamBuilderType:type_name -> proto.BuilderType
+	88,  // 35: proto.FastAddInboundReq.extra_params:type_name -> proto.FastAddInboundReq.ExtraParamsEntry
+	29,  // 36: proto.FastAddInboundReq.chain_ref:type_name -> proto.ChainRef
+	2,   // 37: proto.TransferCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 38: proto.GetCertsReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	48,  // 39: proto.GetCertsRsp.certs:type_name -> proto.Cert
+	2,   // 40: proto.DeleteCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	54,  // 41: proto.PingMetric.results:type_name -> proto.PingResult
+	2,   // 42: proto.GetPingMetricReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	53,  // 43: proto.GetPingMetricRsp.metric:type_name -> proto.PingMetric
+	2,   // 44: proto.SetPingCheckReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 45: proto.GetNodeMetricReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	59,  // 46: proto.GetNodeMetricRsp.node_metrics:type_name -> proto.NodeMetrics
+	2,   // 47: proto.GetStatusReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	62,  // 48: proto.GetStatusRsp.status:type_name -> proto.NodeStatus
+	2,   // 49: proto.GetNodeGroupsReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 50: proto.SetNodeGroupsReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 51: proto.UpsertClusterUsersReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	13,  // 52: proto.UpsertClusterUsersReq.users:type_name -> proto.ClusterUserSync
+	2,   // 53: proto.RotateInboundPortReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 54: proto.RotateAllPortsReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	89,  // 55: proto.RotateAllPortsRsp.ports:type_name -> proto.RotateAllPortsRsp.PortsEntry
+	2,   // 56: proto.ResetAuthTokenReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 57: proto.GetContainersReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	77,  // 58: proto.GetContainersRsp.container_infos:type_name -> proto.ContainerInfo
+	2,   // 59: proto.SetContainerEnabledReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	77,  // 60: proto.SetContainerEnabledRsp.container_info:type_name -> proto.ContainerInfo
+	2,   // 61: proto.ProvisionChainRelayReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 62: proto.RevokeChainRelayReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	15,  // 63: proto.HeartBeatReq.NodesEntry.value:type_name -> proto.Node
+	15,  // 64: proto.HeartBeatRsp.NodesMapEntry.value:type_name -> proto.Node
+	3,   // 65: proto.EndNodeAccess.GetUsers:input_type -> proto.GetUsersReq
+	6,   // 66: proto.EndNodeAccess.GetProfile:input_type -> proto.GetProfileReq
+	8,   // 67: proto.EndNodeAccess.AddUsers:input_type -> proto.UserOpReq
+	8,   // 68: proto.EndNodeAccess.DeleteUsers:input_type -> proto.UserOpReq
+	8,   // 69: proto.EndNodeAccess.UpdateUsers:input_type -> proto.UserOpReq
+	8,   // 70: proto.EndNodeAccess.ResetUser:input_type -> proto.UserOpReq
+	8,   // 71: proto.EndNodeAccess.ResetUserTraffic:input_type -> proto.UserOpReq
+	75,  // 72: proto.EndNodeAccess.ResetAuthToken:input_type -> proto.ResetAuthTokenReq
+	71,  // 73: proto.EndNodeAccess.RotateInboundPort:input_type -> proto.RotateInboundPortReq
+	73,  // 74: proto.EndNodeAccess.RotateAllPorts:input_type -> proto.RotateAllPortsReq
+	10,  // 75: proto.EndNodeAccess.GetSub:input_type -> proto.GetSubReq
+	19,  // 76: proto.EndNodeAccess.GetBandWidthStats:input_type -> proto.GetBandwidthStatsReq
+	14,  // 77: proto.EndNodeAccess.HeartBeat:input_type -> proto.HeartBeatReq
+	17,  // 78: proto.EndNodeAccess.RegisterNode:input_type -> proto.RegisterNodeReq
+	40,  // 79: proto.EndNodeAccess.SetGatewayModel:input_type -> proto.SetGatewayModelReq
+	57,  // 80: proto.EndNodeAccess.SetPingCheck:input_type -> proto.SetPingCheckReq
+	22,  // 81: proto.EndNodeAccess.AddInbound:input_type -> proto.InboundOpReq
+	24,  // 82: proto.EndNodeAccess.TransferInbound:input_type -> proto.TransferInboundReq
+	25,  // 83: proto.EndNodeAccess.CopyInbound:input_type -> proto.CopyInboundReq
+	26,  // 84: proto.EndNodeAccess.CopyUser:input_type -> proto.CopyUserReq
+	27,  // 85: proto.EndNodeAccess.GetInbound:input_type -> proto.GetInboundReq
+	32,  // 86: proto.EndNodeAccess.ListInbound:input_type -> proto.ListInboundReq
+	34,  // 87: proto.EndNodeAccess.DeleteInboundByName:input_type -> proto.DeleteInboundByNameReq
+	31,  // 88: proto.EndNodeAccess.SetInboundAccessTags:input_type -> proto.SetInboundAccessTagsReq
+	35,  // 89: proto.EndNodeAccess.UpdateProxy:input_type -> proto.UpdateProxyReq
+	37,  // 90: proto.EndNodeAccess.AddAdaptiveConfig:input_type -> proto.AdaptiveOpReq
+	37,  // 91: proto.EndNodeAccess.DeleteAdaptiveConfig:input_type -> proto.AdaptiveOpReq
+	38,  // 92: proto.EndNodeAccess.Adaptive:input_type -> proto.AdaptiveReq
+	44,  // 93: proto.EndNodeAccess.FastAddInbound:input_type -> proto.FastAddInboundReq
+	42,  // 94: proto.EndNodeAccess.ObtainNewCert:input_type -> proto.ObtainNewCertReq
+	46,  // 95: proto.EndNodeAccess.TransferCert:input_type -> proto.TransferCertReq
+	49,  // 96: proto.EndNodeAccess.GetCerts:input_type -> proto.GetCertsReq
+	51,  // 97: proto.EndNodeAccess.DeleteCert:input_type -> proto.DeleteCertReq
+	55,  // 98: proto.EndNodeAccess.GetPingMetric:input_type -> proto.GetPingMetricReq
+	60,  // 99: proto.EndNodeAccess.GetNodeMetric:input_type -> proto.GetNodeMetricReq
+	65,  // 100: proto.EndNodeAccess.GetNodeGroups:input_type -> proto.GetNodeGroupsReq
+	67,  // 101: proto.EndNodeAccess.SetNodeGroups:input_type -> proto.SetNodeGroupsReq
+	69,  // 102: proto.EndNodeAccess.UpsertClusterUsers:input_type -> proto.UpsertClusterUsersReq
+	63,  // 103: proto.EndNodeAccess.GetStatus:input_type -> proto.GetStatusReq
+	78,  // 104: proto.EndNodeAccess.GetContainers:input_type -> proto.GetContainersReq
+	80,  // 105: proto.EndNodeAccess.SetContainerEnabled:input_type -> proto.SetContainerEnabledReq
+	82,  // 106: proto.EndNodeAccess.ProvisionChainRelay:input_type -> proto.ProvisionChainRelayReq
+	84,  // 107: proto.EndNodeAccess.RevokeChainRelay:input_type -> proto.RevokeChainRelayReq
+	4,   // 108: proto.EndNodeAccess.GetUsers:output_type -> proto.GetUsersRsp
+	7,   // 109: proto.EndNodeAccess.GetProfile:output_type -> proto.GetProfileRsp
+	9,   // 110: proto.EndNodeAccess.AddUsers:output_type -> proto.UserOpRsp
+	9,   // 111: proto.EndNodeAccess.DeleteUsers:output_type -> proto.UserOpRsp
+	9,   // 112: proto.EndNodeAccess.UpdateUsers:output_type -> proto.UserOpRsp
+	9,   // 113: proto.EndNodeAccess.ResetUser:output_type -> proto.UserOpRsp
+	9,   // 114: proto.EndNodeAccess.ResetUserTraffic:output_type -> proto.UserOpRsp
+	76,  // 115: proto.EndNodeAccess.ResetAuthToken:output_type -> proto.ResetAuthTokenRsp
+	72,  // 116: proto.EndNodeAccess.RotateInboundPort:output_type -> proto.RotateInboundPortRsp
+	74,  // 117: proto.EndNodeAccess.RotateAllPorts:output_type -> proto.RotateAllPortsRsp
+	11,  // 118: proto.EndNodeAccess.GetSub:output_type -> proto.GetSubRsp
+	21,  // 119: proto.EndNodeAccess.GetBandWidthStats:output_type -> proto.GetBandwidthStatsRsp
+	16,  // 120: proto.EndNodeAccess.HeartBeat:output_type -> proto.HeartBeatRsp
+	18,  // 121: proto.EndNodeAccess.RegisterNode:output_type -> proto.RegisterNodeRsp
+	41,  // 122: proto.EndNodeAccess.SetGatewayModel:output_type -> proto.SetGatewayModelRsp
+	58,  // 123: proto.EndNodeAccess.SetPingCheck:output_type -> proto.SetPingCheckRsp
+	23,  // 124: proto.EndNodeAccess.AddInbound:output_type -> proto.InboundOpRsp
+	23,  // 125: proto.EndNodeAccess.TransferInbound:output_type -> proto.InboundOpRsp
+	23,  // 126: proto.EndNodeAccess.CopyInbound:output_type -> proto.InboundOpRsp
+	23,  // 127: proto.EndNodeAccess.CopyUser:output_type -> proto.InboundOpRsp
+	28,  // 128: proto.EndNodeAccess.GetInbound:output_type -> proto.GetInboundRsp
+	33,  // 129: proto.EndNodeAccess.ListInbound:output_type -> proto.ListInboundRsp
+	23,  // 130: proto.EndNodeAccess.DeleteInboundByName:output_type -> proto.InboundOpRsp
+	23,  // 131: proto.EndNodeAccess.SetInboundAccessTags:output_type -> proto.InboundOpRsp
+	36,  // 132: proto.EndNodeAccess.UpdateProxy:output_type -> proto.UpdateProxyRsp
+	39,  // 133: proto.EndNodeAccess.AddAdaptiveConfig:output_type -> proto.AdaptiveRsp
+	39,  // 134: proto.EndNodeAccess.DeleteAdaptiveConfig:output_type -> proto.AdaptiveRsp
+	39,  // 135: proto.EndNodeAccess.Adaptive:output_type -> proto.AdaptiveRsp
+	45,  // 136: proto.EndNodeAccess.FastAddInbound:output_type -> proto.FastAddInboundRsp
+	43,  // 137: proto.EndNodeAccess.ObtainNewCert:output_type -> proto.ObtainNewCertRsp
+	47,  // 138: proto.EndNodeAccess.TransferCert:output_type -> proto.TransferCertRsp
+	50,  // 139: proto.EndNodeAccess.GetCerts:output_type -> proto.GetCertsRsp
+	52,  // 140: proto.EndNodeAccess.DeleteCert:output_type -> proto.DeleteCertRsp
+	56,  // 141: proto.EndNodeAccess.GetPingMetric:output_type -> proto.GetPingMetricRsp
+	61,  // 142: proto.EndNodeAccess.GetNodeMetric:output_type -> proto.GetNodeMetricRsp
+	66,  // 143: proto.EndNodeAccess.GetNodeGroups:output_type -> proto.GetNodeGroupsRsp
+	68,  // 144: proto.EndNodeAccess.SetNodeGroups:output_type -> proto.SetNodeGroupsRsp
+	70,  // 145: proto.EndNodeAccess.UpsertClusterUsers:output_type -> proto.UpsertClusterUsersRsp
+	64,  // 146: proto.EndNodeAccess.GetStatus:output_type -> proto.GetStatusRsp
+	79,  // 147: proto.EndNodeAccess.GetContainers:output_type -> proto.GetContainersRsp
+	81,  // 148: proto.EndNodeAccess.SetContainerEnabled:output_type -> proto.SetContainerEnabledRsp
+	83,  // 149: proto.EndNodeAccess.ProvisionChainRelay:output_type -> proto.ProvisionChainRelayRsp
+	85,  // 150: proto.EndNodeAccess.RevokeChainRelay:output_type -> proto.RevokeChainRelayRsp
+	108, // [108:151] is the sub-list for method output_type
+	65,  // [65:108] is the sub-list for method input_type
+	65,  // [65:65] is the sub-list for extension type_name
+	65,  // [65:65] is the sub-list for extension extendee
+	0,   // [0:65] is the sub-list for field type_name
 }
 
 func init() { file_rpc_server_proto_init() }
@@ -6178,7 +6634,7 @@ func file_rpc_server_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rpc_server_proto_rawDesc), len(file_rpc_server_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   84,
+			NumMessages:   89,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

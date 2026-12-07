@@ -1000,3 +1000,98 @@ func TestSanitizeDetailJSONForMCP_ExhaustiveBypassRegression(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
+	ref := &contracts.ChainRef{
+		ExitNodeID:     "exit-node-uuid-1",
+		ExitNodeName:   "hk-exit-01",
+		ExitContainer:  "hysteria",
+		ExitInboundTag: "hysteria-default",
+		RelayID:        "relay-uuid-99",
+	}
+	inb := &stubInbound{
+		tag:        "chain-with-ref",
+		protocol:   contracts.ProtocolVLess,
+		port:       10445,
+		listenAddr: "127.0.0.1",
+		native:     []byte(`{"tag":"chain-with-ref","port":10445,"settings":{"clients":[{"id":"client-secret-uuid","email":"a@b.c"}]}}`),
+	}
+	meta := &contracts.InboundMeta{
+		InboundType:      contracts.InboundTypeChain,
+		ChainOutboundURI: "hy2://__relay_relay-uuid-99:super-secret-token@203.0.113.20:30001?sni=hk.example.com#HK",
+		Remark:           "HK Relay",
+		ChainRef:         ref,
+	}
+
+	d, err := inbound.BuildDetail(contracts.ContainerMihomo, inb, meta, func(string) (string, string) {
+		return "hysteria2", "203.0.113.20:30001"
+	})
+	if err != nil {
+		t.Fatalf("BuildDetail: %v", err)
+	}
+	if d.ChainRef == nil {
+		t.Fatal("expected Detail.ChainRef to be populated")
+	}
+	if !reflect.DeepEqual(d.ChainRef, ref) {
+		t.Fatalf("Detail.ChainRef = %+v, want %+v", d.ChainRef, ref)
+	}
+
+	// Mutating input ChainRef after BuildDetail must not affect Detail.ChainRef.
+	ref.RelayID = "mutated-after-build"
+	if d.ChainRef.RelayID != "relay-uuid-99" {
+		t.Errorf("Detail.ChainRef mutated through input: %+v", d.ChainRef)
+	}
+
+	raw, err := json.Marshal(d)
+	if err != nil {
+		t.Fatalf("json.Marshal(Detail): %v", err)
+	}
+	sanitized := inbound.SanitizeDetailJSONForMCP(string(raw))
+	if strings.Contains(sanitized, "client-secret-uuid") {
+		t.Fatalf("client secret leaked in sanitized JSON: %s", sanitized)
+	}
+
+	var parsed map[string]any
+	if err := json.Unmarshal([]byte(sanitized), &parsed); err != nil {
+		t.Fatalf("json.Unmarshal(sanitized): %v", err)
+	}
+	gotRef, ok := parsed["chain_ref"].(map[string]any)
+	if !ok {
+		t.Fatalf("chain_ref missing or wrong type after MCP sanitize: %v", parsed["chain_ref"])
+	}
+	wantRef := map[string]string{
+		"exit_node_id":     "exit-node-uuid-1",
+		"exit_node_name":   "hk-exit-01",
+		"exit_container":   "hysteria",
+		"exit_inbound_tag": "hysteria-default",
+		"relay_id":         "relay-uuid-99",
+	}
+	for k, wantVal := range wantRef {
+		if gotRef[k] != wantVal {
+			t.Errorf("chain_ref[%q] = %#v, want %q", k, gotRef[k], wantVal)
+		}
+	}
+
+	// Empty ChainRef or non-chain inbound must omit Detail.ChainRef.
+	dEmptyRef, err := inbound.BuildDetail(contracts.ContainerMihomo, inb, &contracts.InboundMeta{
+		InboundType: contracts.InboundTypeChain,
+		ChainRef:    &contracts.ChainRef{},
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildDetail empty ref: %v", err)
+	}
+	if dEmptyRef.ChainRef != nil {
+		t.Errorf("expected nil ChainRef when meta.ChainRef is empty, got %+v", dEmptyRef.ChainRef)
+	}
+
+	dDirect, err := inbound.BuildDetail(contracts.ContainerXray, inb, &contracts.InboundMeta{
+		InboundType: contracts.InboundTypeDirect,
+		ChainRef:    &contracts.ChainRef{ExitNodeID: "ignored", RelayID: "ignored"},
+	}, nil)
+	if err != nil {
+		t.Fatalf("BuildDetail direct: %v", err)
+	}
+	if dDirect.ChainRef != nil {
+		t.Errorf("expected nil ChainRef on direct inbound, got %+v", dDirect.ChainRef)
+	}
+}

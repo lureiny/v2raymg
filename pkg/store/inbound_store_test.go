@@ -55,6 +55,7 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 		AccessTags:       []string{"home-sh", "vip"},
 		ChainOutboundURI: "hy2://user:pass@home.example:28443?sni=bing.com",
 		Remark:           "SH Home",
+		ChainRefJSON:     `{"exit_node_id":"exit-1","exit_node_name":"hk-exit","exit_container":"hysteria","exit_inbound_tag":"hysteria-default","relay_id":"relay-1"}`,
 	}
 	if err := s.Save(chainRec); err != nil {
 		t.Fatalf("Save chain: %v", err)
@@ -67,6 +68,11 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	}
 	if len(all) != 2 {
 		t.Fatalf("expected 2 records, got %d", len(all))
+	}
+	for _, rec := range all {
+		if rec.Tag == "chain-sh" && rec.ChainRefJSON != chainRec.ChainRefJSON {
+			t.Errorf("Load ChainRefJSON = %q, want %q", rec.ChainRefJSON, chainRec.ChainRefJSON)
+		}
 	}
 
 	gotDirect, err := s.Get("vless-direct")
@@ -81,6 +87,9 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	}
 	if len(gotDirect.AccessTags) != 0 {
 		t.Errorf("direct AccessTags = %v, want empty", gotDirect.AccessTags)
+	}
+	if gotDirect.ChainRefJSON != "" {
+		t.Errorf("direct ChainRefJSON = %q, want empty", gotDirect.ChainRefJSON)
 	}
 
 	gotChain, err := s.Get("chain-sh")
@@ -102,9 +111,13 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	if gotChain.Remark != "SH Home" {
 		t.Errorf("Remark = %q, want SH Home", gotChain.Remark)
 	}
+	if gotChain.ChainRefJSON != chainRec.ChainRefJSON {
+		t.Errorf("ChainRefJSON = %q, want %q", gotChain.ChainRefJSON, chainRec.ChainRefJSON)
+	}
 
-	// Upsert updates access_tags back to empty
+	// Upsert updates access_tags and chain_ref_json back to empty
 	chainRec.AccessTags = nil
+	chainRec.ChainRefJSON = ""
 	if err := s.Save(chainRec); err != nil {
 		t.Fatalf("Save update: %v", err)
 	}
@@ -114,6 +127,9 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	}
 	if len(gotUpdated.AccessTags) != 0 {
 		t.Errorf("expected empty AccessTags after clear, got %v", gotUpdated.AccessTags)
+	}
+	if gotUpdated.ChainRefJSON != "" {
+		t.Errorf("expected empty ChainRefJSON after clear, got %q", gotUpdated.ChainRefJSON)
 	}
 
 	// Delete

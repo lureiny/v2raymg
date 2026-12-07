@@ -8,6 +8,7 @@ import (
 	"net"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -2293,6 +2294,9 @@ func (sc *statsCollector) collect() {
 	var globalDeltaUp, globalDeltaDown int64
 
 	for _, record := range records {
+		if strings.HasPrefix(record.Username, "__relay:") {
+			continue
+		}
 		userKey := string(record.ContainerType) + ":" + record.InboundTag + ":" + record.Username
 
 		// Compute increment since last collection
@@ -2561,7 +2565,7 @@ func (sc *statsCollector) drainForUserLocked(username string) {
 	if sc.forwardMgr != nil {
 		records := sc.forwardMgr.GetAllTrafficRecords(false)
 		for _, record := range records {
-			if record.Username != username {
+			if strings.HasPrefix(record.Username, "__relay:") || record.Username != username {
 				continue
 			}
 			key := string(record.ContainerType) + ":" + record.InboundTag + ":" + record.Username

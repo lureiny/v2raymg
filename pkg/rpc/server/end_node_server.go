@@ -15,6 +15,7 @@ import (
 
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/appconfig"
+	"github.com/lureiny/v2raymg/pkg/proxy/chainrelay"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
@@ -51,10 +52,11 @@ type EndNodeServer struct {
 	statsCollector BandwidthStatsCollector
 
 	// injected dependencies
-	userMgr      *usermanager.UserManager
-	containerMgr *container.ContainerMgr
-	subMgr       *subscription.Manager
-	inboundStore store.InboundStore
+	userMgr       *usermanager.UserManager
+	containerMgr  *container.ContainerMgr
+	subMgr        *subscription.Manager
+	inboundStore  store.InboundStore
+	chainRelayMgr *chainrelay.Manager
 
 	// inboundOpMu serializes cross-container tag uniqueness checks and
 	// inbound mutations (FastAddInbound / AddInbound / DeleteInboundByName)
@@ -98,6 +100,15 @@ func (s *EndNodeServer) SetInboundStore(st store.InboundStore) {
 		return
 	}
 	s.inboundStore = st
+}
+
+// SetChainRelayManager injects the chain relay manager used for provisioning,
+// revoking, and protecting referenced inbounds during deletion.
+func (s *EndNodeServer) SetChainRelayManager(mgr *chainrelay.Manager) {
+	if s == nil {
+		return
+	}
+	s.chainRelayMgr = mgr
 }
 
 // heartbeatInterval returns the configured cluster heartbeat period, falling back
@@ -161,6 +172,8 @@ var methodRspMap = map[string]interface{}{
 	"GetContainers":        &proto.GetContainersRsp{},
 	"SetContainerEnabled":  &proto.SetContainerEnabledRsp{},
 	"SetInboundAccessTags": &proto.InboundOpRsp{},
+	"ProvisionChainRelay":  &proto.ProvisionChainRelayRsp{},
+	"RevokeChainRelay":     &proto.RevokeChainRelayRsp{},
 }
 
 // newEmptyRsp returns a fresh, per-call response instance for the given method.

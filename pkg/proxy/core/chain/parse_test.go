@@ -167,6 +167,35 @@ func TestParseURI_AllProtocols(t *testing.T) {
 			t.Errorf("anytls ALPN = %v, want [h2 http/1.1]", spec.ALPN)
 		}
 	})
+
+	t.Run("snell v4, v5, omitted version, and obfs", func(t *testing.T) {
+		s4, err := ParseURI("snell://psk-v4@snell4.example.com:4004?version=4&obfs=tls&obfs-host=bing.com#SnellV4")
+		if err != nil {
+			t.Fatalf("ParseURI snell v4: %v", err)
+		}
+		if s4.Protocol != contracts.ProtocolSnell || s4.Scheme != "snell" ||
+			s4.Host != "snell4.example.com" || s4.Port != 4004 ||
+			s4.Password != "psk-v4" || s4.SnellVersion != 4 ||
+			s4.Obfs != "tls" || s4.ObfsHost != "bing.com" || s4.Remark != "SnellV4" {
+			t.Errorf("snell v4 mismatch: %+v", s4)
+		}
+
+		s5, err := ParseURI("snell://psk-v5@snell5.example.com:4005?version=5&obfs=http&obfs-host=cdn.example.com#SnellV5")
+		if err != nil {
+			t.Fatalf("ParseURI snell v5: %v", err)
+		}
+		if s5.SnellVersion != 5 || s5.Obfs != "http" || s5.ObfsHost != "cdn.example.com" {
+			t.Errorf("snell v5 mismatch: %+v", s5)
+		}
+
+		sOmit, err := ParseURI("snell://psk-omit@snell0.example.com:4000#SnellDefault")
+		if err != nil {
+			t.Fatalf("ParseURI snell omitted version: %v", err)
+		}
+		if sOmit.SnellVersion != 0 || sOmit.Obfs != "" || sOmit.ObfsHost != "" {
+			t.Errorf("snell omitted version mismatch: %+v", sOmit)
+		}
+	})
 }
 
 func TestParseURI_Errors(t *testing.T) {

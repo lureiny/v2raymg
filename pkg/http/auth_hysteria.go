@@ -52,14 +52,15 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 	parasMap := handler.parseParam(c)
 	srv := handler.getHttpServer()
 	ul := srv.userLister
-	if ul == nil || parasMap["auth"] == "" {
+	if parasMap["auth"] == "" || (ul == nil && srv.chainRelayAuth == nil) {
 		c.JSON(403, gin.H{"ok": false})
 		return
 	}
 	var (
-		hasGate    bool
-		accessTags []string
-		checker    InboundAccessChecker
+		hasGate          bool
+		humanGateBlocked bool
+		accessTags       []string
+		checker          InboundAccessChecker
 	)
 	if cm := srv.getContainerMgr(); cm != nil {
 		hyContainer, ok := cm.Get(contracts.ContainerHysteria)
@@ -80,14 +81,16 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 				c.JSON(403, gin.H{"ok": false})
 				return
 			}
-			if ac, ok := ul.(InboundAccessChecker); ok {
-				hasGate = true
-				checker = ac
-				accessTags = meta.AccessTags
-			} else if len(meta.AccessTags) > 0 {
-				// Restricted inbound cannot be verified without InboundAccessChecker -> Fail-Closed.
-				c.JSON(403, gin.H{"ok": false})
-				return
+			if ul != nil {
+				if ac, ok := ul.(InboundAccessChecker); ok {
+					hasGate = true
+					checker = ac
+					accessTags = meta.AccessTags
+				} else if len(meta.AccessTags) > 0 {
+					// Restricted inbound cannot be verified without InboundAccessChecker -> Fail-Closed for human users,
+					// while still allowing chain relay auth token validation below.
+					humanGateBlocked = true
+				}
 			}
 		} else {
 			// hysteria container does not expose InboundMetaProvider -> Fail-Closed.
@@ -95,15 +98,26 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 			return
 		}
 	}
-	for name, passwd := range ul.ListUsersWithPasswd() {
-		if passwd == parasMap["auth"] ||
-			base64.RawStdEncoding.EncodeToString([]byte(passwd)) == parasMap["auth"] {
-			if hasGate && !checker.CanUserAccessInboundByUsername(name, accessTags) {
-				continue
+	if ul != nil && !humanGateBlocked {
+		for name, passwd := range ul.ListUsersWithPasswd() {
+			if passwd == parasMap["auth"] ||
+				base64.RawStdEncoding.EncodeToString([]byte(passwd)) == parasMap["auth"] {
+				if hasGate && !checker.CanUserAccessInboundByUsername(name, accessTags) {
+					continue
+				}
+				c.JSON(200, map[string]interface{}{
+					"ok": true,
+					"id": name,
+				})
+				return
 			}
+		}
+	}
+	if srv.chainRelayAuth != nil {
+		if relayID, ok := srv.chainRelayAuth.ValidateAuthToken(contracts.ContainerHysteria, "hysteria-default", parasMap["auth"]); ok {
 			c.JSON(200, map[string]interface{}{
 				"ok": true,
-				"id": name,
+				"id": "__relay:" + relayID,
 			})
 			return
 		}

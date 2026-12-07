@@ -104,6 +104,10 @@ func InitPromptAndRegister() *prompt.Prompt {
 			chainURISuggest,
 			accessTagsSuggest,
 			remarkSuggest,
+			chainNodeSuggest,
+			chainContainerSuggest,
+			chainInboundSuggest,
+			chainHostOverrideSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -141,6 +145,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			targetSuggest,
 			containerSuggest,
 			tagSuggest,
+			forceSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -439,13 +444,31 @@ func fastAddInbound(
 	paddingScheme string,
 	idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession int,
 	// Chain & Layer 2 isolation
-	inboundType, chainURI, accessTags, remark string,
+	inboundType, chainURI, accessTags, remark,
+	chainNode, chainContainer, chainInbound, chainHostOverride string,
 ) error {
+	hasChainTarget := strings.TrimSpace(chainNode) != "" ||
+		strings.TrimSpace(chainContainer) != "" ||
+		strings.TrimSpace(chainInbound) != "" ||
+		strings.TrimSpace(chainHostOverride) != ""
+	if strings.TrimSpace(chainURI) != "" && hasChainTarget {
+		return fmt.Errorf("chain_uri and -chain_node/-chain_container/-chain_inbound/-chain_host_override are mutually exclusive")
+	}
+	var chainTarget *client.ChainTargetSpec
+	if hasChainTarget {
+		chainTarget = &client.ChainTargetSpec{
+			Node:         strings.TrimSpace(chainNode),
+			Container:    strings.TrimSpace(chainContainer),
+			Inbound:      strings.TrimSpace(chainInbound),
+			HostOverride: strings.TrimSpace(chainHostOverride),
+		}
+	}
+
 	node := getNode(target)
 	if domain == "" && node != nil {
 		domain = node.GetHost()
 	}
-	isChain := strings.EqualFold(strings.TrimSpace(inboundType), "chain") || strings.TrimSpace(chainURI) != ""
+	isChain := strings.EqualFold(strings.TrimSpace(inboundType), "chain") || strings.TrimSpace(chainURI) != "" || hasChainTarget
 	if tag == "" && !isChain {
 		h := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
 		tag = fmt.Sprintf("%s-%s", protocol, hex.EncodeToString(h[:])[:8])
@@ -500,6 +523,7 @@ func fastAddInbound(
 		MinIdleSession:                  minIdleSession,
 		InboundType:                     inboundType,
 		ChainURI:                        chainURI,
+		ChainTarget:                     chainTarget,
 		AccessTags:                      parsedAccessTags,
 		Remark:                          remark,
 	})
@@ -549,14 +573,17 @@ func listInbounds(target string) error {
 			if inb.GetRemark() != "" {
 				line += fmt.Sprintf(" remark=%q", inb.GetRemark())
 			}
+			if ref := inb.GetChainRef(); ref != nil {
+				line += fmt.Sprintf(" chain_ref=%s:%s/%s(%s)", ref.GetExitNodeName(), ref.GetExitContainer(), ref.GetExitInboundTag(), ref.GetRelayId())
+			}
 			fmt.Println(line)
 		}
 	}
 	return nil
 }
 
-func deleteInboundByName(target, containerType, name string) error {
-	result, err := client.DeleteInboundByName(getHost(), getAuthToken(), target, containerType, name)
+func deleteInboundByName(target, containerType, name string, force bool) error {
+	result, err := client.DeleteInboundByName(getHost(), getAuthToken(), target, containerType, name, force)
 	if err != nil {
 		return err
 	}

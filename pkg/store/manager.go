@@ -9,12 +9,13 @@ import (
 
 // StoreManager provides unified access to all persistence stores.
 // It manages the database connection and provides access to UserStore, InboundStore,
-// and ContainerStateStore.
+// ContainerStateStore, and ChainRelayStore.
 type StoreManager struct {
 	db                  *DB
 	userStore           UserStore
 	inboundStore        InboundStore
 	containerStateStore ContainerStateStore
+	chainRelayStore     ChainRelayStore
 }
 
 // NewStoreManager creates a new StoreManager with the given DSN and migrations.
@@ -53,6 +54,7 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 		userStore:           NewSQLiteUserStore(db),
 		inboundStore:        NewSQLiteInboundStore(db),
 		containerStateStore: NewSQLiteContainerStateStore(db),
+		chainRelayStore:     NewSQLiteChainRelayStore(db),
 	}, nil
 }
 
@@ -85,6 +87,11 @@ func (m *StoreManager) InboundStore() InboundStore {
 // ContainerStateStore returns the container state store.
 func (m *StoreManager) ContainerStateStore() ContainerStateStore {
 	return m.containerStateStore
+}
+
+// ChainRelayStore returns the chain relay store.
+func (m *StoreManager) ChainRelayStore() ChainRelayStore {
+	return m.chainRelayStore
 }
 
 // DB returns the underlying database connection (for advanced use).

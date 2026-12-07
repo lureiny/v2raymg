@@ -60,6 +60,8 @@ const (
 	EndNodeAccess_GetStatus_FullMethodName            = "/proto.EndNodeAccess/GetStatus"
 	EndNodeAccess_GetContainers_FullMethodName        = "/proto.EndNodeAccess/GetContainers"
 	EndNodeAccess_SetContainerEnabled_FullMethodName  = "/proto.EndNodeAccess/SetContainerEnabled"
+	EndNodeAccess_ProvisionChainRelay_FullMethodName  = "/proto.EndNodeAccess/ProvisionChainRelay"
+	EndNodeAccess_RevokeChainRelay_FullMethodName     = "/proto.EndNodeAccess/RevokeChainRelay"
 )
 
 // EndNodeAccessClient is the client API for EndNodeAccess service.
@@ -116,6 +118,9 @@ type EndNodeAccessClient interface {
 	// container
 	GetContainers(ctx context.Context, in *GetContainersReq, opts ...grpc.CallOption) (*GetContainersRsp, error)
 	SetContainerEnabled(ctx context.Context, in *SetContainerEnabledReq, opts ...grpc.CallOption) (*SetContainerEnabledRsp, error)
+	// chain relay
+	ProvisionChainRelay(ctx context.Context, in *ProvisionChainRelayReq, opts ...grpc.CallOption) (*ProvisionChainRelayRsp, error)
+	RevokeChainRelay(ctx context.Context, in *RevokeChainRelayReq, opts ...grpc.CallOption) (*RevokeChainRelayRsp, error)
 }
 
 type endNodeAccessClient struct {
@@ -536,6 +541,26 @@ func (c *endNodeAccessClient) SetContainerEnabled(ctx context.Context, in *SetCo
 	return out, nil
 }
 
+func (c *endNodeAccessClient) ProvisionChainRelay(ctx context.Context, in *ProvisionChainRelayReq, opts ...grpc.CallOption) (*ProvisionChainRelayRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProvisionChainRelayRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_ProvisionChainRelay_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) RevokeChainRelay(ctx context.Context, in *RevokeChainRelayReq, opts ...grpc.CallOption) (*RevokeChainRelayRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeChainRelayRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_RevokeChainRelay_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EndNodeAccessServer is the server API for EndNodeAccess service.
 // All implementations must embed UnimplementedEndNodeAccessServer
 // for forward compatibility.
@@ -590,6 +615,9 @@ type EndNodeAccessServer interface {
 	// container
 	GetContainers(context.Context, *GetContainersReq) (*GetContainersRsp, error)
 	SetContainerEnabled(context.Context, *SetContainerEnabledReq) (*SetContainerEnabledRsp, error)
+	// chain relay
+	ProvisionChainRelay(context.Context, *ProvisionChainRelayReq) (*ProvisionChainRelayRsp, error)
+	RevokeChainRelay(context.Context, *RevokeChainRelayReq) (*RevokeChainRelayRsp, error)
 	mustEmbedUnimplementedEndNodeAccessServer()
 }
 
@@ -722,6 +750,12 @@ func (UnimplementedEndNodeAccessServer) GetContainers(context.Context, *GetConta
 }
 func (UnimplementedEndNodeAccessServer) SetContainerEnabled(context.Context, *SetContainerEnabledReq) (*SetContainerEnabledRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SetContainerEnabled not implemented")
+}
+func (UnimplementedEndNodeAccessServer) ProvisionChainRelay(context.Context, *ProvisionChainRelayReq) (*ProvisionChainRelayRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ProvisionChainRelay not implemented")
+}
+func (UnimplementedEndNodeAccessServer) RevokeChainRelay(context.Context, *RevokeChainRelayReq) (*RevokeChainRelayRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RevokeChainRelay not implemented")
 }
 func (UnimplementedEndNodeAccessServer) mustEmbedUnimplementedEndNodeAccessServer() {}
 func (UnimplementedEndNodeAccessServer) testEmbeddedByValue()                       {}
@@ -1482,6 +1516,42 @@ func _EndNodeAccess_SetContainerEnabled_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _EndNodeAccess_ProvisionChainRelay_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProvisionChainRelayReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).ProvisionChainRelay(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_ProvisionChainRelay_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).ProvisionChainRelay(ctx, req.(*ProvisionChainRelayReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_RevokeChainRelay_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeChainRelayReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).RevokeChainRelay(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_RevokeChainRelay_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).RevokeChainRelay(ctx, req.(*RevokeChainRelayReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // EndNodeAccess_ServiceDesc is the grpc.ServiceDesc for EndNodeAccess service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1652,6 +1722,14 @@ var EndNodeAccess_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SetContainerEnabled",
 			Handler:    _EndNodeAccess_SetContainerEnabled_Handler,
+		},
+		{
+			MethodName: "ProvisionChainRelay",
+			Handler:    _EndNodeAccess_ProvisionChainRelay_Handler,
+		},
+		{
+			MethodName: "RevokeChainRelay",
+			Handler:    _EndNodeAccess_RevokeChainRelay_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

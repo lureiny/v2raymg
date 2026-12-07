@@ -8,6 +8,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/cluster"
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	rpcserver "github.com/lureiny/v2raymg/pkg/rpc/server"
 )
 
@@ -49,6 +50,12 @@ type CertReader interface {
 	GetCertFiles(domain string) (certFile, keyFile string, ok bool)
 }
 
+// ChainRelayAuthChecker validates auth tokens minted for cluster-internal
+// chain relays (e.g. Hysteria2 downstream authentication).
+type ChainRelayAuthChecker interface {
+	ValidateAuthToken(ct contracts.ContainerType, inboundTag, token string) (string, bool)
+}
+
 var GlobalHttpServer = &HttpServer{}
 
 type HttpServer struct {
@@ -65,6 +72,7 @@ type HttpServer struct {
 	localNode               *cluster.LocalNode
 	userLister              UserLister
 	containerMgr            *container.ContainerMgr
+	chainRelayAuth          ChainRelayAuthChecker
 	clusterEnabled          bool
 	enableSubUserInfoHeader bool
 	subUserInfoHeaderFormat string
@@ -105,6 +113,11 @@ func (s *HttpServer) SetName(name string) {
 // SetContainerMgr injects a local ContainerMgr for HTTP handlers (e.g. AuthHysteria2).
 func (s *HttpServer) SetContainerMgr(cm *container.ContainerMgr) {
 	s.containerMgr = cm
+}
+
+// SetChainRelayAuth injects the chain relay auth checker used by AuthHysteria2.
+func (s *HttpServer) SetChainRelayAuth(c ChainRelayAuthChecker) {
+	s.chainRelayAuth = c
 }
 
 func (s *HttpServer) getContainerMgr() *container.ContainerMgr {

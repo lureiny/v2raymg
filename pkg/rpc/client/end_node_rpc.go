@@ -3,11 +3,14 @@ package client
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 	"sync"
 
 	"github.com/lureiny/v2raymg/pkg/cluster"
 	"github.com/lureiny/v2raymg/pkg/common/rpc"
 	"github.com/lureiny/v2raymg/pkg/log"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 	"google.golang.org/grpc"
 	pb "google.golang.org/protobuf/proto"
@@ -87,6 +90,9 @@ func init() {
 	registerReqToEndNodeFunc(SetContainerEnabledReqType, ReqSetContainerEnabled)
 	// set inbound access tags
 	registerReqToEndNodeFunc(SetInboundAccessTagsReqType, ReqSetInboundAccessTags)
+	// chain relay
+	registerReqToEndNodeFunc(ProvisionChainRelayReqType, ReqProvisionChainRelay)
+	registerReqToEndNodeFunc(RevokeChainRelayReqType, ReqRevokeChainRelay)
 }
 
 func registerReqToEndNodeFunc(reqType ReqToEndNodeType, f ReqToEndNodeFunc) {
@@ -345,10 +351,13 @@ func ReqFastAddInbound(ctx context.Context, reqData []byte, endNodeAccessClient 
 	fastAddInboundReq.NodeAuthInfo = nodeAuthInfo
 	rsp, err := endNodeAccessClient.FastAddInbound(ctx, fastAddInboundReq, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
 	if err != nil {
+		if sanitized := SanitizeChainURIError(err.Error(), fastAddInboundReq.GetChainUri()); sanitized != err.Error() {
+			return nil, fmt.Errorf("%s", sanitized)
+		}
 		return nil, err
 	}
 	if rsp.GetCode() != 0 {
-		return nil, fmt.Errorf("%s", rsp.GetMsg())
+		return nil, fmt.Errorf("%s", SanitizeChainURIError(rsp.GetMsg(), fastAddInboundReq.GetChainUri()))
 	}
 	return nil, nil
 }
@@ -549,6 +558,13 @@ func ReqDeleteInboundByName(ctx context.Context, reqData []byte, endNodeAccessCl
 		return nil, err
 	}
 	if rsp.GetCode() != 0 {
+		if rsp.GetCode() == 602 {
+			msg := rsp.GetMsg()
+			if msg == "" {
+				msg = "inbound is referenced by active chain inbound(s)"
+			}
+			return nil, fmt.Errorf("%s", msg)
+		}
 		return nil, fmt.Errorf("%s", rsp.GetMsg())
 	}
 	return "Succ", nil
@@ -723,4 +739,108 @@ func ReqSetInboundAccessTags(ctx context.Context, reqData []byte, endNodeAccessC
 		return nil, fmt.Errorf("%s", rsp.GetMsg())
 	}
 	return nil, nil
+}
+
+// ReqProvisionChainRelay invokes ProvisionChainRelay on a target exit node and
+// returns the full response when Code == 0. Never logs outbound_uri.
+func ReqProvisionChainRelay(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.ProvisionChainRelayReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to ProvisionChainRelayReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.ProvisionChainRelay(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		if sanitized := SanitizeChainURIError(err.Error(), ""); sanitized != err.Error() {
+			return nil, fmt.Errorf("%s", sanitized)
+		}
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		msg := SanitizeChainURIError(rsp.GetMsg(), "")
+		if msg == "" {
+			msg = fmt.Sprintf("provision chain relay failed with code %d", rsp.GetCode())
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return rsp, nil
+}
+
+// ReqRevokeChainRelay invokes RevokeChainRelay on a target exit node.
+func ReqRevokeChainRelay(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.RevokeChainRelayReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to RevokeChainRelayReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.RevokeChainRelay(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		msg := SanitizeChainURIError(rsp.GetMsg(), "")
+		if msg == "" {
+			msg = fmt.Sprintf("revoke chain relay failed with code %d", rsp.GetCode())
+		}
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return nil, nil
+}
+
+// SanitizeChainURIError redacts any proxy URI credentials or sensitive query
+// parameters from an error message so outbound URIs and auth tokens never leak
+// into logs or API responses.
+func SanitizeChainURIError(msg, rawURI string) string {
+	if msg == "" {
+		return msg
+	}
+	out := msg
+	trimmedURI := strings.TrimSpace(rawURI)
+	if trimmedURI != "" {
+		out = strings.ReplaceAll(out, trimmedURI, chain.RedactURI(trimmedURI))
+		if u, err := url.Parse(trimmedURI); err == nil {
+			if u.User != nil {
+				if user := u.User.Username(); user != "" {
+					out = strings.ReplaceAll(out, user, "[REDACTED]")
+				}
+				if pass, ok := u.User.Password(); ok && pass != "" {
+					out = strings.ReplaceAll(out, pass, "[REDACTED]")
+				}
+			}
+			q := u.Query()
+			for _, key := range []string{"obfs-password", "psk", "password", "auth", "token"} {
+				if val := q.Get(key); val != "" {
+					out = strings.ReplaceAll(out, val, "[REDACTED]")
+				}
+			}
+			if strings.EqualFold(u.Scheme, "vmess") && u.Host != "" {
+				out = strings.ReplaceAll(out, u.Host, "[REDACTED]")
+			}
+		}
+		if spec, err := chain.ParseURI(trimmedURI); err == nil && spec != nil {
+			for _, secret := range []string{spec.Password, spec.UUID, spec.Username, spec.ObfsPassword} {
+				if secret != "" {
+					out = strings.ReplaceAll(out, secret, "[REDACTED]")
+				}
+			}
+		}
+	}
+	// Also redact any embedded proxy URIs if rawURI was omitted or paraphrased.
+	for _, field := range strings.Fields(out) {
+		cand := strings.Trim(field, "\"'()[]{},;")
+		idx := strings.Index(cand, "://")
+		if idx <= 0 {
+			continue
+		}
+		scheme := strings.ToLower(cand[:idx])
+		if strings.ContainsRune(cand, '@') ||
+			scheme == "vmess" || scheme == "snell" || scheme == "ss" ||
+			strings.Contains(cand, "psk=") || strings.Contains(cand, "password=") ||
+			strings.Contains(cand, "auth=") || strings.Contains(cand, "obfs-password=") {
+			if redacted := chain.RedactURI(cand); redacted != "" && redacted != cand {
+				out = strings.ReplaceAll(out, cand, redacted)
+			}
+		}
+	}
+	return out
 }

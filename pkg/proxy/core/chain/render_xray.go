@@ -13,7 +13,7 @@ import (
 // `targetStrategy: "AsIs"` so DDNS hostnames are not pinned or leaked locally.
 //
 // Returns a descriptive error suggesting `mihomo` for protocols Xray does not
-// support natively (hysteria2, tuic, anytls), Shadowsocks SIP003 plugins, or
+// support natively (hysteria2, tuic, anytls, snell), Shadowsocks SIP003 plugins, or
 // features removed in Xray 26+ (allowInsecure/skip-cert-verify, legacy http/h2
 // transport, legacy xtls security).
 func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) {
@@ -168,7 +168,7 @@ func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) 
 			includeStream = true
 		}
 
-	case contracts.ProtocolHysteria2, contracts.ProtocolTUIC, contracts.ProtocolAnyTLS:
+	case contracts.ProtocolHysteria2, contracts.ProtocolTUIC, contracts.ProtocolAnyTLS, contracts.ProtocolSnell:
 		return nil, fmt.Errorf("xray does not support %s outbound; use mihomo container instead", spec.Protocol)
 
 	default:

@@ -666,3 +666,65 @@ func TestSetContainerEnabled_Requests(t *testing.T) {
 		t.Fatalf("expected HTTP 500 error, got %v", err)
 	}
 }
+
+func TestChainRelayHTTPClientPayloads(t *testing.T) {
+	var lastMethod, lastPath string
+	var lastBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastMethod = r.Method
+		lastPath = r.URL.Path
+		lastBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok"}`))
+	}))
+	defer srv.Close()
+
+	// FastAddInbound sends chain_target when set and omits chain_uri.
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{
+		Target:   "entry-a",
+		Protocol: "vless",
+		ChainTarget: &ChainTargetSpec{
+			Node:         "exit-b",
+			Container:    "hysteria",
+			Inbound:      "hysteria-default",
+			HostOverride: "relay.example.com",
+		},
+	}); err != nil {
+		t.Fatalf("FastAddInbound chain_target: %v", err)
+	}
+	if lastMethod != http.MethodPost || lastPath != "/api/inbound/fast" {
+		t.Fatalf("unexpected route: %s %s", lastMethod, lastPath)
+	}
+	if _, exists := lastBody["chain_uri"]; exists {
+		t.Fatalf("expected chain_uri omitted when ChainTarget is set, got %+v", lastBody)
+	}
+	wantTarget := map[string]any{
+		"node":          "exit-b",
+		"container":     "hysteria",
+		"inbound":       "hysteria-default",
+		"host_override": "relay.example.com",
+	}
+	if !reflect.DeepEqual(lastBody["chain_target"], wantTarget) {
+		t.Fatalf("unexpected chain_target payload: %+v, want %+v", lastBody["chain_target"], wantTarget)
+	}
+
+	// DeleteInboundByName omits force when false and sets force=true when true.
+	if _, err := DeleteInboundByName(srv.URL, "tok", "exit-b", "snell", "snell-direct", false); err != nil {
+		t.Fatalf("DeleteInboundByName force=false: %v", err)
+	}
+	if lastMethod != http.MethodDelete || lastPath != "/api/inbounds" {
+		t.Fatalf("unexpected DeleteInboundByName route: %s %s", lastMethod, lastPath)
+	}
+	if _, exists := lastBody["force"]; exists {
+		t.Fatalf("expected force omitted when false, got %+v", lastBody)
+	}
+
+	if _, err := DeleteInboundByName(srv.URL, "tok", "exit-b", "snell", "snell-direct", true); err != nil {
+		t.Fatalf("DeleteInboundByName force=true: %v", err)
+	}
+	if lastBody["force"] != true || lastBody["container"] != "snell" || lastBody["name"] != "snell-direct" {
+		t.Fatalf("expected force=true in DeleteInboundByName body, got %+v", lastBody)
+	}
+}

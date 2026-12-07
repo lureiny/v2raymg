@@ -19,6 +19,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/params"
+	"github.com/lureiny/v2raymg/pkg/rpc/client"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 	"github.com/lureiny/v2raymg/pkg/store"
 )
@@ -237,6 +238,7 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		security    string
 		inboundType contracts.InboundType
 		chainURI    string
+		chainRef    *contracts.ChainRef
 		accessTags  []string
 		remark      string
 		tag         string
@@ -318,6 +320,12 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		if inboundType == contracts.InboundTypeDirect && chainURI != "" {
 			preErrCode = 1020
 			preErrMsg = "direct inbound must not specify chain_uri"
+			return fmt.Errorf("%s", preErrMsg)
+		}
+		chainRef = protoChainRefToContracts(fastAddInboundReq.GetChainRef())
+		if inboundType == contracts.InboundTypeDirect && chainRef != nil && !chainRef.IsEmpty() {
+			preErrCode = 1020
+			preErrMsg = "direct inbound must not specify chain_ref"
 			return fmt.Errorf("%s", preErrMsg)
 		}
 
@@ -467,6 +475,9 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	if inboundType == contracts.InboundTypeChain {
 		reqParams["listen"] = "127.0.0.1"
 		reqParams["listen_addr"] = "127.0.0.1"
+		if chainRef != nil && !chainRef.IsEmpty() {
+			reqParams["chain_ref"] = chainRef
+		}
 	}
 
 	// Re-check cross-container tag uniqueness, resolve defaults, and execute container
@@ -517,7 +528,7 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	if addErr != nil {
 		if addErrCode != 0 {
 			fastAddInboundRsp.Code = addErrCode
-			fastAddInboundRsp.Msg = addErrMsg
+			fastAddInboundRsp.Msg = client.SanitizeChainURIError(addErrMsg, chainURI)
 		} else {
 			fastAddInboundRsp.Code = 1020
 			fastAddInboundRsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, rawContainerType)
@@ -594,6 +605,15 @@ func (s *EndNodeServer) ListInbound(ctx context.Context, req *proto.ListInboundR
 					if inboundType == contracts.InboundTypeChain && meta.ChainOutboundURI != "" {
 						info.ChainProtocol, info.ChainTarget = chain.SummarizeURI(meta.ChainOutboundURI)
 					}
+					if inboundType == contracts.InboundTypeChain && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
+						info.ChainRef = &proto.ChainRef{
+							ExitNodeId:     meta.ChainRef.ExitNodeID,
+							ExitNodeName:   meta.ChainRef.ExitNodeName,
+							ExitContainer:  meta.ChainRef.ExitContainer,
+							ExitInboundTag: meta.ChainRef.ExitInboundTag,
+							RelayId:        meta.ChainRef.RelayID,
+						}
+					}
 				} else {
 					info.InboundType = string(contracts.InboundTypeDirect)
 				}
@@ -648,14 +668,62 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 	}
 
 	s.inboundOpMu.Lock()
-	defer s.inboundOpMu.Unlock()
 
-	var removeErr error
+	var (
+		chainRef    *contracts.ChainRef
+		listErr     error
+		conflictMsg string
+		removeErr   error
+		relays      []*store.ChainRelayRecord
+	)
 	err := s.containerMgr.WithContainer(ct, func(c container.Container) error {
+		if s.chainRelayMgr != nil {
+			relays, listErr = s.chainRelayMgr.ListByInbound(ct, name)
+			if listErr != nil {
+				return listErr
+			}
+			if len(relays) > 0 && !req.GetForce() {
+				refs := make([]string, 0, len(relays))
+				for _, rel := range relays {
+					if refStr := formatChainRelayRef(rel); refStr != "" {
+						refs = append(refs, refStr)
+					}
+				}
+				conflictMsg = fmt.Sprintf("inbound %s:%s is referenced by active chain inbound(s): %s; delete upstream chain inbound(s) first or pass force=true", ct, name, strings.Join(refs, ", "))
+				return fmt.Errorf("%s", conflictMsg)
+			}
+		}
+
+		if mp, ok := c.(container.InboundMetaProvider); ok {
+			if meta, found := mp.GetInboundMeta(name); found && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
+				chainRef = meta.ChainRef.Clone()
+			}
+		}
 		removeErr = c.RemoveInboundConfig(name)
-		return removeErr
+		if removeErr != nil {
+			return removeErr
+		}
+
+		if s.chainRelayMgr != nil && len(relays) > 0 {
+			if revokeErr := s.chainRelayMgr.RevokeByInbound(ct, name); revokeErr != nil {
+				log.Warn("revoke chain relays after forced inbound delete failed",
+					"container", string(ct), "name", name, "err", revokeErr)
+			}
+		}
+		return nil
 	})
 	if err != nil {
+		s.inboundOpMu.Unlock()
+		if listErr != nil {
+			rsp.Code = 601
+			rsp.Msg = fmt.Sprintf("check chain relay references failed: %v", listErr)
+			return rsp, nil
+		}
+		if conflictMsg != "" {
+			rsp.Code = 602
+			rsp.Msg = conflictMsg
+			return rsp, nil
+		}
 		if removeErr != nil {
 			errMsg := fmt.Sprintf("delete inbound failed: %v", removeErr)
 			log.Error("DeleteInboundByName failed", "container", req.GetContainer(), "name", name, "err", removeErr)
@@ -668,8 +736,53 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 		return rsp, nil
 	}
 
+	// Release inboundOpMu BEFORE cascade gRPC I/O so remote network calls never block local inbound mutations.
+	s.inboundOpMu.Unlock()
+
+	if chainRef != nil && strings.TrimSpace(chainRef.RelayID) != "" {
+		s.cascadeRevokeChainRelay(chainRef)
+	}
+
 	log.Info("DeleteInboundByName success", "container", req.GetContainer(), "name", name)
 	return rsp, nil
+}
+
+func protoChainRefToContracts(ref *proto.ChainRef) *contracts.ChainRef {
+	if ref == nil {
+		return nil
+	}
+	out := &contracts.ChainRef{
+		ExitNodeID:     strings.TrimSpace(ref.GetExitNodeId()),
+		ExitNodeName:   strings.TrimSpace(ref.GetExitNodeName()),
+		ExitContainer:  strings.TrimSpace(string(contracts.NormalizeContainerType(ref.GetExitContainer()))),
+		ExitInboundTag: strings.TrimSpace(ref.GetExitInboundTag()),
+		RelayID:        strings.TrimSpace(ref.GetRelayId()),
+	}
+	if out.IsEmpty() {
+		return nil
+	}
+	return out
+}
+
+func formatChainRelayRef(rec *store.ChainRelayRecord) string {
+	if rec == nil {
+		return ""
+	}
+	srcNode := strings.TrimSpace(rec.SourceNodeName)
+	if srcNode == "" {
+		srcNode = strings.TrimSpace(rec.SourceNodeID)
+	}
+	srcTag := strings.TrimSpace(rec.SourceInboundTag)
+	switch {
+	case srcNode != "" && srcTag != "":
+		return srcNode + ":" + srcTag
+	case srcTag != "":
+		return srcTag
+	case srcNode != "":
+		return srcNode + ":" + rec.RelayID
+	default:
+		return rec.RelayID
+	}
 }
 
 // SetInboundAccessTags updates the Layer 2 access tags on an existing inbound.

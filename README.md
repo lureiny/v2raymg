@@ -97,10 +97,10 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 |--------|------|-------------|
 | GET | `/api/inbound` | Get unified inbound detail (`Detail` / `[]Detail`) across containers (supports `src_tag` & `container` filters) |
 | POST | `/api/inbound` | Add inbound (raw JSON, `xray` only) |
-| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `access_tags`, redacted chain summary) |
+| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `access_tags`, `chain_ref`, redacted chain summary) |
 | PUT | `/api/inbounds/tags` | Dynamically update inbound Layer 2 `access_tags` without restart |
-| DELETE | `/api/inbounds` | Delete inbound by `container` + `name` |
-| POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain` modes & Layer 2 `access_tags`) |
+| DELETE | `/api/inbounds` | Delete inbound by `container` + `name` (supports `force` flag & relay cascade revoke) |
+| POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain`, cluster-internal `chain_target`, & Layer 2 `access_tags`) |
 
 ### Admin — Node & Cluster
 

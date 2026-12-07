@@ -110,13 +110,16 @@ func (c *MihomoContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 func buildSubscriptionSpec(inb *MihomoInbound, req contracts.SubscriptionRequest, port uint32) (contracts.SubscriptionSpec, error) {
 	meta := inb.Meta()
 	nodeName := chain.ResolveSubscriptionNodeName(req.NodeName, inb.Tag(), meta)
+	return buildSubscriptionSpecWithNodeName(inb, req.Host, port, req.User.Username, nodeName)
+}
 
+func buildSubscriptionSpecWithNodeName(inb *MihomoInbound, host string, port uint32, username, nodeName string) (contracts.SubscriptionSpec, error) {
 	spec := contracts.SubscriptionSpec{
-		Host:       req.Host,
+		Host:       host,
 		Port:       port,
 		NodeName:   nodeName,
 		InboundTag: inb.Tag(),
-		Username:   req.User.Username,
+		Username:   username,
 		Extensions: map[string]any{},
 	}
 

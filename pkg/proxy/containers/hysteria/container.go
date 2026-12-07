@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -1059,6 +1058,8 @@ func (hc *HysteriaContainer) GetUserSubscriptions(req contracts.SubscriptionRequ
 	remark := hc.remark
 	targetPort := uint32(hc.cfg.Port)
 	certFile := hc.cfg.CertFile
+	domain := hc.cfg.Domain
+	cfgHost := hc.cfg.Host
 	hc.mu.Unlock()
 	if !enabled {
 		return nil, nil
@@ -1084,18 +1085,11 @@ func (hc *HysteriaContainer) GetUserSubscriptions(req contracts.SubscriptionRequ
 
 	// hysteria2://password@host:port/?[params]#nodeName
 	// Standard URI scheme: https://v2.hysteria.network/zh/docs/developers/URI-Scheme/
-	params := ""
-	if certFile != "" {
-		// self-signed cert → insecure=1
-		params = "insecure=1"
+	sni := strings.TrimSpace(domain)
+	if sni == "" {
+		sni = strings.TrimSpace(cfgHost)
 	}
-	if params != "" {
-		params = "/?" + params
-	} else {
-		params = "/"
-	}
-	uri := fmt.Sprintf("hysteria2://%s@%s:%d%s#%s",
-		req.User.AuthToken, req.Host, port, params, (&url.URL{Fragment: nodeName}).EscapedFragment())
+	uri := buildHysteria2URI(req.User.AuthToken, req.Host, port, certFile, sni, nodeName)
 
 	spec := contracts.SubscriptionSpec{
 		Protocol:   contracts.ProtocolHysteria2,

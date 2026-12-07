@@ -322,6 +322,15 @@ message GetInboundRsp {
     string data = 3;
 }
 
+// ChainRef links a chained inbound to its cluster-internal exit node inbound and relay.
+message ChainRef {
+    string exit_node_id = 1;
+    string exit_node_name = 2;
+    string exit_container = 3;
+    string exit_inbound_tag = 4;
+    string relay_id = 5;
+}
+
 // InboundInfo represents a single inbound entry across all containers.
 message InboundInfo {
     string container = 1; // container type: "xray" / "snell" / "hysteria"
@@ -331,6 +340,7 @@ message InboundInfo {
     string remark = 5;
     string chain_protocol = 6;
     string chain_target = 7;
+    ChainRef chain_ref = 8;
 }
 
 message SetInboundAccessTagsReq {
@@ -354,6 +364,7 @@ message DeleteInboundByNameReq {
     NodeAuthInfo node_auth_info = 1;
     string container = 2; // "xray" / "snell" / "hysteria"
     string name = 3;      // inbound tag
+    bool force = 4;
 }
 
 message UpdateProxyReq {
@@ -421,6 +432,7 @@ message FastAddInboundReq {
     string chain_uri = 16;
     repeated string access_tags = 17;
     string remark = 18;
+    ChainRef chain_ref = 19;
 }
 
 message FastAddInboundRsp {
@@ -608,6 +620,10 @@ service EndNodeAccess {
     // container
     rpc GetContainers(GetContainersReq) returns (GetContainersRsp) {}
     rpc SetContainerEnabled(SetContainerEnabledReq) returns (SetContainerEnabledRsp) {}
+
+    // chain relay
+    rpc ProvisionChainRelay(ProvisionChainRelayReq) returns (ProvisionChainRelayRsp) {}
+    rpc RevokeChainRelay(RevokeChainRelayReq) returns (RevokeChainRelayRsp) {}
 }
 
 message GetNodeGroupsReq {
@@ -705,6 +721,38 @@ message SetContainerEnabledRsp {
     int32 code = 1;
     string msg = 2;
     ContainerInfo container_info = 3;
+}
+
+message ProvisionChainRelayReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string inbound_tag = 3;
+    string source_node_id = 4;
+    string source_node_name = 5;
+    string source_inbound_tag = 6;
+    string host_override = 7;
+    string remark = 8;
+}
+
+message ProvisionChainRelayRsp {
+    int32 code = 1;
+    string msg = 2;
+    string relay_id = 3;
+    string outbound_uri = 4;
+    uint32 bind_port = 5;
+    string protocol = 6;
+    string exit_node_id = 7;
+    string exit_node_name = 8;
+}
+
+message RevokeChainRelayReq {
+    NodeAuthInfo node_auth_info = 1;
+    string relay_id = 2;
+}
+
+message RevokeChainRelayRsp {
+    int32 code = 1;
+    string msg = 2;
 }
 
 // The center node was removed in 2026-07. Discovery is handled entirely by

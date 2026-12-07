@@ -44,6 +44,8 @@ func RenderMihomoProxy(proxyName string, spec *OutboundSpec) (map[string]any, er
 		return renderMihomoSOCKS5(proxyName, spec)
 	case contracts.ProtocolHTTP:
 		return renderMihomoHTTP(proxyName, spec)
+	case contracts.ProtocolSnell:
+		return renderMihomoSnell(proxyName, spec)
 	default:
 		return nil, fmt.Errorf("mihomo does not support chain outbound protocol %q", spec.Protocol)
 	}
@@ -495,6 +497,39 @@ func renderMihomoHTTP(name string, spec *OutboundSpec) (map[string]any, error) {
 		if spec.SkipCertVerify {
 			m["skip-cert-verify"] = true
 		}
+	}
+	return m, nil
+}
+
+func renderMihomoSnell(name string, spec *OutboundSpec) (map[string]any, error) {
+	if spec.Password == "" {
+		return nil, fmt.Errorf("chain: snell requires psk")
+	}
+	version := spec.SnellVersion
+	if version == 0 {
+		version = 5
+	}
+	if version < 0 || version > 5 {
+		return nil, fmt.Errorf("chain: unsupported snell version %d (supported: 1..5)", spec.SnellVersion)
+	}
+
+	m := map[string]any{
+		"name":    name,
+		"type":    "snell",
+		"server":  spec.Host,
+		"port":    int(spec.Port),
+		"psk":     spec.Password,
+		"version": version,
+		"udp":     true,
+	}
+	if spec.Obfs != "" {
+		obfsOpts := map[string]any{
+			"mode": spec.Obfs,
+		}
+		if spec.ObfsHost != "" {
+			obfsOpts["host"] = spec.ObfsHost
+		}
+		m["obfs-opts"] = obfsOpts
 	}
 	return m, nil
 }

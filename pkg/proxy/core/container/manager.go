@@ -67,6 +67,7 @@ type ContainerMgr struct {
 	fileEnabled   map[contracts.ContainerType]bool
 	sources       map[contracts.ContainerType]string
 	claimedPorts  map[contracts.ContainerType]map[uint32]bool
+	relayHook     RelayLifecycleHook
 	opMuLock      sync.Mutex
 	opMu          map[contracts.ContainerType]*sync.Mutex
 }
@@ -96,6 +97,17 @@ func (m *ContainerMgr) SetStateStoreForTest(s store.ContainerStateStore) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stateStore = s
+}
+
+// SetRelayLifecycleHook sets the lifecycle hook notified when containers are
+// disabled, enabled, or rolled back so chain relays remain consistent.
+func (m *ContainerMgr) SetRelayLifecycleHook(hook RelayLifecycleHook) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.relayHook = hook
 }
 
 func (m *ContainerMgr) containerOpLock(ct contracts.ContainerType) *sync.Mutex {
@@ -356,6 +368,7 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 	existingSource := m.sources[ct]
 	fileTmpl := cloneConfigMap(m.fileTemplates[ct])
 	stateStore := m.stateStore
+	relayHook := m.relayHook
 	alreadyClaimed := make(map[uint32]bool, len(m.claimedPorts[ct]))
 	for p, ok := range m.claimedPorts[ct] {
 		if ok {
@@ -481,6 +494,11 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 				log.Warn("enable container rollback SuspendContainerForwards failed", "container", string(ct), "err", suspErr)
 			}
 		}
+		if suspendForwards && relayHook != nil {
+			if suspErr := relayHook.SuspendContainerRelays(ct); suspErr != nil {
+				log.Warn("enable container rollback SuspendContainerRelays failed", "container", string(ct), "err", suspErr)
+			}
+		}
 		if cl, ok := instance.(Closable); ok {
 			cl.Close()
 		}
@@ -505,6 +523,20 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 		if err := restorable.Restore(ctx); err != nil {
 			rollbackInstance(true)
 			return nil, fmt.Errorf("restore container %q: %w", ct, err)
+		}
+	}
+
+	if relayHook != nil {
+		var restoreErr error
+		if directHook, ok := relayHook.(interface {
+			RestoreContainerRelaysWithContainer(contracts.ContainerType, Container) error
+		}); ok {
+			restoreErr = directHook.RestoreContainerRelaysWithContainer(ct, instance)
+		} else {
+			restoreErr = relayHook.RestoreContainerRelays(ct)
+		}
+		if restoreErr != nil {
+			log.Warn("enable container RestoreContainerRelays failed", "container", string(ct), "err", restoreErr)
 		}
 	}
 
@@ -641,6 +673,7 @@ func (m *ContainerMgr) DisableContainer(ctx context.Context, rawType string) (*C
 
 	m.mu.Lock()
 	inst := m.instances[ct]
+	relayHook := m.relayHook
 	delete(m.instances, ct)
 	m.sources[ct] = "runtime"
 	m.mu.Unlock()
@@ -656,6 +689,11 @@ func (m *ContainerMgr) DisableContainer(ctx context.Context, rawType string) (*C
 		}
 		if cl, ok := inst.(Closable); ok {
 			cl.Close()
+		}
+	}
+	if relayHook != nil {
+		if err := relayHook.SuspendContainerRelays(ct); err != nil {
+			log.Warn("disable container SuspendContainerRelays failed", "container", string(ct), "err", err)
 		}
 	}
 

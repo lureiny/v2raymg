@@ -43,6 +43,7 @@ type Detail struct {
 	Remark        string                  `json:"remark,omitempty"`
 	ChainProtocol string                  `json:"chain_protocol,omitempty"`
 	ChainTarget   string                  `json:"chain_target,omitempty"`
+	ChainRef      *contracts.ChainRef     `json:"chain_ref,omitempty"`
 	Extensions    map[string]any          `json:"extensions,omitempty"`
 	Native        json.RawMessage         `json:"native,omitempty"`
 }
@@ -111,6 +112,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 	var accessTags []string
 	var remark string
 	var chainProtocol, chainTarget string
+	var chainRef *contracts.ChainRef
 	if meta != nil {
 		if normalized, normErr := contracts.NormalizeInboundType(string(meta.InboundType)); normErr == nil {
 			inboundType = normalized
@@ -121,8 +123,13 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 			accessTags = slices.Clone(meta.AccessTags)
 		}
 		remark = meta.Remark
-		if inboundType == contracts.InboundTypeChain && summarizeChain != nil && meta.ChainOutboundURI != "" {
-			chainProtocol, chainTarget = summarizeChain(meta.ChainOutboundURI)
+		if inboundType == contracts.InboundTypeChain {
+			if summarizeChain != nil && meta.ChainOutboundURI != "" {
+				chainProtocol, chainTarget = summarizeChain(meta.ChainOutboundURI)
+			}
+			if meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
+				chainRef = meta.ChainRef.Clone()
+			}
 		}
 	}
 
@@ -139,6 +146,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 		Remark:        remark,
 		ChainProtocol: chainProtocol,
 		ChainTarget:   chainTarget,
+		ChainRef:      chainRef,
 		Extensions:    extensions,
 		Native:        nativeCopy,
 	}, nil

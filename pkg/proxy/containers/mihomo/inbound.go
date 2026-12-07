@@ -69,6 +69,7 @@ type MihomoInbound struct {
 	accessTags       []string
 	chainOutboundURI string
 	remark           string
+	chainRef         *contracts.ChainRef
 }
 
 // MihomoSharedCred holds the union of per-protocol credential fields. A
@@ -417,8 +418,27 @@ func (i *MihomoInbound) GetRemark() string {
 	return i.remark
 }
 
+// GetChainRef returns a defensive copy of the inbound's cluster chain ref.
+func (i *MihomoInbound) GetChainRef() *contracts.ChainRef {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.chainRef.Clone()
+}
+
+// SetChainRef atomically replaces the inbound's cluster chain ref.
+// Direct inbounds always clear chainRef to keep metadata clean.
+func (i *MihomoInbound) SetChainRef(ref *contracts.ChainRef) {
+	i.metaMu.Lock()
+	defer i.metaMu.Unlock()
+	if i.inboundType == contracts.InboundTypeChain && ref != nil && !ref.IsEmpty() {
+		i.chainRef = ref.Clone()
+	} else {
+		i.chainRef = nil
+	}
+}
+
 // Meta returns a snapshot of the inbound's chain and visibility metadata with a
-// cloned AccessTags slice.
+// cloned AccessTags slice and ChainRef.
 func (i *MihomoInbound) Meta() contracts.InboundMeta {
 	i.metaMu.RLock()
 	defer i.metaMu.RUnlock()
@@ -431,6 +451,7 @@ func (i *MihomoInbound) Meta() contracts.InboundMeta {
 		AccessTags:       slices.Clone(i.accessTags),
 		ChainOutboundURI: i.chainOutboundURI,
 		Remark:           i.remark,
+		ChainRef:         i.chainRef.Clone(),
 	}
 }
 
@@ -446,6 +467,11 @@ func (i *MihomoInbound) SetMeta(meta contracts.InboundMeta) {
 	i.accessTags = slices.Clone(meta.AccessTags)
 	i.chainOutboundURI = meta.ChainOutboundURI
 	i.remark = meta.Remark
+	if t == contracts.InboundTypeChain && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
+		i.chainRef = meta.ChainRef.Clone()
+	} else {
+		i.chainRef = nil
+	}
 }
 
 // Validate performs structural validation plus per-protocol credential checks.
