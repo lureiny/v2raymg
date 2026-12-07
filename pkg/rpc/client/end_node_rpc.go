@@ -84,6 +84,7 @@ func init() {
 	registerReqToEndNodeFunc(ResetAuthTokenReqType, ReqResetAuthToken)
 	// containers
 	registerReqToEndNodeFunc(GetContainersReqType, ReqGetContainers)
+	registerReqToEndNodeFunc(SetContainerEnabledReqType, ReqSetContainerEnabled)
 	// set inbound access tags
 	registerReqToEndNodeFunc(SetInboundAccessTagsReqType, ReqSetInboundAccessTags)
 }
@@ -683,6 +684,22 @@ func ReqGetContainers(ctx context.Context, reqData []byte, endNodeAccessClient p
 	}
 	req.NodeAuthInfo = nodeAuthInfo
 	rsp, err := endNodeAccessClient.GetContainers(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, fmt.Errorf("%s", rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+func ReqSetContainerEnabled(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.SetContainerEnabledReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to SetContainerEnabledReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.SetContainerEnabled(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
 	if err != nil {
 		return nil, err
 	}

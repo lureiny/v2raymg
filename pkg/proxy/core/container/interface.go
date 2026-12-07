@@ -93,6 +93,33 @@ type InboundMetaProvider interface {
 	GetInboundMeta(tag string) (contracts.InboundMeta, bool)
 }
 
+// Closable is an optional capability interface implemented by containers that
+// allocate background goroutines or subscriptions at construction time and need
+// explicit teardown when disabled or stopped.
+type Closable interface {
+	Close()
+}
+
+// StateProvider is an optional capability interface implemented by containers
+// that expose their lifecycle ContainerState.
+type StateProvider interface {
+	State() ContainerState
+}
+
+// PortDeclarator is an optional capability interface implemented by
+// ContainerConfig structs to declare management ports and fixed inbound ports
+// before container instantiation.
+type PortDeclarator interface {
+	ManagementPorts() []uint32
+	FixedInboundPorts() []uint32
+}
+
+// PortReserver is an optional capability interface implemented by a port
+// authority to reserve management ports in the shared process-wide port pool.
+type PortReserver interface {
+	ReservePort(port uint32) error
+}
+
 // UpdateRequest holds the parameters for a container update.
 type UpdateRequest struct {
 	TargetTag     string

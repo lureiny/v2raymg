@@ -159,6 +159,7 @@ var methodRspMap = map[string]interface{}{
 	"UpsertClusterUsers":   &proto.UpsertClusterUsersRsp{},
 	"GetStatus":            &proto.GetStatusRsp{},
 	"GetContainers":        &proto.GetContainersRsp{},
+	"SetContainerEnabled":  &proto.SetContainerEnabledRsp{},
 	"SetInboundAccessTags": &proto.InboundOpRsp{},
 }
 

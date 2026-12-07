@@ -42,6 +42,7 @@ func (s *HttpServer) registerRoutes() {
 	adminGroup := r.Group("/api", auth.AuthMiddleware(s.token, s.jwtSecret), auth.AdminOnly())
 	registerEndpoint(s, adminGroup, s.nodeListEndpoint())
 	registerEndpoint(s, adminGroup, s.containersEndpoint())
+	registerEndpoint(s, adminGroup, s.setContainerEnabledEndpoint())
 	registerEndpoint(s, adminGroup, s.certsListEndpoint())
 	// User CRUD routes — always registered; UserManager is now the single user store.
 	registerEndpoint(s, adminGroup, s.userAddEndpoint())

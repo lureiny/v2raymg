@@ -1,9 +1,14 @@
 package snell
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -208,4 +213,208 @@ func TestStopStartCycle_NoOrphanProcess(t *testing.T) {
 		t.Fatalf("second stop: %v", err)
 	}
 	waitProcessDead(t, pid2, 5*time.Second)
+}
+
+func waitGoroutinesSettled(t *testing.T, baseline int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.Gosched()
+		if runtime.NumGoroutine() <= baseline {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("goroutine leak: baseline=%d, current=%d", baseline, runtime.NumGoroutine())
+}
+
+func TestSnellConfig_PortMethods(t *testing.T) {
+	var nilCfg *SnellConfig
+	if got := nilCfg.ManagementPorts(); got != nil {
+		t.Fatalf("nil ManagementPorts = %v, want nil", got)
+	}
+	if got := nilCfg.FixedInboundPorts(); got != nil {
+		t.Fatalf("nil FixedInboundPorts = %v, want nil", got)
+	}
+
+	cfg := &SnellConfig{Port: 16160}
+	if got := cfg.ManagementPorts(); got != nil {
+		t.Fatalf("ManagementPorts = %v, want nil", got)
+	}
+	if got := cfg.FixedInboundPorts(); len(got) != 1 || got[0] != 16160 {
+		t.Fatalf("FixedInboundPorts = %v, want [16160]", got)
+	}
+
+	for _, invalid := range []int{0, -1, 65536} {
+		bad := &SnellConfig{Port: invalid}
+		if got := bad.FixedInboundPorts(); got != nil {
+			t.Fatalf("FixedInboundPorts(%d) = %v, want nil", invalid, got)
+		}
+	}
+}
+
+func TestSnellLifecycle_CloseNilUserMgrAndRepeatedConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := writeFakeSnellBinary(t, dir)
+
+	scNil, err := NewSnellContainer(newLifecycleTestConfig(dir, bin))
+	if err != nil {
+		t.Fatalf("new container: %v", err)
+	}
+	scNil.Close()
+	scNil.Close()
+
+	um := usermanager.NewUserManager(nil, "node-test")
+	sc, err := NewSnellContainer(newLifecycleTestConfig(dir, bin), WithUserManager(um))
+	if err != nil {
+		t.Fatalf("new container with userMgr: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sc.Close()
+		}()
+	}
+	wg.Wait()
+
+	if sc.userMgrSubCh != nil {
+		t.Fatal("userMgrSubCh should be nil after Close")
+	}
+}
+
+func TestSnellLifecycle_RepeatedNewClose_NoLeakAndUnsubscribe(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := writeFakeSnellBinary(t, dir)
+	um := usermanager.NewUserManager(nil, "node-test")
+
+	// Warm up once before measuring baseline.
+	warm, err := NewSnellContainer(newLifecycleTestConfig(dir, bin), WithUserManager(um))
+	if err != nil {
+		t.Fatalf("warm new container: %v", err)
+	}
+	warm.Close()
+	time.Sleep(30 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	for i := 0; i < 20; i++ {
+		sc, err := NewSnellContainer(newLifecycleTestConfig(dir, bin), WithUserManager(um))
+		if err != nil {
+			t.Fatalf("iter %d new container: %v", i, err)
+		}
+		if sc.userMgrSubCh == nil {
+			t.Fatalf("iter %d expected non-nil userMgrSubCh", i)
+		}
+
+		// Verify subscription works before Close.
+		uname := fmt.Sprintf("pre-%d", i)
+		if err := um.AddUser(usermanager.AddUserRequest{Username: uname, Password: "pw"}); err != nil {
+			t.Fatalf("iter %d AddUser: %v", i, err)
+		}
+		select {
+		case ev := <-sc.userEventCh:
+			if ev.Username != uname {
+				t.Fatalf("iter %d got unexpected username %q", i, ev.Username)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("iter %d timed out waiting for forwarded event before Close", i)
+		}
+
+		sc.Close()
+		if sc.userMgrSubCh != nil {
+			t.Fatalf("iter %d userMgrSubCh still non-nil after Close", i)
+		}
+
+		// Drain any leftover buffered events, then verify subsequent UserManager events do not arrive.
+		for len(sc.userEventCh) > 0 {
+			<-sc.userEventCh
+		}
+		if err := um.AddUser(usermanager.AddUserRequest{Username: fmt.Sprintf("post-%d", i), Password: "pw"}); err != nil {
+			t.Fatalf("iter %d post-close AddUser: %v", i, err)
+		}
+		time.Sleep(15 * time.Millisecond)
+		if len(sc.userEventCh) != 0 {
+			t.Fatalf("iter %d received %d events after Close", i, len(sc.userEventCh))
+		}
+	}
+
+	waitGoroutinesSettled(t, baseline)
+}
+
+func TestSnellLifecycle_RepeatedStartStopClose_NoLeak(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeSnellBinary(t, dir)
+	um := usermanager.NewUserManager(nil, "node-test")
+
+	// Warm up once before measuring baseline.
+	warm, err := NewSnellContainer(newLifecycleTestConfig(dir, bin), WithUserManager(um))
+	if err != nil {
+		t.Fatalf("warm new container: %v", err)
+	}
+	if err := warm.Start(); err != nil {
+		t.Fatalf("warm start: %v", err)
+	}
+	pid := waitPidAlive(t, pidFile, 5*time.Second)
+	if err := warm.Stop(); err != nil {
+		t.Fatalf("warm stop: %v", err)
+	}
+	waitProcessDead(t, pid, 5*time.Second)
+	warm.Close()
+	time.Sleep(30 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	for i := 0; i < 10; i++ {
+		_ = os.Remove(pidFile)
+		sc, err := NewSnellContainer(newLifecycleTestConfig(dir, bin), WithUserManager(um))
+		if err != nil {
+			t.Fatalf("iter %d new container: %v", i, err)
+		}
+		if err := sc.Start(); err != nil {
+			t.Fatalf("iter %d start: %v", i, err)
+		}
+		p := waitPidAlive(t, pidFile, 5*time.Second)
+
+		if err := um.AddUser(usermanager.AddUserRequest{Username: fmt.Sprintf("live-%d", i), Password: "pw"}); err != nil {
+			t.Fatalf("iter %d AddUser: %v", i, err)
+		}
+
+		if err := sc.Stop(); err != nil {
+			t.Fatalf("iter %d stop: %v", i, err)
+		}
+		waitProcessDead(t, p, 5*time.Second)
+		sc.Close()
+
+		for len(sc.userEventCh) > 0 {
+			<-sc.userEventCh
+		}
+		if err := um.AddUser(usermanager.AddUserRequest{Username: fmt.Sprintf("after-%d", i), Password: "pw"}); err != nil {
+			t.Fatalf("iter %d post-close AddUser: %v", i, err)
+		}
+		time.Sleep(15 * time.Millisecond)
+		if len(sc.userEventCh) != 0 {
+			t.Fatalf("iter %d received event after Close", i)
+		}
+	}
+
+	waitGoroutinesSettled(t, baseline)
+}
+
+func TestSnellDownload_RespectsContextCancellation(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+
+	err := downloadSnellServerFromURL(ctx, srv.URL+"/snell.zip", filepath.Join(t.TempDir(), "snell-server"))
+	if err == nil {
+		t.Fatal("expected error on cancelled context")
+	}
+	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context cancellation error, got %v", err)
+	}
 }

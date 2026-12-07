@@ -40,10 +40,14 @@ type HysteriaContainer struct {
 	// user event handler goroutine; while the container is stopped, events
 	// accumulate in the buffer (oldest beyond capacity are dropped by
 	// forwardUserEvents) and are consumed again after the next Start.
-	userEventCh chan usermanager.UserEvent
-	storeMgr    *store.StoreManager
-	certReader  CertReader
-	certMgr     certIssuer // triggers cert issuance if not found
+	userEventCh   chan usermanager.UserEvent
+	userMgrSubCh  <-chan usermanager.UserEvent
+	forwardStopCh chan struct{}
+	forwardWg     sync.WaitGroup
+	closeOnce     sync.Once
+	storeMgr      *store.StoreManager
+	certReader    CertReader
+	certMgr       certIssuer // triggers cert issuance if not found
 	// mu guards addedUsers, inboundEnabled, accessTags, and remark against
 	// concurrent access between the user-event handler goroutine, reconcile loop,
 	// and runtime metadata/tag updates. Held only around map/field reads/writes —
@@ -224,10 +228,35 @@ func NewHysteriaContainer(cfg HysteriaConfig, opts ...HysteriaOption) (*Hysteria
 	// Subscribe to user events via pub/sub channel
 	if hc.userMgr != nil {
 		hc.userEventCh = make(chan usermanager.UserEvent, 100)
-		go hc.forwardUserEvents(hc.userMgr.Subscribe())
+		hc.forwardStopCh = make(chan struct{})
+		sub := hc.userMgr.Subscribe()
+		hc.userMgrSubCh = sub
+		hc.forwardWg.Add(1)
+		go hc.forwardUserEvents(sub)
 	}
 
 	return hc, nil
+}
+
+// Close tears down the user-event subscription and the forwardUserEvents
+// goroutine started at construction. Safe to call multiple times and
+// concurrently, and safe when UserManager is nil.
+func (hc *HysteriaContainer) Close() {
+	hc.closeOnce.Do(func() {
+		hc.mu.Lock()
+		stopCh := hc.forwardStopCh
+		sub := hc.userMgrSubCh
+		hc.userMgrSubCh = nil
+		hc.mu.Unlock()
+
+		if stopCh != nil {
+			close(stopCh)
+		}
+		if hc.userMgr != nil && sub != nil {
+			hc.userMgr.Unsubscribe(sub)
+		}
+		hc.forwardWg.Wait()
+	})
 }
 
 // processUp reports whether the hysteria subprocess is actually running right
@@ -322,14 +351,13 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 	// Cert not found — trigger issuance in background (only if certMgr available)
 	slog.Info("hysteria: certificate not found, triggering issuance", "domain", hc.cfg.Domain)
 	if hc.certMgr != nil {
-		go func() {
-			ctx := context.Background()
-			if _, err := hc.certMgr.Issue(ctx, []string{hc.cfg.Domain}); err != nil {
+		go func(issueCtx context.Context) {
+			if _, err := hc.certMgr.Issue(issueCtx, []string{hc.cfg.Domain}); err != nil {
 				slog.Warn("hysteria: certificate issuance failed", "domain", hc.cfg.Domain, "err", err)
 			} else {
 				slog.Info("hysteria: certificate issuance completed", "domain", hc.cfg.Domain)
 			}
-		}()
+		}(ctx)
 	} else {
 		slog.Warn("hysteria: certMgr not available, cannot trigger issuance; waiting for cert to appear", "domain", hc.cfg.Domain)
 	}
@@ -699,12 +727,21 @@ func (hc *HysteriaContainer) UserEventChannel() <-chan usermanager.UserEvent {
 
 // forwardUserEvents forwards events from UserManager to local channel.
 func (hc *HysteriaContainer) forwardUserEvents(source <-chan usermanager.UserEvent) {
-	for event := range source {
-		if hc.userEventCh != nil {
-			select {
-			case hc.userEventCh <- event:
-			default:
+	defer hc.forwardWg.Done()
+	for {
+		select {
+		case event, ok := <-source:
+			if !ok {
+				return
 			}
+			if hc.userEventCh != nil {
+				select {
+				case hc.userEventCh <- event:
+				default:
+				}
+			}
+		case <-hc.forwardStopCh:
+			return
 		}
 	}
 }
@@ -1168,10 +1205,11 @@ func (hc *HysteriaContainer) startReconcileLoop() {
 		return
 	}
 
-	hc.reconcileStopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	hc.reconcileStopCh = stopCh
 	hc.reconcileWg.Add(1)
 
-	go func() {
+	go func(stopCh <-chan struct{}) {
 		defer hc.reconcileWg.Done()
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -1180,11 +1218,11 @@ func (hc *HysteriaContainer) startReconcileLoop() {
 			select {
 			case <-ticker.C:
 				hc.reconcileUsers()
-			case <-hc.reconcileStopCh:
+			case <-stopCh:
 				return
 			}
 		}
-	}()
+	}(stopCh)
 }
 
 // stopReconcileLoop stops the periodic user reconciliation goroutine gracefully.

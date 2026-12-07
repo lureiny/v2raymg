@@ -27,8 +27,63 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 18 {
-		t.Errorf("expected 18 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 19 {
+		t.Errorf("expected 19 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion19_ContainerStates(t *testing.T) {
+	m := migrations.All[18] // version 19
+	if m.Version != 19 {
+		t.Fatalf("expected version 19, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS container_states",
+		"container_type TEXT PRIMARY KEY",
+		"enabled INTEGER NOT NULL",
+		"config_json TEXT NOT NULL DEFAULT ''",
+		"updated_at INTEGER NOT NULL",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 19 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v19.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	// Apply v1-18, then migrate to v19.
+	if err := store.Migrate(db, migrations.All[:18]); err != nil {
+		t.Fatalf("Migrate v1-18: %v", err)
+	}
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v19: %v", err)
+	}
+
+	if !tableExists(t, db, "container_states") {
+		t.Fatal("container_states table should exist after v19")
+	}
+
+	// Verify insert without config_json picks up empty string default.
+	if _, err := db.DB().Exec(
+		`INSERT INTO container_states (container_type, enabled, updated_at) VALUES ('xray', 1, 1700000000)`,
+	); err != nil {
+		t.Fatalf("insert container_states: %v", err)
+	}
+
+	var enabled int
+	var configJSON string
+	var updatedAt int64
+	if err := db.DB().QueryRow(
+		`SELECT enabled, config_json, updated_at FROM container_states WHERE container_type = 'xray'`,
+	).Scan(&enabled, &configJSON, &updatedAt); err != nil {
+		t.Fatalf("scan container_states: %v", err)
+	}
+	if enabled != 1 || configJSON != "" || updatedAt != 1700000000 {
+		t.Errorf("unexpected row values: enabled=%d config_json=%q updated_at=%d", enabled, configJSON, updatedAt)
 	}
 }
 

@@ -254,7 +254,7 @@ func TestReservedManagementPorts(t *testing.T) {
 		{Type: contracts.ContainerMihomo, Config: map[string]any{"external_controller": "127.0.0.1:9099"}},
 	}
 
-	got := reservedManagementPorts(cfg)
+	got := reservedManagementPorts(cfg, nil)
 	want := map[uint32]string{
 		9090: "rpc",
 		8080: "http",
@@ -296,4 +296,165 @@ func TestPortFromHostPortValue(t *testing.T) {
 			}
 		})
 	}
+}
+
+type mockDeclaratorConfig struct {
+	mgmtPorts  []uint32
+	fixedPorts []uint32
+}
+
+func (m *mockDeclaratorConfig) Decode(cfg map[string]any) error {
+	if p := intFromConfigValue(cfg["mgmt_port"], 0); p > 0 {
+		m.mgmtPorts = []uint32{uint32(p)}
+	}
+	if p := intFromConfigValue(cfg["fixed_port"], 0); p > 0 {
+		m.fixedPorts = []uint32{uint32(p)}
+	}
+	return nil
+}
+
+func (m *mockDeclaratorConfig) ManagementPorts() []uint32   { return m.mgmtPorts }
+func (m *mockDeclaratorConfig) FixedInboundPorts() []uint32 { return m.fixedPorts }
+
+type mockDeclaratorFactory struct {
+	defaultMgmt []uint32
+}
+
+func (f *mockDeclaratorFactory) NewConfigObj() container.ContainerConfig {
+	return &mockDeclaratorConfig{mgmtPorts: append([]uint32(nil), f.defaultMgmt...)}
+}
+
+func (f *mockDeclaratorFactory) New(_ container.BuildOptions) (container.Container, error) {
+	return nil, nil
+}
+
+func TestReservedManagementPorts_SQLiteAndPortDeclarator(t *testing.T) {
+	container.RegisterFactory("portclaim-mock-box", &mockDeclaratorFactory{
+		defaultMgmt: []uint32{19501},
+	})
+
+	sm := newTestStore(t)
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "xray",
+		Enabled:       true,
+		ConfigJSON:    `{"grpc_port": 19502}`,
+	}); err != nil {
+		t.Fatalf("Upsert xray: %v", err)
+	}
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "hysteria",
+		Enabled:       false,
+		ConfigJSON:    `{"traffic_stats_port": 19503}`,
+	}); err != nil {
+		t.Fatalf("Upsert hysteria: %v", err)
+	}
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "mihomo",
+		Enabled:       true,
+		ConfigJSON:    `{"external_controller": "127.0.0.1:19504"}`,
+	}); err != nil {
+		t.Fatalf("Upsert mihomo: %v", err)
+	}
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "portclaim-mock-box",
+		Enabled:       true,
+		ConfigJSON:    `{"mgmt_port": 19505}`,
+	}); err != nil {
+		t.Fatalf("Upsert mock box: %v", err)
+	}
+
+	// Empty config.yaml — all management ports must still be reserved from defaults,
+	// registered PortDeclarator factories, and SQLite container_states.
+	cfg := &appconfig.AppConfig{}
+	cfg.EndNode.RpcPort = 19506
+	cfg.EndNode.HttpPort = 19507
+
+	got := reservedManagementPorts(cfg, sm)
+	seen := make(map[uint32]bool, len(got))
+	for _, p := range got {
+		seen[p] = true
+	}
+
+	want := []uint32{
+		defaultXrayGRPCPort,
+		defaultHysteriaStatsPort,
+		defaultMihomoExternalCtrlPort,
+		19501, // registered factory default PortDeclarator
+		19502, // SQLite xray grpc_port
+		19503, // SQLite hysteria traffic_stats_port
+		19504, // SQLite mihomo external_controller
+		19505, // SQLite mock PortDeclarator mgmt_port
+		19506, // rpc_port
+		19507, // http_port
+	}
+	for _, p := range want {
+		if !seen[p] {
+			t.Errorf("expected management port %d to be reserved, got %v", p, got)
+		}
+	}
+}
+
+func TestPreClaim_SQLiteContainerStatesModeAPortsAndDedupe(t *testing.T) {
+	container.RegisterFactory("portclaim-mock-box", &mockDeclaratorFactory{
+		defaultMgmt: []uint32{19501},
+	})
+
+	sm := newTestStore(t)
+	// snell has both a persisted inbound record AND an enabled container_states row on 24100 (deduped).
+	saveInbound(t, sm, "snell-default", "snell", `{"tag":"snell-default","protocol":"snell","port":24100}`)
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "snell",
+		Enabled:       true,
+		ConfigJSON:    `{"port": 24100}`,
+	}); err != nil {
+		t.Fatalf("Upsert snell: %v", err)
+	}
+
+	// hysteria is enabled ONLY in container_states (config.yaml is empty, no inbound record yet).
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "hysteria",
+		Enabled:       true,
+		ConfigJSON:    `{"port": 24101}`,
+	}); err != nil {
+		t.Fatalf("Upsert hysteria: %v", err)
+	}
+
+	// A disabled container_states row with no inbound record should NOT claim its fixed port.
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "portclaim-mock-box",
+		Enabled:       false,
+		ConfigJSON:    `{"fixed_port": 24102}`,
+	}); err != nil {
+		t.Fatalf("Upsert disabled mock: %v", err)
+	}
+
+	// Enabled PortDeclarator container_states row claims its fixed port.
+	if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+		ContainerType: "portclaim-mock-box-enabled",
+		Enabled:       true,
+		ConfigJSON:    `{"fixed_port": 24103}`,
+	}); err != nil {
+		t.Fatalf("Upsert enabled mock: %v", err)
+	}
+	container.RegisterFactory("portclaim-mock-box-enabled", &mockDeclaratorFactory{})
+
+	fm := newTestForwardManager(t, 24100, 24110)
+	report := preClaimPersistedInboundPorts(sm, fm, &appconfig.AppConfig{})
+
+	if len(report.conflicts) != 0 {
+		t.Fatalf("expected 0 conflicts (snell record + container_states should dedupe), got %+v", report.conflicts)
+	}
+	if report.claimed != 3 {
+		t.Fatalf("claimed = %d, want 3 (snell 24100, hysteria 24101, mock 24103)", report.claimed)
+	}
+
+	for _, p := range []uint32{24100, 24101, 24103} {
+		if err := fm.AllocateSpecificPort(p); err == nil {
+			t.Fatalf("port %d should be claimed", p)
+		}
+	}
+	if err := fm.AllocateSpecificPort(24102); err != nil {
+		t.Fatalf("disabled container_states port 24102 should remain free: %v", err)
+	}
+	fm.ReleasePort(24102)
 }

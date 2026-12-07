@@ -59,6 +59,7 @@ const (
 	EndNodeAccess_UpsertClusterUsers_FullMethodName   = "/proto.EndNodeAccess/UpsertClusterUsers"
 	EndNodeAccess_GetStatus_FullMethodName            = "/proto.EndNodeAccess/GetStatus"
 	EndNodeAccess_GetContainers_FullMethodName        = "/proto.EndNodeAccess/GetContainers"
+	EndNodeAccess_SetContainerEnabled_FullMethodName  = "/proto.EndNodeAccess/SetContainerEnabled"
 )
 
 // EndNodeAccessClient is the client API for EndNodeAccess service.
@@ -114,6 +115,7 @@ type EndNodeAccessClient interface {
 	GetStatus(ctx context.Context, in *GetStatusReq, opts ...grpc.CallOption) (*GetStatusRsp, error)
 	// container
 	GetContainers(ctx context.Context, in *GetContainersReq, opts ...grpc.CallOption) (*GetContainersRsp, error)
+	SetContainerEnabled(ctx context.Context, in *SetContainerEnabledReq, opts ...grpc.CallOption) (*SetContainerEnabledRsp, error)
 }
 
 type endNodeAccessClient struct {
@@ -524,6 +526,16 @@ func (c *endNodeAccessClient) GetContainers(ctx context.Context, in *GetContaine
 	return out, nil
 }
 
+func (c *endNodeAccessClient) SetContainerEnabled(ctx context.Context, in *SetContainerEnabledReq, opts ...grpc.CallOption) (*SetContainerEnabledRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetContainerEnabledRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_SetContainerEnabled_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EndNodeAccessServer is the server API for EndNodeAccess service.
 // All implementations must embed UnimplementedEndNodeAccessServer
 // for forward compatibility.
@@ -577,6 +589,7 @@ type EndNodeAccessServer interface {
 	GetStatus(context.Context, *GetStatusReq) (*GetStatusRsp, error)
 	// container
 	GetContainers(context.Context, *GetContainersReq) (*GetContainersRsp, error)
+	SetContainerEnabled(context.Context, *SetContainerEnabledReq) (*SetContainerEnabledRsp, error)
 	mustEmbedUnimplementedEndNodeAccessServer()
 }
 
@@ -706,6 +719,9 @@ func (UnimplementedEndNodeAccessServer) GetStatus(context.Context, *GetStatusReq
 }
 func (UnimplementedEndNodeAccessServer) GetContainers(context.Context, *GetContainersReq) (*GetContainersRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method GetContainers not implemented")
+}
+func (UnimplementedEndNodeAccessServer) SetContainerEnabled(context.Context, *SetContainerEnabledReq) (*SetContainerEnabledRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetContainerEnabled not implemented")
 }
 func (UnimplementedEndNodeAccessServer) mustEmbedUnimplementedEndNodeAccessServer() {}
 func (UnimplementedEndNodeAccessServer) testEmbeddedByValue()                       {}
@@ -1448,6 +1464,24 @@ func _EndNodeAccess_GetContainers_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _EndNodeAccess_SetContainerEnabled_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetContainerEnabledReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).SetContainerEnabled(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_SetContainerEnabled_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).SetContainerEnabled(ctx, req.(*SetContainerEnabledReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // EndNodeAccess_ServiceDesc is the grpc.ServiceDesc for EndNodeAccess service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1614,6 +1648,10 @@ var EndNodeAccess_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetContainers",
 			Handler:    _EndNodeAccess_GetContainers_Handler,
+		},
+		{
+			MethodName: "SetContainerEnabled",
+			Handler:    _EndNodeAccess_SetContainerEnabled_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -96,6 +96,22 @@ func (c *HysteriaConfig) Decode(cfg map[string]any) error {
 	return nil
 }
 
+// ManagementPorts returns the management ports configured for hysteria.
+func (c *HysteriaConfig) ManagementPorts() []uint32 {
+	if c == nil || c.TrafficStatsPort <= 0 || c.TrafficStatsPort > 65535 {
+		return nil
+	}
+	return []uint32{uint32(c.TrafficStatsPort)}
+}
+
+// FixedInboundPorts returns the fixed inbound port configured for hysteria, if valid.
+func (c *HysteriaConfig) FixedInboundPorts() []uint32 {
+	if c == nil || c.Port <= 0 || c.Port > 65535 {
+		return nil
+	}
+	return []uint32{uint32(c.Port)}
+}
+
 // generateSecret generates a random 16-byte hex string.
 func generateSecret() (string, error) {
 	b := make([]byte, 16)

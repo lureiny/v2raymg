@@ -38,7 +38,11 @@ type SnellContainer struct {
 	// goroutine; while the container is stopped, events accumulate in the
 	// buffer (oldest beyond capacity dropped by forwardUserEvents' select
 	// default) and are consumed again after the next Start.
-	userEventCh chan usermanager.UserEvent
+	userEventCh   chan usermanager.UserEvent
+	userMgrSubCh  <-chan usermanager.UserEvent
+	forwardStopCh chan struct{}
+	forwardWg     sync.WaitGroup
+	closeOnce     sync.Once
 
 	// storeMgr provides unified access to persistence stores.
 	storeMgr *store.StoreManager
@@ -133,7 +137,7 @@ func (h *snellHooks) GetRunFunc() (func() error, func() error) {
 		// snell starts here, so on failure we must tear this session and the
 		// reconcile loop down before returning the error — otherwise their
 		// goroutines would leak.
-		if err := h.c.startProcess(); err != nil {
+		if err := h.c.startProcess(s.ctx); err != nil {
 			h.c.stopReconcileLoop()
 			h.c.lifecycleMu.Lock()
 			if h.c.session == s {
@@ -191,10 +195,35 @@ func NewSnellContainer(cfg SnellConfig, opts ...SnellOption) (*SnellContainer, e
 	// Subscribe to user events via pub/sub channel
 	if sc.userMgr != nil {
 		sc.userEventCh = make(chan usermanager.UserEvent, 100)
-		go sc.forwardUserEvents(sc.userMgr.Subscribe())
+		sc.forwardStopCh = make(chan struct{})
+		sub := sc.userMgr.Subscribe()
+		sc.userMgrSubCh = sub
+		sc.forwardWg.Add(1)
+		go sc.forwardUserEvents(sub)
 	}
 
 	return sc, nil
+}
+
+// Close tears down the user-event subscription and the forwardUserEvents
+// goroutine started at construction. Safe to call multiple times and
+// concurrently, and safe when UserManager is nil.
+func (sc *SnellContainer) Close() {
+	sc.closeOnce.Do(func() {
+		sc.mu.Lock()
+		stopCh := sc.forwardStopCh
+		sub := sc.userMgrSubCh
+		sc.userMgrSubCh = nil
+		sc.mu.Unlock()
+
+		if stopCh != nil {
+			close(stopCh)
+		}
+		if sc.userMgr != nil && sub != nil {
+			sc.userMgr.Unsubscribe(sub)
+		}
+		sc.forwardWg.Wait()
+	})
 }
 
 // SnellOption configures optional dependencies for SnellContainer.
@@ -260,7 +289,7 @@ func (sc *SnellContainer) ConfigFile() string {
 
 // Update downloads a new version, restarts the process, and returns the result.
 // Supports atomic swap with rollback on failure.
-func (sc *SnellContainer) Update(_ context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
+func (sc *SnellContainer) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
 	targetVersion := req.TargetTag
 	if targetVersion == "" {
 		targetVersion = sc.cfg.Version
@@ -277,7 +306,7 @@ func (sc *SnellContainer) Update(_ context.Context, req container.UpdateRequest)
 
 	// Download new version to a temp path
 	tmpBinary := sc.cfg.BinaryPath + ".new"
-	if err := downloadSnellServer(targetVersion, tmpBinary); err != nil {
+	if err := downloadSnellServer(ctx, targetVersion, tmpBinary); err != nil {
 		return nil, fmt.Errorf("snell: download update: %w", err)
 	}
 
@@ -585,12 +614,21 @@ func (sc *SnellContainer) UserEventChannel() <-chan usermanager.UserEvent {
 
 // forwardUserEvents forwards events from UserManager to local channel.
 func (sc *SnellContainer) forwardUserEvents(source <-chan usermanager.UserEvent) {
-	for event := range source {
-		if sc.userEventCh != nil {
-			select {
-			case sc.userEventCh <- event:
-			default:
+	defer sc.forwardWg.Done()
+	for {
+		select {
+		case event, ok := <-source:
+			if !ok {
+				return
 			}
+			if sc.userEventCh != nil {
+				select {
+				case sc.userEventCh <- event:
+				default:
+				}
+			}
+		case <-sc.forwardStopCh:
+			return
 		}
 	}
 }
@@ -1017,10 +1055,11 @@ func (sc *SnellContainer) startReconcileLoop() {
 		return
 	}
 
-	sc.reconcileStopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	sc.reconcileStopCh = stopCh
 	sc.reconcileWg.Add(1)
 
-	go func() {
+	go func(stopCh <-chan struct{}) {
 		defer sc.reconcileWg.Done()
 		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
@@ -1029,11 +1068,11 @@ func (sc *SnellContainer) startReconcileLoop() {
 			select {
 			case <-ticker.C:
 				sc.reconcileUsers()
-			case <-sc.reconcileStopCh:
+			case <-stopCh:
 				return
 			}
 		}
-	}()
+	}(stopCh)
 }
 
 // stopReconcileLoop stops the periodic user reconciliation goroutine gracefully.

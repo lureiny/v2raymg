@@ -49,7 +49,7 @@ pkg/
     client/                # end_node rpc client
   http/                    # HTTP API(gin)与各路 handler(user/inbound/cert/sub/bound/node/rotate...)
   cluster/                 # 节点管理、发现、cluster_manager
-  store/                   # SQLite 持久化(user/inbound/node_groups/cluster_nodes + migrations)
+  store/                   # SQLite 持久化(user/inbound/node_groups/cluster_nodes/container_states + migrations)
   xrayapi/                 # xray 特定 API 封装(grpc/hotreload/hotupdate/internalproto/reality/types)
   certmgmt/                # 证书管理(domain + lego 封装 + service)
   collecter/               # 节点信息/ping 采集
@@ -175,6 +175,10 @@ Makefile                   # build / build-full (full_dns tag) / proto
     - **多态聚合查询**:`EndNodeServer.GetInbound` 不再硬编码 `xray`,统一通过 `ContainerMgr.GetInboundDetail(tag, "", chain.SummarizeURI)`(指定 `tag` 时按升序 `Types()` 跨容器查找并传播 `ToNative()` 错误)与 `ContainerMgr.ListInboundDetails("", chain.SummarizeURI)`(空 `tag` 时按 `(container, tag)` 确定性排序输出非 nil `[]*inbound.Detail`)返回统一 `inbound.Detail` JSON。
     - **无白名单容器归一化与过滤**:`contracts.NormalizeContainerType` 仅做空白裁剪、小写及 `"hysteria2"` → `"hysteria"` 别名映射,保留任意未来容器名(零硬编码白名单)。HTTP/MCP `GET /api/inbound` 将 `container=""` 或 `"all"` 视为无过滤(查询全部容器);非空过滤时,指定 `src_tag` 若命中其他容器则将该节点记入 `failedList`(全部失败返回 500 / MCP `IsError: true`),未指定 `src_tag` 则按 `container` 过滤数组(无匹配返回 `"[]"`),并兼容缺少 `"container"` 字段的旧版 `xray` 响应。
     - **HTTP 原样 vs MCP 脱敏**:`inbound.BuildDetail` 对扩展字段深拷贝并无条件剥离 `chain_uri`/`chain_outbound_uri`(hysteria `ToNative()` 亦不输出 `traffic_stats_secret`),HTTP Admin `GET /api/inbound` 原样返回 `Detail` 便于排障;MCP `get_inbound` 通过 `MCPSanitize` 调用 `inbound.SanitizeDetailJSONForMCP` 深拷贝并递归将 `password`/`psk`/`privateKey`/`private_key`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 非空值脱敏为 `"[REDACTED]"`。
+14. **动态容器启停、SQLite 权威状态与无损挂起(Migration 19)**:
+    - **SQLite 持久化与升级引导**:新增 `container_states` 表(Migration 19)与 `store.ContainerStateStore`(`SQLiteContainerStateStore`)。`ContainerMgr.LoadFromConfig` 在 SQLite 无记录时以配置文件 `containers.containers` 的 `enabled` 与规范化 `config_json` 完成引导播种;允许集群节点以 0 个启用容器启动(`appconfig.Validate` 放行)。运行期通过 `PUT /api/containers/:type`(gRPC `SetContainerEnabled` / MCP `set_container_enabled`)与 `GET /api/containers?include_disabled=true` 动态启停容器并持久化到 `container_states`。
+    - **SQLite 优先与配置文件废弃**:SQLite 已有对应容器行且与配置文件存在差异时,以 SQLite 为准并打印仅含顶层 `diff_keys`(不含配置明文值)的 `WARN`(`"container state in SQLite differs from config; SQLite takes precedence"`);`ContainerEntry.Enabled`/`ContainerMgrConfig` 与 `config.example.yaml` `containers:` 已标记废弃,启动时 `appconfig.WarnRuntimeConfig` 会打印废弃告警。
+    - **无损挂起与端口/生命周期安全**:`ContainerMgr.DisableContainer` 按 Fail-Closed 顺序先写库禁用,再停止实例、调用 `UserManager.SuspendContainerForwards` 摘除对应容器活跃 forward 规则与内存 `BindPorts`(保留 `PortMappings` 与持久化 inbound),并调用可选 `Closable.Close()` 回收订阅与 goroutine;`AuthHysteria2` 在 `hysteria` 未加载时 Fail-Closed 返回 `403`。`ContainerMgr.EnableContainer` 通过 per-container `opMu` 串行化,结合 `PortDeclarator`/`PortReserver`(`DefaultForwardManager.ReservePort`)与 `cmd/port_claim.go` 启动预扫保护默认/自定义管理端口及固定/持久化入站端口不被转发层抢占,启动就绪并回放持久化 inbound 后无缝恢复用户原 forward 端口。
 
 > **新增 container 必读** — `docs/container-design-principles.md` 把上述 #1/#3/#4/#5 落成三条可操作的 container 开发原则,并给出"底层是否支持多 inbound / 是否有运行时 API"的适配模式矩阵(A/B/C)。接入新代理内核前必须读完并在设计文档里声明模式。
 
@@ -278,7 +282,7 @@ go test ./pkg/http -run TestMCP_RouteDriftGuard -v
   - `cluster-user-*` — 集群用户体系各阶段设计
   - `inbound-user-tracker-refactor.md` — 延后的用户追踪架构统一方案
   - `http-api-reference.md` — HTTP API 参考
-  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、33 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
+  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、34 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
   - `chain-proxy-design.md` — **服务端链式代理（Chained Proxy）与两层 Tag 资源隔离设计方案**（`pkg/proxy/core/chain`、Migration 18、两层隔离与动态打标）
   - `certmgmt-design.md` — 证书管理设计
   - `user-placement-controller-design.md` / `user-sync-design.md` — 多节点用户编排

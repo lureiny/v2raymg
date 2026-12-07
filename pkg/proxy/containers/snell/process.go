@@ -1,6 +1,7 @@
 package snell
 
 import (
+	"context"
 	"fmt"
 	"os"
 
@@ -10,7 +11,7 @@ import (
 )
 
 // startProcess ensures the binary exists, generates config, and starts the snell-server process.
-func (sc *SnellContainer) startProcess() error {
+func (sc *SnellContainer) startProcess(ctx context.Context) error {
 	sc.procMu.Lock()
 	defer sc.procMu.Unlock()
 
@@ -27,7 +28,7 @@ func (sc *SnellContainer) startProcess() error {
 	// Ensure binary exists, download if missing
 	if _, err := os.Stat(sc.cfg.BinaryPath); os.IsNotExist(err) {
 		log.Infof("snell: binary not found at %s, downloading %s", sc.cfg.BinaryPath, sc.cfg.Version)
-		if err := downloadSnellServer(sc.cfg.Version, sc.cfg.BinaryPath); err != nil {
+		if err := downloadSnellServer(ctx, sc.cfg.Version, sc.cfg.BinaryPath); err != nil {
 			return fmt.Errorf("snell: auto-download failed: %w", err)
 		}
 		log.Infof("snell: downloaded snell-server %s to %s", sc.cfg.Version, sc.cfg.BinaryPath)

@@ -342,15 +342,6 @@ func Validate(cfg *AppConfig) error {
 	// still use a random token.)
 	const minClusterTokenLen = 16
 	{
-		enabledCount := 0
-		for _, c := range cfg.Containers.Containers {
-			if c.Enabled {
-				enabledCount++
-			}
-		}
-		if enabledCount == 0 {
-			return fmt.Errorf("appconfig: at least one container entry must be enabled")
-		}
 		// When the RPC plane is enabled, the cluster token is the encryption key.
 		if cfg.EndNode.RpcPort >= 1000 && len(cfg.EndNode.Cluster.Token) < minClusterTokenLen {
 			return fmt.Errorf("appconfig: end_node.cluster.token must be >= %d chars when rpc is enabled", minClusterTokenLen)
@@ -423,9 +414,15 @@ func WarnRemovedConfig(raw map[string]any) []string {
 	return warnings
 }
 
-// WarnRuntimeConfig reports settings that are valid but likely a mistake.
+// WarnRuntimeConfig reports settings that are valid but likely a mistake or deprecated.
 func WarnRuntimeConfig(cfg *AppConfig) []string {
 	var warnings []string
+	if len(cfg.Containers.Containers) > 0 {
+		warnings = append(warnings,
+			"containers: configuring or toggling containers in the config file is deprecated "+
+				"in favor of the runtime container API and SQLite container_states, and will be "+
+				"removed in a future release.")
+	}
 	// static_nodes is the only bootstrap path now that the center is gone. A node
 	// with none can still be *found* (a peer that knows it will register inbound)
 	// but can never initiate discovery itself, and on a cold start with an empty

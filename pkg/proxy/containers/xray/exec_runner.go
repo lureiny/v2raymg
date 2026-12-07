@@ -533,7 +533,7 @@ func killProcessOnPort(port int) error {
 			continue
 		}
 		pidInt := 0
-		if _, err := fmt.Sscanf(parts[2], "%d", &pidInt); err != nil || pidInt <= 1 {
+		if _, err := fmt.Sscanf(parts[2], "%d", &pidInt); err != nil || pidInt <= 1 || pidInt == os.Getpid() {
 			continue
 		}
 		proc, err := os.FindProcess(pidInt)
@@ -683,6 +683,14 @@ func (e *Executor) Reload() error {
 // This is needed to satisfy ProcessController interface used by Updater.
 func (e *Executor) IsRunning() bool {
 	return e.Runner.IsRunning()
+}
+
+// State returns the container's runtime state based on whether the xray process is running.
+func (e *Executor) State() container.ContainerState {
+	if e.Runner != nil && e.Runner.IsRunning() {
+		return container.ContainerStateRunning
+	}
+	return container.ContainerStateStopped
 }
 
 // Stop stops the Xray process directly (for Updater).

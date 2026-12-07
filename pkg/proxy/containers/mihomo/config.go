@@ -3,6 +3,8 @@ package mihomo
 import (
 	"fmt"
 	"net"
+	"strconv"
+	"strings"
 )
 
 // MihomoConfig holds configuration for the mihomo container.
@@ -89,5 +91,30 @@ func (c *MihomoConfig) validate() error {
 	if c.ReleaseTag == "" {
 		return fmt.Errorf("mihomo: release_tag must not be empty")
 	}
+	return nil
+}
+
+// ManagementPorts returns the REST controller port parsed from ExternalController, if valid.
+func (c *MihomoConfig) ManagementPorts() []uint32 {
+	if c == nil {
+		return nil
+	}
+	addr := strings.TrimSpace(c.ExternalController)
+	if addr == "" {
+		return nil
+	}
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(portStr))
+	if err != nil || port <= 0 || port > 65535 {
+		return nil
+	}
+	return []uint32{uint32(port)}
+}
+
+// FixedInboundPorts returns nil because mihomo inbounds are dynamically managed.
+func (c *MihomoConfig) FixedInboundPorts() []uint32 {
 	return nil
 }

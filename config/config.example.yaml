@@ -92,6 +92,10 @@ subscription:
   # The per-request ?sub_userinfo_format= query parameter overrides this value.
   userinfo_header_format: ""
 
+# DEPRECATED: Configuring or toggling containers here is deprecated and retained
+# temporarily only for initial upgrade migration (seeding SQLite container_states
+# on first boot). Manage containers at runtime via PUT /api/containers/:type;
+# once persisted, SQLite container_states takes precedence over this section.
 containers:
   containers:
     - type: xray

@@ -961,6 +961,32 @@ func (m *DefaultForwardManager) ReleasePort(port uint32) {
 	m.allocator.Release(port)
 }
 
+// ReservePort marks port as reserved so future allocations cannot draw it.
+// Like IsPortAllocated, it is defined on *DefaultForwardManager without
+// expanding the ForwardManager interface, and satisfies container.PortReserver.
+//
+// Returns nil when port == 0 or already reserved (idempotent), and returns an
+// error if port is already allocated to an active rule or claimed inbound.
+func (m *DefaultForwardManager) ReservePort(port uint32) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if port == 0 {
+		return nil
+	}
+	if m.closed {
+		return errs.New(errs.ErrPortAllocationFail, "forward_manager: closed")
+	}
+	if m.allocator.IsReserved(port) {
+		return nil
+	}
+	if m.allocator.IsAllocated(port) {
+		return errs.Newf(errs.ErrPortInUse, "forward_manager: port %d is already allocated", port)
+	}
+	m.allocator.AddReserved(port)
+	return nil
+}
+
 // IsPortAllocated reports whether port is currently allocated or reserved in
 // the shared PortAllocator (covering forward rules, claimed container inbound
 // ports, and reserved management ports).

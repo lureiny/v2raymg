@@ -3,7 +3,9 @@ package xray
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
@@ -78,5 +80,30 @@ func (c *ExecutorConfig) Decode(cfg map[string]any) error {
 	if v, ok := cfg["auto_download"].(bool); ok {
 		c.AutoDownload = v
 	}
+	return nil
+}
+
+// ManagementPorts returns the gRPC API port parsed from GRPCAPIAddress, if valid.
+func (c *ExecutorConfig) ManagementPorts() []uint32 {
+	if c == nil {
+		return nil
+	}
+	addr := strings.TrimSpace(c.GRPCAPIAddress)
+	if addr == "" {
+		return nil
+	}
+	_, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(portStr))
+	if err != nil || port <= 0 || port > 65535 {
+		return nil
+	}
+	return []uint32{uint32(port)}
+}
+
+// FixedInboundPorts returns nil because xray inbounds are dynamically managed.
+func (c *ExecutorConfig) FixedInboundPorts() []uint32 {
 	return nil
 }

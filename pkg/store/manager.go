@@ -8,11 +8,13 @@ import (
 )
 
 // StoreManager provides unified access to all persistence stores.
-// It manages the database connection and provides access to UserStore and InboundStore.
+// It manages the database connection and provides access to UserStore, InboundStore,
+// and ContainerStateStore.
 type StoreManager struct {
-	db           *DB
-	userStore    UserStore
-	inboundStore InboundStore
+	db                  *DB
+	userStore           UserStore
+	inboundStore        InboundStore
+	containerStateStore ContainerStateStore
 }
 
 // NewStoreManager creates a new StoreManager with the given DSN and migrations.
@@ -47,9 +49,10 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 	secureSQLiteFiles(dsn)
 
 	return &StoreManager{
-		db:           db,
-		userStore:    NewSQLiteUserStore(db),
-		inboundStore: NewSQLiteInboundStore(db),
+		db:                  db,
+		userStore:           NewSQLiteUserStore(db),
+		inboundStore:        NewSQLiteInboundStore(db),
+		containerStateStore: NewSQLiteContainerStateStore(db),
 	}, nil
 }
 
@@ -77,6 +80,11 @@ func (m *StoreManager) UserStore() UserStore {
 // InboundStore returns the inbound store.
 func (m *StoreManager) InboundStore() InboundStore {
 	return m.inboundStore
+}
+
+// ContainerStateStore returns the container state store.
+func (m *StoreManager) ContainerStateStore() ContainerStateStore {
+	return m.containerStateStore
 }
 
 // DB returns the underlying database connection (for advanced use).

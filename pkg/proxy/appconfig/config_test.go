@@ -248,8 +248,7 @@ func TestValidate_NoEnabledContainer(t *testing.T) {
 			cfg.Containers.Containers = tc.entries
 
 			err := Validate(cfg)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), "enabled")
+			require.NoError(t, err)
 		})
 	}
 }
@@ -388,12 +387,11 @@ func TestLoadFromFileWithValidate_LoadError(t *testing.T) {
 }
 
 func TestLoadFromFileWithValidate_ValidationError(t *testing.T) {
-	// No enabled containers — Validate should reject this.
+	// Invalid forward port range — Validate should reject this.
 	content := `
-containers:
-  containers:
-    - type: xray
-      enabled: false
+forward:
+  min_port: 5000
+  max_port: 5000
 `
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
@@ -401,7 +399,19 @@ containers:
 
 	_, err := LoadFromFileWithValidate(path)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "enabled")
+	assert.Contains(t, err.Error(), "min_port")
+}
+
+func TestWarnRuntimeConfig_DeprecatedContainers(t *testing.T) {
+	cfgWithContainers := &AppConfig{}
+	cfgWithContainers.Containers.Containers = makeContainers(1)
+	warnings := WarnRuntimeConfig(cfgWithContainers)
+	require.NotEmpty(t, warnings)
+	assert.Contains(t, warnings[0], "deprecated")
+	assert.Contains(t, warnings[0], "container_states")
+
+	cfgWithoutContainers := &AppConfig{}
+	assert.Empty(t, WarnRuntimeConfig(cfgWithoutContainers))
 }
 
 // --- HttpListen tests ---

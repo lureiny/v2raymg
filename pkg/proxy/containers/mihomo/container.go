@@ -91,6 +91,8 @@ type MihomoContainer struct {
 	// against concurrent callers (two callers can both observe default
 	// and race to close, panicking on the second call).
 	closeOnce sync.Once
+	closeWg   sync.WaitGroup
+	closed    bool
 
 	// safePathRoots feeds mihomo's SAFE_PATHS env var at process start.
 	// mihomo refuses config paths that aren't under $PWD (the -d DataDir)
@@ -257,6 +259,7 @@ func NewMihomoContainer(cfg MihomoConfig, opts ...MihomoOption) (*MihomoContaine
 		c.userEventCh = make(chan usermanager.UserEvent, 100)
 		c.forwardStopCh = make(chan struct{})
 		c.userMgrSubCh = c.userMgr.Subscribe()
+		c.closeWg.Add(1)
 		go c.forwardUserEvents(c.userMgrSubCh)
 	}
 
@@ -288,10 +291,18 @@ func (c *MihomoContainer) Close() {
 		// to return. The sync.Once already prevents double-close, so the
 		// field can safely remain set to the (now-closed) channel.
 		c.mu.Lock()
+		c.closed = true
 		stopCh := c.forwardStopCh
 		sub := c.userMgrSubCh
 		c.userMgrSubCh = nil
+		reconcileStopCh := c.reconcileStopCh
+		c.reconcileStopCh = nil
 		c.mu.Unlock()
+
+		if reconcileStopCh != nil {
+			close(reconcileStopCh)
+		}
+		c.reconcileWg.Wait()
 
 		if stopCh != nil {
 			close(stopCh)
@@ -299,6 +310,7 @@ func (c *MihomoContainer) Close() {
 		if c.userMgr != nil && sub != nil {
 			c.userMgr.Unsubscribe(sub)
 		}
+		c.closeWg.Wait()
 	})
 }
 
@@ -1151,6 +1163,7 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 // closed (UserManager shutdown). Close is the production/test shutdown path;
 // source-close is defensive for deployments where UserManager owns lifecycle.
 func (c *MihomoContainer) forwardUserEvents(source <-chan usermanager.UserEvent) {
+	defer c.closeWg.Done()
 	for {
 		select {
 		case event, ok := <-source:
@@ -1192,16 +1205,37 @@ func (c *MihomoContainer) startUserEventHandler() {
 		return
 	}
 	c.mu.Lock()
-	if c.userEventHandlerStarted {
+	if c.closed || c.userEventHandlerStarted {
 		c.mu.Unlock()
 		return
 	}
 	c.userEventHandlerStarted = true
+	stopCh := c.forwardStopCh
+	c.closeWg.Add(1)
 	c.mu.Unlock()
 
 	go func() {
-		for event := range c.userEventCh {
-			c.handleUserEvent(event)
+		defer c.closeWg.Done()
+		defer func() {
+			c.mu.Lock()
+			c.userEventHandlerStarted = false
+			c.mu.Unlock()
+		}()
+		for {
+			select {
+			case <-stopCh:
+				return
+			default:
+			}
+			select {
+			case <-stopCh:
+				return
+			case event, ok := <-c.userEventCh:
+				if !ok {
+					return
+				}
+				c.handleUserEvent(event)
+			}
 		}
 	}()
 }
@@ -1403,12 +1437,17 @@ func (c *MihomoContainer) startReconcileLoop() {
 	if c.userMgr == nil {
 		return
 	}
-	if c.reconcileStopCh != nil {
+	c.mu.Lock()
+	if c.closed || c.reconcileStopCh != nil {
+		c.mu.Unlock()
 		return
 	}
-	c.reconcileStopCh = make(chan struct{})
+	stopCh := make(chan struct{})
+	c.reconcileStopCh = stopCh
 	c.reconcileWg.Add(1)
-	go func() {
+	c.mu.Unlock()
+
+	go func(stopCh <-chan struct{}) {
 		defer c.reconcileWg.Done()
 		ticker := time.NewTicker(reconcileInterval)
 		defer ticker.Stop()
@@ -1416,20 +1455,24 @@ func (c *MihomoContainer) startReconcileLoop() {
 			select {
 			case <-ticker.C:
 				c.reconcileDrift()
-			case <-c.reconcileStopCh:
+			case <-stopCh:
 				return
 			}
 		}
-	}()
+	}(stopCh)
 }
 
 // stopReconcileLoop signals the reconcile goroutine to exit and waits for
 // it. Idempotent — safe to call when the loop was never started.
 func (c *MihomoContainer) stopReconcileLoop() {
-	if c.reconcileStopCh == nil {
+	c.mu.Lock()
+	stopCh := c.reconcileStopCh
+	c.reconcileStopCh = nil
+	c.mu.Unlock()
+
+	if stopCh == nil {
 		return
 	}
-	close(c.reconcileStopCh)
+	close(stopCh)
 	c.reconcileWg.Wait()
-	c.reconcileStopCh = nil
 }

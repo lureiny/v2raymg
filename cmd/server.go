@@ -117,7 +117,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	// 2a. Exclude the management ports this process and its child proxies bind
 	//     but never allocate. They are not inbounds, so they are reserved
 	//     rather than claimed: nothing ever hands them back.
-	cfg.Forward.Reserved = append(cfg.Forward.Reserved, reservedManagementPorts(cfg)...)
+	cfg.Forward.Reserved = append(cfg.Forward.Reserved, reservedManagementPorts(cfg, storeMgr)...)
 
 	forwardMgr, err := forward.NewDefaultForwardManager(cfg.Forward)
 	if err != nil {

@@ -210,4 +210,8 @@ ALTER TABLE inbounds ADD COLUMN access_tags TEXT NOT NULL DEFAULT '[]';
 ALTER TABLE inbounds ADD COLUMN chain_outbound_uri TEXT NOT NULL DEFAULT '';
 ALTER TABLE inbounds ADD COLUMN remark TEXT NOT NULL DEFAULT '';`,
 	},
+	{
+		Version: 19,
+		SQL:     `CREATE TABLE IF NOT EXISTS container_states (container_type TEXT PRIMARY KEY, enabled INTEGER NOT NULL, config_json TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL)`,
+	},
 }

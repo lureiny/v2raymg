@@ -1,6 +1,6 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-11-27 (v5 - 新增服务端链式代理、两层 Tag 物理隔离、PUT /api/inbounds/tags、TUIC/AnyTLS、GET /api/metrics 与内嵌 /mcp)
+> 更新时间: 2026-12-06 (v6 - 新增动态容器启停 PUT /api/containers/:type 与 GET /api/containers?include_disabled=true)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
@@ -93,7 +93,8 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | DELETE | `/api/cert` | Admin | 删除证书 |
 | **节点 & 集群** |
 | GET | `/api/node` | Admin | 获取集群所有节点 |
-| GET | `/api/containers` | Admin | 获取节点已启用的 container 列表及 `supports_chain` 能力 |
+| GET | `/api/containers` | Admin | 获取节点 container 列表、运行状态及 `supports_chain` 能力（支持 `include_disabled`） |
+| PUT | `/api/containers/:type` | Admin | 动态启用/禁用指定 container（持久化至 SQLite `container_states`） |
 | GET | `/api/status` | User | 获取节点状态指标 |
 | PUT | `/api/gateway` | Admin | 启用/禁用 gateway 模式 |
 | PUT | `/api/pingCheck` | Admin | 启用/禁用 ping 检测 |
@@ -1167,11 +1168,16 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 ---
 
-#### GET /api/containers - 获取节点已启用的 Container 列表
+#### GET /api/containers - 获取节点 Container 列表与状态详情
 
-**Query:** `?target=节点名`（省略或为空时默认 `"all"`，支持节点名或 `node_id`）
+**Query:** `?target=节点名&include_disabled=false`
 
-返回指定节点（或全部节点）配置中已启用（`enabled: true`）的 container 类型及其链式出站支持能力。通过 gRPC 向目标节点查询，支持多节点并发。
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略或为空时默认 `"all"`） |
+| `include_disabled` | bool | 否 | 是否在 `details` 中包含已禁用或已注册但未加载的 container（默认 `false`） |
+
+通过 gRPC 并发查询目标节点的 container 列表、运行状态与链式出站支持能力。`nodes.<node>` **始终仅返回当前已启用**的 container 类型字符串列表（保持向后兼容），完整状态与禁用项通过 `details.<node>[]` 返回。
 
 **Response (200):**
 ```json
@@ -1185,17 +1191,71 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   },
   "details": {
     "node1": [
-      {"type": "xray", "supports_chain": true},
-      {"type": "mihomo", "supports_chain": true},
-      {"type": "hysteria", "supports_chain": false}
+      {"type": "xray", "supports_chain": true, "enabled": true, "state": "running", "version": "26.2.6", "source": "config"},
+      {"type": "mihomo", "supports_chain": true, "enabled": true, "state": "running", "version": "v1.19.18", "source": "runtime"},
+      {"type": "hysteria", "supports_chain": false, "enabled": true, "state": "running", "version": "v2.7.1", "source": "config"}
     ],
     "node2": [
-      {"type": "xray", "supports_chain": true}
+      {"type": "xray", "supports_chain": true, "enabled": true, "state": "running", "version": "26.2.6", "source": "config"},
+      {"type": "mihomo", "supports_chain": true, "enabled": false, "state": "disabled", "source": "runtime"}
     ]
   }
 }
 ```
 - `details[].supports_chain`（bool）：标识该容器是否实现 `ChainCapable` 接口、可作为 `POST /api/inbound/fast` 中 `inbound_type="chain"` 的宿主容器（对不支持或未返回能力明细的旧版节点，`details` 可能省略对应条目）。
+- `details[].enabled`（bool）：当前是否启用。
+- `details[].state`（string，可选）：运行态（如 `"running"`、`"stopped"`、`"disabled"`）。
+- `details[].version`（string，可选）：已加载容器二进制版本。
+- `details[].source`（string，可选）：当前生效状态来源（`"config"` / `"runtime"` / `"default"`）。
+
+---
+
+#### PUT /api/containers/:type - 动态启用或禁用 Container
+
+> **配置废弃提示**：在节点配置文件 `containers:` 段中配置或开关容器已标记废弃，仅保留用于首次升级引导迁移（写入 SQLite `container_states`）。持久化后 SQLite `container_states` 在重启时优先于配置文件；推荐统一通过本接口动态管理容器启停。
+
+**Path:** `:type` - 容器类型（如 `xray`、`mihomo`、`hysteria`、`hysteria2`、`snell` 等；`hysteria2` 自动归一化为 `hysteria`）
+
+**Request:**
+```json
+{
+  "target": "节点名",
+  "enabled": false,
+  "config": {}
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
+| `enabled` | bool | **是** | `true` 启用并启动容器；`false` 停用并挂起转发（缺失或为 `null` 返回 `400`） |
+| `config` | object | 否 | 可选容器配置覆盖（仅允许在 `enabled: true` 且容器当前未启用时传入；`enabled: false` 时传入非空 `config` 返回 `400`） |
+
+**行为说明:**
+- **禁用（`enabled: false`）**：先将禁用状态持久化至 SQLite `container_states`（Fail-Closed），再停止容器进程、通过无损挂起摘除该容器下活跃用户的 Forward 规则并释放内存 `BindPorts`（**保留持久化 inbound 与用户 `PortMappings`**），同时回收容器后台订阅/goroutine。
+- **启用（`enabled: true`）**：保留预声明管理端口与固定/持久化入站端口不冲突后实例化、启动并恢复全部持久化 inbound，用户自动取回禁用前相同的 Forward 端口。对已启用容器再次调用 `enabled: true`（不带 `config`）幂等返回当前状态且不重启。
+
+**Response (200):**
+```json
+{
+  "nodes": {
+    "node1": {
+      "type": "mihomo",
+      "supports_chain": true,
+      "enabled": false,
+      "state": "disabled",
+      "source": "runtime"
+    }
+  },
+  "failed": {}
+}
+```
+> 若多节点请求中部分成功、部分失败，仍返回 `200` 并在 `nodes` / `failed` 中分别返回结果；若全部目标节点失败则返回 `500`；无可用节点返回 `502`。
+
+**Error:**
+- `400` `"container type is required"` / `"enabled is required"` / `"config is only supported when enabled is true"`
+- `500` 全部目标节点执行失败（如未知容器、端口冲突、非法配置或启用中传 `config`）
+- `502` `"no available node"`
 
 ---
 
@@ -1456,7 +1516,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
-- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 33 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
+- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 34 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
 - **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---

@@ -35,6 +35,7 @@ const (
 	RotateAllPortsReqType
 	ResetAuthTokenReqType
 	GetContainersReqType
+	SetContainerEnabledReqType
 	ResetUserTrafficReqType
 	SetInboundAccessTagsReqType
 )

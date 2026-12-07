@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"encoding/json"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/appconfig"
@@ -37,27 +39,104 @@ const (
 // SIGKILLs whatever holds that port — it checks only for pid <= 1, not for the
 // process name, and not for our own pid. If a forward relay were ever handed
 // 62789, starting the xray container would kill v2raymg itself.
-func reservedManagementPorts(cfg *appconfig.AppConfig) []uint32 {
+func reservedManagementPorts(cfg *appconfig.AppConfig, storeMgr *store.StoreManager) []uint32 {
 	var ports []uint32
+	seen := make(map[uint32]bool)
 	add := func(p int) {
 		if p > 0 && p <= 65535 {
-			ports = append(ports, uint32(p))
+			u := uint32(p)
+			if !seen[u] {
+				seen[u] = true
+				ports = append(ports, u)
+			}
 		}
 	}
 
-	add(cfg.EndNode.RpcPort)
-	add(cfg.EndNode.HttpPort)
+	if cfg != nil {
+		add(cfg.EndNode.RpcPort)
+		add(cfg.EndNode.HttpPort)
+	}
 
-	for _, entry := range cfg.Containers.Containers {
-		switch entry.Type {
+	// Always reserve known default management ports so containers enabled
+	// dynamically at runtime never find their default control port stolen by a
+	// forward relay.
+	add(defaultXrayGRPCPort)
+	add(defaultHysteriaStatsPort)
+	add(defaultMihomoExternalCtrlPort)
+
+	// Also reserve default management ports declared by any registered factory
+	// implementing PortDeclarator (supports future/custom container types).
+	for _, ct := range container.RegisteredTypes() {
+		f, ok := container.GetFactory(ct)
+		if !ok {
+			continue
+		}
+		cfgObj := f.NewConfigObj()
+		if cfgObj == nil {
+			continue
+		}
+		if err := cfgObj.Decode(map[string]any{}); err == nil {
+			if pd, ok := cfgObj.(container.PortDeclarator); ok {
+				for _, p := range pd.ManagementPorts() {
+					add(int(p))
+				}
+			}
+		}
+	}
+
+	addFromConfigMap := func(ct contracts.ContainerType, cfgMap map[string]any) {
+		if f, ok := container.GetFactory(ct); ok {
+			cfgObj := f.NewConfigObj()
+			if cfgObj != nil {
+				if err := cfgObj.Decode(cfgMap); err == nil {
+					if pd, ok := cfgObj.(container.PortDeclarator); ok {
+						for _, p := range pd.ManagementPorts() {
+							add(int(p))
+						}
+						return
+					}
+				}
+			}
+		}
+		switch ct {
 		case contracts.ContainerXray:
-			add(portFromAddrValue(entry.Config["grpc_port"], defaultXrayGRPCPort))
+			add(portFromAddrValue(cfgMap["grpc_port"], defaultXrayGRPCPort))
 		case contracts.ContainerHysteria:
-			add(intFromConfigValue(entry.Config["traffic_stats_port"], defaultHysteriaStatsPort))
+			add(intFromConfigValue(cfgMap["traffic_stats_port"], defaultHysteriaStatsPort))
 		case contracts.ContainerMihomo:
-			add(portFromHostPortValue(entry.Config["external_controller"], defaultMihomoExternalCtrlPort))
+			add(portFromHostPortValue(cfgMap["external_controller"], defaultMihomoExternalCtrlPort))
 		}
 	}
+
+	if cfg != nil {
+		for _, entry := range cfg.Containers.Containers {
+			ct := contracts.NormalizeContainerType(string(entry.Type))
+			if ct == "" {
+				continue
+			}
+			addFromConfigMap(ct, entry.Config)
+		}
+	}
+
+	if storeMgr != nil && storeMgr.ContainerStateStore() != nil {
+		rows, err := storeMgr.ContainerStateStore().List()
+		if err != nil {
+			log.Warn("load container_states for reserved management ports failed", "err", err)
+		} else {
+			for _, rec := range rows {
+				if rec == nil {
+					continue
+				}
+				ct := contracts.NormalizeContainerType(rec.ContainerType)
+				if ct == "" {
+					continue
+				}
+				cfgMap := decodeStateConfigMap(rec.ConfigJSON, ct)
+				addFromConfigMap(ct, cfgMap)
+			}
+		}
+	}
+
 	return ports
 }
 
@@ -116,7 +195,7 @@ func preClaimPersistedInboundPorts(
 	// the gRPC API port (reserved above) and can end up persisted, and without
 	// this it would log a conflict on every single boot.
 	reserved := map[uint32]bool{}
-	for _, p := range reservedManagementPorts(cfg) {
+	for _, p := range reservedManagementPorts(cfg, storeMgr) {
 		reserved[p] = true
 	}
 
@@ -170,15 +249,59 @@ func preClaimPersistedInboundPorts(
 		}
 	}
 
+	claimFixedPortsForConfig := func(ct contracts.ContainerType, cfgMap map[string]any, sourceLabel string) {
+		if f, ok := container.GetFactory(ct); ok {
+			cfgObj := f.NewConfigObj()
+			if cfgObj != nil {
+				if err := cfgObj.Decode(cfgMap); err == nil {
+					if pd, ok := cfgObj.(container.PortDeclarator); ok {
+						for _, p := range pd.FixedInboundPorts() {
+							claim(p, string(ct)+" ("+sourceLabel+")", string(ct), true)
+						}
+						return
+					}
+				}
+			}
+		}
+		switch ct {
+		case contracts.ContainerHysteria, contracts.ContainerSnell:
+			if p := intFromConfigValue(cfgMap["port"], 0); p > 0 {
+				claim(uint32(p), string(ct)+" ("+sourceLabel+")", string(ct), true)
+			}
+		}
+	}
+
 	// hysteria and snell take their single inbound's port from container config
 	// rather than from the API, and on a fresh install there is no record yet.
 	// Claim the configured value too; when it matches that container's own
 	// record it is deduped by container type above.
-	for _, entry := range cfg.Containers.Containers {
-		switch entry.Type {
-		case contracts.ContainerHysteria, contracts.ContainerSnell:
-			if p := intFromConfigValue(entry.Config["port"], 0); p > 0 {
-				claim(uint32(p), string(entry.Type)+" (configured port)", string(entry.Type), true)
+	if cfg != nil {
+		for _, entry := range cfg.Containers.Containers {
+			ct := contracts.NormalizeContainerType(string(entry.Type))
+			if ct == "" {
+				continue
+			}
+			claimFixedPortsForConfig(ct, entry.Config, "configured port")
+		}
+	}
+
+	// Also claim fixed inbound ports for containers enabled in SQLite container_states
+	// (handles deployments where config.yaml omits containers or runtime API enabled them).
+	if storeMgr != nil && storeMgr.ContainerStateStore() != nil {
+		rows, err := storeMgr.ContainerStateStore().List()
+		if err != nil {
+			log.Warn("could not load container_states for pre-claim", "err", err)
+		} else {
+			for _, rec := range rows {
+				if rec == nil || !rec.Enabled {
+					continue
+				}
+				ct := contracts.NormalizeContainerType(rec.ContainerType)
+				if ct == "" {
+					continue
+				}
+				cfgMap := decodeStateConfigMap(rec.ConfigJSON, ct)
+				claimFixedPortsForConfig(ct, cfgMap, "container_states")
 			}
 		}
 	}
@@ -189,6 +312,21 @@ func preClaimPersistedInboundPorts(
 		log.Info("startup port pre-claim finished", "claimed", report.claimed)
 	}
 	return report
+}
+
+func decodeStateConfigMap(rawJSON string, ct contracts.ContainerType) map[string]any {
+	cfgMap := map[string]any{}
+	if strings.TrimSpace(rawJSON) == "" {
+		return cfgMap
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &cfgMap); err != nil {
+		log.Warn("invalid config_json in container_states", "container", string(ct), "err", err)
+		return map[string]any{}
+	}
+	if cfgMap == nil {
+		return map[string]any{}
+	}
+	return cfgMap
 }
 
 // intFromConfigValue reads a numeric value out of an undecoded container config
@@ -229,6 +367,9 @@ func portFromHostPortValue(v any, fallback int) int {
 	return p
 }
 
-// compile-time assertion that the production forward manager satisfies the
-// narrow authority interface containers depend on.
-var _ container.PortClaimer = (*forward.DefaultForwardManager)(nil)
+// compile-time assertions that the production forward manager satisfies the
+// narrow port authority interfaces containers depend on.
+var (
+	_ container.PortClaimer  = (*forward.DefaultForwardManager)(nil)
+	_ container.PortReserver = (*forward.DefaultForwardManager)(nil)
+)

@@ -343,6 +343,134 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		}
 	})
 
+	t.Run("PUT_containers_toggle", func(t *testing.T) {
+		t.Cleanup(func() {
+			_, _, _ = nodeA.apiPut("/api/containers/snell", map[string]any{
+				"target":  nodeB.name,
+				"enabled": true,
+			})
+		})
+
+		// Disable snell on nodeB via nodeA.
+		code, body, err := nodeA.apiPut("/api/containers/snell", map[string]any{
+			"target":  nodeB.name,
+			"enabled": false,
+		})
+		requireOK(t, "PUT /api/containers/snell disable", code, body, err)
+
+		var toggleResp struct {
+			Nodes map[string]struct {
+				Type    string `json:"type"`
+				Enabled bool   `json:"enabled"`
+				State   string `json:"state"`
+				Source  string `json:"source"`
+			} `json:"nodes"`
+			Failed map[string]string `json:"failed"`
+		}
+		if err := json.Unmarshal(body, &toggleResp); err != nil {
+			t.Fatalf("decode PUT /api/containers/snell disable: %v (body=%s)", err, truncate(string(body), 600))
+		}
+		if len(toggleResp.Failed) != 0 {
+			t.Fatalf("PUT /api/containers/snell disable reported failures: %v", toggleResp.Failed)
+		}
+		nb := toggleResp.Nodes[nodeB.name]
+		if nb.Type != "snell" || nb.Enabled || nb.State != "disabled" || nb.Source != "runtime" {
+			t.Fatalf("unexpected disable response for %s: %+v", nodeB.name, nb)
+		}
+
+		// Verify GET /api/containers?include_disabled=true shows snell disabled on nodeB only,
+		// while nodes[nodeB] stays enabled-only and nodeA/nodeC keep snell enabled.
+		code, body, err = nodeA.apiGet("/api/containers", url.Values{
+			"target":           {"all"},
+			"include_disabled": {"true"},
+		})
+		requireOK(t, "GET /api/containers?include_disabled=true", code, body, err)
+
+		var listResp struct {
+			Nodes   map[string][]string `json:"nodes"`
+			Failed  map[string]string   `json:"failed"`
+			Details map[string][]struct {
+				Type    string `json:"type"`
+				Enabled bool   `json:"enabled"`
+				State   string `json:"state"`
+				Source  string `json:"source"`
+			} `json:"details"`
+		}
+		if err := json.Unmarshal(body, &listResp); err != nil {
+			t.Fatalf("decode GET /api/containers?include_disabled=true: %v", err)
+		}
+		for _, ct := range listResp.Nodes[nodeB.name] {
+			if ct == "snell" {
+				t.Errorf("nodes[%q] must omit disabled container snell: %v", nodeB.name, listResp.Nodes[nodeB.name])
+			}
+		}
+		foundDisabledSnell := false
+		for _, d := range listResp.Details[nodeB.name] {
+			if d.Type == "snell" {
+				foundDisabledSnell = true
+				if d.Enabled || d.State != "disabled" || d.Source != "runtime" {
+					t.Errorf("details[%q][snell] unexpected while disabled: %+v", nodeB.name, d)
+				}
+			}
+		}
+		if !foundDisabledSnell {
+			t.Errorf("details[%q] missing disabled snell entry: %+v", nodeB.name, listResp.Details[nodeB.name])
+		}
+		for _, peer := range []string{nodeA.name, nodeC.name} {
+			hasSnell := false
+			for _, ct := range listResp.Nodes[peer] {
+				if ct == "snell" {
+					hasSnell = true
+				}
+			}
+			if !hasSnell {
+				t.Errorf("nodes[%q] should keep snell enabled: %v", peer, listResp.Nodes[peer])
+			}
+		}
+
+		// Re-enable snell on nodeB and verify all 4 containers are restored before MCP_3node_full_e2e.
+		code, body, err = nodeA.apiPut("/api/containers/snell", map[string]any{
+			"target":  nodeB.name,
+			"enabled": true,
+		})
+		requireOK(t, "PUT /api/containers/snell enable", code, body, err)
+
+		var enableResp struct {
+			Nodes map[string]struct {
+				Type    string `json:"type"`
+				Enabled bool   `json:"enabled"`
+				State   string `json:"state"`
+			} `json:"nodes"`
+			Failed map[string]string `json:"failed"`
+		}
+		if err := json.Unmarshal(body, &enableResp); err != nil {
+			t.Fatalf("decode PUT /api/containers/snell enable: %v", err)
+		}
+		if len(enableResp.Failed) != 0 || !enableResp.Nodes[nodeB.name].Enabled || enableResp.Nodes[nodeB.name].State != "running" {
+			t.Fatalf("unexpected re-enable response for %s: %+v", nodeB.name, enableResp)
+		}
+
+		code, body, err = nodeA.apiGet("/api/containers", url.Values{"target": {"all"}})
+		requireOK(t, "GET /api/containers after re-enable", code, body, err)
+		var restored struct {
+			Nodes map[string][]string `json:"nodes"`
+		}
+		if err := json.Unmarshal(body, &restored); err != nil {
+			t.Fatalf("decode restored GET /api/containers: %v", err)
+		}
+		for _, nodeName := range c.nodeNames() {
+			hasSnell := false
+			for _, ct := range restored.Nodes[nodeName] {
+				if ct == "snell" {
+					hasSnell = true
+				}
+			}
+			if !hasSnell {
+				t.Errorf("nodes[%q] missing restored snell: %v", nodeName, restored.Nodes[nodeName])
+			}
+		}
+	})
+
 	t.Run("GET_metrics", func(t *testing.T) {
 		code, body, err := nodeA.apiGet("/api/metrics", nil)
 		requireRouted(t, "GET /api/metrics", code, body, err)

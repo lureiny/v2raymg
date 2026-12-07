@@ -62,6 +62,7 @@ DELETE /api/cert
 # --- admin scope: cluster / node control ---
 GET /api/node
 GET /api/containers
+PUT /api/containers/:type
 GET /api/metrics
 PUT /api/gateway
 PUT /api/pingCheck

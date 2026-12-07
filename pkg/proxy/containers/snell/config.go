@@ -65,6 +65,19 @@ func (c *SnellConfig) Decode(cfg map[string]any) error {
 	return nil
 }
 
+// ManagementPorts returns the management ports used by snell (none).
+func (c *SnellConfig) ManagementPorts() []uint32 {
+	return nil
+}
+
+// FixedInboundPorts returns the fixed inbound port configured for snell, if valid.
+func (c *SnellConfig) FixedInboundPorts() []uint32 {
+	if c == nil || c.Port <= 0 || c.Port > 65535 {
+		return nil
+	}
+	return []uint32{uint32(c.Port)}
+}
+
 // generatePSK generates a random 16-byte hex PSK.
 func generatePSK() (string, error) {
 	b := make([]byte, 16)

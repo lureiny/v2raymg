@@ -3,6 +3,7 @@
 package usermanager
 
 import (
+	stderrors "errors"
 	"fmt"
 	"net"
 	"slices"
@@ -1608,6 +1609,66 @@ func (m *UserManager) ReleaseInboundPorts(inboundTag string, dstPorts ...uint32)
 	}
 
 	return nil
+}
+
+// SuspendContainerForwards stops and removes all active forward rules owned by
+// containerType and strips their released ListenPorts from affected users'
+// in-memory BindPorts, while preserving user.PortMappings (in memory and
+// SQLite) and persisted inbounds so re-enabling the container restores each
+// user's exact preferred port.
+func (m *UserManager) SuspendContainerForwards(containerType contracts.ContainerType) error {
+	if m == nil || m.forwardMgr == nil {
+		return nil
+	}
+	ct := contracts.NormalizeContainerType(string(containerType))
+	if ct == "" {
+		return nil
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	rules := m.forwardMgr.GetAllRules()
+	releasedByUser := make(map[string]map[uint32]struct{})
+	var removeErrs []error
+
+	for _, r := range rules {
+		if r == nil {
+			continue
+		}
+		if r.ContainerType != containerType && contracts.NormalizeContainerType(string(r.ContainerType)) != ct {
+			continue
+		}
+		if err := m.forwardMgr.RemoveRule(r.RuleKey()); err != nil {
+			removeErrs = append(removeErrs, err)
+			continue
+		}
+		if r.ListenPort != 0 {
+			ports, ok := releasedByUser[r.Username]
+			if !ok {
+				ports = make(map[uint32]struct{})
+				releasedByUser[r.Username] = ports
+			}
+			ports[r.ListenPort] = struct{}{}
+		}
+	}
+
+	for username, releasedPorts := range releasedByUser {
+		user, exists := m.users[username]
+		if !exists || user == nil || len(user.BindPorts) == 0 {
+			continue
+		}
+		kept := make([]uint32, 0, len(user.BindPorts))
+		for _, p := range user.BindPorts {
+			if _, released := releasedPorts[p]; released {
+				continue
+			}
+			kept = append(kept, p)
+		}
+		user.BindPorts = kept
+	}
+
+	return stderrors.Join(removeErrs...)
 }
 
 // cleanupExpiredUsers marks expired users as deleting (tombstone).

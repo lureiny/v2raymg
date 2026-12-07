@@ -2,6 +2,7 @@ package snell
 
 import (
 	"archive/zip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,13 +28,20 @@ var archMap = map[string]string{
 }
 
 // downloadSnellServer downloads and installs the snell-server binary.
-func downloadSnellServer(version, binaryPath string) error {
+func downloadSnellServer(ctx context.Context, version, binaryPath string) error {
 	arch, ok := archMap[runtime.GOARCH]
 	if !ok {
 		return fmt.Errorf("snell: unsupported architecture: %s", runtime.GOARCH)
 	}
 
 	url := fmt.Sprintf("https://dl.nssurge.com/snell/snell-server-%s-linux-%s.zip", version, arch)
+	return downloadSnellServerFromURL(ctx, url, binaryPath)
+}
+
+func downloadSnellServerFromURL(ctx context.Context, url, binaryPath string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 
 	// Download zip to temp file
 	tmpFile, err := os.CreateTemp("", "snell-*.zip")
@@ -43,8 +51,14 @@ func downloadSnellServer(version, binaryPath string) error {
 	tmpPath := tmpFile.Name()
 	defer os.Remove(tmpPath)
 
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		tmpFile.Close()
+		return fmt.Errorf("snell: create request %s: %w", url, err)
+	}
+
 	client := &http.Client{Timeout: downloadTimeout}
-	resp, err := client.Get(url)
+	resp, err := client.Do(req)
 	if err != nil {
 		tmpFile.Close()
 		return fmt.Errorf("snell: download %s: %w", url, err)

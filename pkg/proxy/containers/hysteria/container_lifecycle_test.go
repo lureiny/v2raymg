@@ -1,9 +1,11 @@
 package hysteria
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	certmgmtdomain "github.com/lureiny/v2raymg/pkg/certmgmt/domain"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 )
 
@@ -360,4 +363,226 @@ func TestConcurrentStopWithEventForward_NoPanic(t *testing.T) {
 
 	close(stopProducer)
 	producerWg.Wait()
+}
+
+type missingCertReader struct{}
+
+func (missingCertReader) GetCertFiles(string) (string, string, bool) {
+	return "", "", false
+}
+
+type blockingCertIssuer struct{}
+
+func (blockingCertIssuer) GetCertFiles(string) (string, string, bool) {
+	return "", "", false
+}
+
+func (blockingCertIssuer) Issue(ctx context.Context, _ []string) (*certmgmtdomain.CertificateRecord, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func waitGoroutinesSettled(t *testing.T, baseline int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		runtime.Gosched()
+		if runtime.NumGoroutine() <= baseline {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("goroutine leak: baseline=%d, current=%d", baseline, runtime.NumGoroutine())
+}
+
+func TestHysteriaConfig_PortMethods(t *testing.T) {
+	var nilCfg *HysteriaConfig
+	if got := nilCfg.ManagementPorts(); got != nil {
+		t.Fatalf("nil ManagementPorts = %v, want nil", got)
+	}
+	if got := nilCfg.FixedInboundPorts(); got != nil {
+		t.Fatalf("nil FixedInboundPorts = %v, want nil", got)
+	}
+
+	cfg := &HysteriaConfig{Port: 9443, TrafficStatsPort: 9999}
+	if got := cfg.ManagementPorts(); len(got) != 1 || got[0] != 9999 {
+		t.Fatalf("ManagementPorts = %v, want [9999]", got)
+	}
+	if got := cfg.FixedInboundPorts(); len(got) != 1 || got[0] != 9443 {
+		t.Fatalf("FixedInboundPorts = %v, want [9443]", got)
+	}
+
+	for _, invalid := range []int{0, -1, 65536} {
+		bad := &HysteriaConfig{Port: invalid, TrafficStatsPort: invalid}
+		if got := bad.ManagementPorts(); got != nil {
+			t.Fatalf("ManagementPorts(%d) = %v, want nil", invalid, got)
+		}
+		if got := bad.FixedInboundPorts(); got != nil {
+			t.Fatalf("FixedInboundPorts(%d) = %v, want nil", invalid, got)
+		}
+	}
+}
+
+func TestHysteriaLifecycle_CloseNilUserMgrAndRepeatedConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := writeFakeHysteriaBinary(t, dir)
+
+	hcNil, err := NewHysteriaContainer(newLifecycleTestConfig(dir, bin))
+	if err != nil {
+		t.Fatalf("new container: %v", err)
+	}
+	hcNil.Close()
+	hcNil.Close()
+
+	um := usermanager.NewUserManager(nil, "node-test")
+	hc, err := NewHysteriaContainer(newLifecycleTestConfig(dir, bin), WithUserManager(um))
+	if err != nil {
+		t.Fatalf("new container with userMgr: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			hc.Close()
+		}()
+	}
+	wg.Wait()
+
+	if hc.userMgrSubCh != nil {
+		t.Fatal("userMgrSubCh should be nil after Close")
+	}
+}
+
+func TestHysteriaLifecycle_RepeatedStartStopClose_MissingCert_NoLeak(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := writeFakeHysteriaBinary(t, dir)
+	um := usermanager.NewUserManager(nil, "node-test")
+
+	// Warm up once before measuring baseline.
+	warm, err := NewHysteriaContainer(
+		newLifecycleTestConfig(dir, bin),
+		WithUserManager(um),
+		WithCertReader(missingCertReader{}),
+	)
+	if err != nil {
+		t.Fatalf("warm new container: %v", err)
+	}
+	if err := warm.Start(); err != nil {
+		t.Fatalf("warm start: %v", err)
+	}
+	if err := warm.Stop(); err != nil {
+		t.Fatalf("warm stop: %v", err)
+	}
+	warm.Close()
+	time.Sleep(30 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	for i := 0; i < 10; i++ {
+		opts := []HysteriaOption{WithUserManager(um)}
+		if i%2 == 0 {
+			opts = append(opts, WithCertReader(missingCertReader{}))
+		} else {
+			opts = append(opts, WithCertManager(blockingCertIssuer{}))
+		}
+		hc, err := NewHysteriaContainer(newLifecycleTestConfig(dir, bin), opts...)
+		if err != nil {
+			t.Fatalf("iter %d new container: %v", i, err)
+		}
+
+		if err := hc.Start(); err != nil {
+			t.Fatalf("iter %d start: %v", i, err)
+		}
+		// Immediately Stop while waitForCertAndStart is waiting in ticker loop.
+		stopDone := make(chan error, 1)
+		go func() { stopDone <- hc.Stop() }()
+		select {
+		case err := <-stopDone:
+			if err != nil {
+				t.Fatalf("iter %d stop: %v", i, err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("iter %d Stop hung during cert wait", i)
+		}
+
+		hc.Close()
+		if hc.userMgrSubCh != nil {
+			t.Fatalf("iter %d userMgrSubCh still non-nil after Close", i)
+		}
+
+		for len(hc.userEventCh) > 0 {
+			<-hc.userEventCh
+		}
+		if err := um.AddUser(usermanager.AddUserRequest{Username: fmt.Sprintf("post-missing-%d", i), Password: "pw"}); err != nil {
+			t.Fatalf("iter %d post-close AddUser: %v", i, err)
+		}
+		time.Sleep(15 * time.Millisecond)
+		if len(hc.userEventCh) != 0 {
+			t.Fatalf("iter %d received event after Close", i)
+		}
+	}
+
+	waitGoroutinesSettled(t, baseline)
+}
+
+func TestHysteriaLifecycle_RepeatedStartStopClose_Normal_NoLeak(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeHysteriaBinary(t, dir)
+	um := usermanager.NewUserManager(nil, "node-test")
+
+	cfg := newLifecycleTestConfig(dir, bin)
+	cfg.CertFile = filepath.Join(dir, "cert.pem")
+	cfg.KeyFile = filepath.Join(dir, "key.pem")
+
+	warm, err := NewHysteriaContainer(cfg, WithUserManager(um))
+	if err != nil {
+		t.Fatalf("warm new container: %v", err)
+	}
+	if err := warm.Start(); err != nil {
+		t.Fatalf("warm start: %v", err)
+	}
+	pid := waitPidAlive(t, pidFile, 5*time.Second)
+	if err := warm.Stop(); err != nil {
+		t.Fatalf("warm stop: %v", err)
+	}
+	waitProcessDead(t, pid, 5*time.Second)
+	warm.Close()
+	time.Sleep(30 * time.Millisecond)
+	baseline := runtime.NumGoroutine()
+
+	for i := 0; i < 10; i++ {
+		_ = os.Remove(pidFile)
+		hc, err := NewHysteriaContainer(cfg, WithUserManager(um))
+		if err != nil {
+			t.Fatalf("iter %d new container: %v", i, err)
+		}
+		if err := hc.Start(); err != nil {
+			t.Fatalf("iter %d start: %v", i, err)
+		}
+		p := waitPidAlive(t, pidFile, 5*time.Second)
+
+		if err := um.AddUser(usermanager.AddUserRequest{Username: fmt.Sprintf("hy-live-%d", i), Password: "pw"}); err != nil {
+			t.Fatalf("iter %d AddUser: %v", i, err)
+		}
+
+		if err := hc.Stop(); err != nil {
+			t.Fatalf("iter %d stop: %v", i, err)
+		}
+		waitProcessDead(t, p, 5*time.Second)
+		hc.Close()
+
+		for len(hc.userEventCh) > 0 {
+			<-hc.userEventCh
+		}
+		if err := um.AddUser(usermanager.AddUserRequest{Username: fmt.Sprintf("hy-after-%d", i), Password: "pw"}); err != nil {
+			t.Fatalf("iter %d post-close AddUser: %v", i, err)
+		}
+		time.Sleep(15 * time.Millisecond)
+		if len(hc.userEventCh) != 0 {
+			t.Fatalf("iter %d received event after Close", i)
+		}
+	}
+
+	waitGoroutinesSettled(t, baseline)
 }
