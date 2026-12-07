@@ -4,6 +4,35 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-07 — v2.12.0 集群内直连入站链式下游（ChainRelay Option A）与 Snell 出站支持
+
+本次版本新增集群内节点 `direct` 入站快速联动接入链式代理下游（Option A `ChainRelay`，SQLite Migration 20）与 `snell://` 出站支持，全程复用现有 HTTP / MCP / CLI 接口且零新增 HTTP 路由或 MCP 工具，同时补齐并发锁序与凭据脱敏加固。
+
+### Highlights
+
+#### 1. 集群内节点直连入站联动作为链式下游（Option A `ChainRelay`，Migration 20）
+- **隔离转发模型，不影响出口直连用户**：创建链式入站指向集群内出口节点时，不再改动或复制出口节点的 `direct` 入站，也不往 `users` 表写入伪造用户；出口节点通过 `ChainRelayEndpointProvider` + `pkg/proxy/chainrelay.Manager` 分配专属 `Forward` 端口并插入 `__relay:<relay_id>` 隔离规则（`xray`/`mihomo`/`snell` 复用直连入站既有共享凭据并靠独立端口边界控流，`hysteria` Mode A 额外签发每条 relay 独立的 `auth_token` 并在 `POST /api/authHysteria2` Fail-Closed 门控后按常量时间校验）
+- **无污染与重启保持**：`userMgr.statsCollector` 自动过滤 `__relay:` 内部规则，不进入 `/api/user`、`/sub` 或用户流量指标；`cmd/server.go` 启动阶段在 `LoadFromConfig` 前调用 `PreClaimPersistedPorts`、容器启动后 `RestoreAll`，且容器禁用/启用与进程重启均自动保留原 `bind_port` 恢复 relay
+- **gRPC 与 SQLite 持久化**：Migration 20 新增 `chain_relays` 表与 `inbounds.chain_ref_json` 列；`pkg/rpc/proto/rpc_server.proto` 新增 `ProvisionChainRelay` / `RevokeChainRelay` 与 `ChainRef`（`FastAddInboundReq.chain_ref=19`、`InboundInfo.chain_ref=8`、`DeleteInboundByNameReq.force=4`）
+
+#### 2. 复用现有 HTTP / MCP / CLI 接口与引用/级联保护
+- **`POST /api/inbound/fast` / MCP `fast_add_inbound` / CLI `FastAddInbound`**：新增可选 `chain_target: {node, container, inbound, host_override?}`（CLI 参数 `-chain_node` / `-chain_container` / `-chain_inbound` / `-chain_host_override`），与 `chain_uri` 互斥；禁止 `node="all"`、禁止重名歧义（需传 `node_id`）、禁止自环、禁止链式嵌套（出口必须为 `direct` 入站）；禁用态容器或入站返回 HTTP `400`；入口节点创建失败时同步执行 `RevokeChainRelay` 回滚（5s 超时）
+- **`DELETE /api/inbounds` / MCP `delete_inbound` / CLI `DeleteInboundByName`**：新增可选 `force` 参数（CLI `-force`）。若出口 `direct` 入站正被活跃上游引用且 `force=false`，返回 HTTP `409 Conflict`（RPC Code `602`）并列出引用来源；删除上游 `chain` 入站时在释放本地锁后同步执行 best-effort 级联吊销（出口节点离线不阻塞本地删除，且保留出口原 `direct` 入站和直连用户不受影响）
+- **`GET /api/inbounds` & `GET /api/inbound`**：暴露非敏感拓扑字段 `chain_ref`（`exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id`）
+
+#### 3. Snell 下游出站支持
+- `pkg/proxy/core/chain` 扩展 `SnellVersion` 与 `ObfsHost` 字段并完整解析 `snell://`（v1..v5，默认 5，`obfs`/`obfs-host`）
+- `mihomo` 新增 `type: snell` 出站渲染（含 `obfs-opts`）；`xray` 显式拒绝 `snell://` 出站并提示改用 `mihomo` 容器
+
+#### 4. 并发与安全加固
+- **严格锁序防 TOCTOU**：全链路遵循 `inboundOpMu -> ContainerMgr.opMu[ct] -> chainrelay.Manager.mu -> ForwardManager.mu / SQLite`，将 `DeleteInboundByName` 引用检查与强制撤销放入 `WithContainer` 回调并同步 `Revoke`/`RestoreContainerRelays`/`ValidateAuthToken` 状态，防止竞态遗留孤立规则或复活已吊销 relay
+- **凭据全程不落地 HTTP/MCP/日志**：`outbound_uri` 与 `auth_token` 仅在加密 gRPC 平面内流转；`SanitizeChainURIError` 新增 `chain.ParseURI` 解码脱敏（覆盖 SIP002 `ss://` 密码与 `vmess://` base64 UUID）
+
+### ⚠️ 升级注意
+- **数据库迁移与兼容性（Migration 20）**：升级后自动创建 `chain_relays` 表与 `inbounds.chain_ref_json` 列，兼容既有入站与用户数据
+- **混合集群滚动升级**：向尚未升级至 `v2.12.0` 的节点发起 `chain_target` 联动将因对端缺少 `ProvisionChainRelay` RPC 而失败；使用集群内链式下游需确保入口与出口节点均升级至 `v2.12.0+`
+- **出口入站删除保护变更**：`DELETE /api/inbounds` 删除仍被活跃链式入站引用的出口入站时默认返回 HTTP `409 Conflict`；自动化脚本如需强制删除请传入 `force: true`（或先删除上游 `chain` 入站）
+
 ## 2026-12-07 — v2.11.0 动态容器启停、全容器统一 Inbound Detail 抽象与安全加固
 
 本次版本新增运行期动态容器启停与 SQLite 状态持久化（Migration 19）、全容器统一的 `inbound.Detail` 查询抽象与 MCP 深度脱敏，并完成并发安全、端口管理、CLI 对齐及 API 文档的全面加固与测试验证。
