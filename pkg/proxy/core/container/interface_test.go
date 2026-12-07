@@ -169,9 +169,9 @@ type mockCapableContainer struct {
 	meta contracts.InboundMeta
 }
 
-func (m *mockCapableContainer) SupportsChainOutbound() bool                 { return true }
-func (m *mockCapableContainer) ValidateChainURI(rawURI string) error        { return nil }
-func (m *mockCapableContainer) SetInboundAccessTags(string, []string) error { return nil }
+func (m *mockCapableContainer) SupportsChainOutbound() bool             { return true }
+func (m *mockCapableContainer) ValidateChainURI(rawURI string) error    { return nil }
+func (m *mockCapableContainer) SetInboundGroups(string, []string) error { return nil }
 func (m *mockCapableContainer) GetInboundMeta(string) (contracts.InboundMeta, bool) {
 	return m.meta, true
 }
@@ -180,7 +180,7 @@ func TestContainer_OptionalCapabilityInterfaces(t *testing.T) {
 	var c Container = &mockCapableContainer{
 		meta: contracts.InboundMeta{
 			InboundType: contracts.InboundTypeChain,
-			AccessTags:  []string{"vip"},
+			Groups:      []string{"vip"},
 			Remark:      "SH",
 		},
 	}
@@ -193,12 +193,12 @@ func TestContainer_OptionalCapabilityInterfaces(t *testing.T) {
 		t.Fatalf("ValidateChainURI: %v", err)
 	}
 
-	tu, ok := c.(InboundTagUpdater)
+	gu, ok := c.(InboundGroupUpdater)
 	if !ok {
-		t.Fatal("expected InboundTagUpdater support")
+		t.Fatal("expected InboundGroupUpdater support")
 	}
-	if err := tu.SetInboundAccessTags("in1", []string{"vip"}); err != nil {
-		t.Fatalf("SetInboundAccessTags: %v", err)
+	if err := gu.SetInboundGroups("in1", []string{"vip"}); err != nil {
+		t.Fatalf("SetInboundGroups: %v", err)
 	}
 
 	mp, ok := c.(InboundMetaProvider)

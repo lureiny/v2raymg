@@ -233,17 +233,17 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	}
 
 	var (
-		protocol    string
-		transport   string
-		security    string
-		inboundType contracts.InboundType
-		chainURI    string
-		chainRef    *contracts.ChainRef
-		accessTags  []string
-		remark      string
-		tag         string
-		preErrCode  int32
-		preErrMsg   string
+		protocol      string
+		transport     string
+		security      string
+		inboundType   contracts.InboundType
+		chainURI      string
+		chainRef      *contracts.ChainRef
+		inboundGroups []string
+		remark        string
+		tag           string
+		preErrCode    int32
+		preErrMsg     string
 	)
 	preErr := s.containerMgr.WithContainer(ct, func(c container.Container) error {
 		switch fastAddInboundReq.GetInboundBuilderType() {
@@ -329,10 +329,10 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 			return fmt.Errorf("%s", preErrMsg)
 		}
 
-		accessTags, err = contracts.NormalizeAccessTags(fastAddInboundReq.GetAccessTags())
+		inboundGroups, err = contracts.NormalizeGroups(fastAddInboundReq.GetGroups())
 		if err != nil {
 			preErrCode = 1020
-			preErrMsg = fmt.Sprintf("invalid access_tags: %v", err)
+			preErrMsg = fmt.Sprintf("invalid groups: %v", err)
 			return err
 		}
 		remark = strings.TrimSpace(fastAddInboundReq.GetRemark())
@@ -470,7 +470,7 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	reqParams["tag"] = tag
 	reqParams["inbound_type"] = string(inboundType)
 	reqParams["chain_uri"] = chainURI
-	reqParams["access_tags"] = accessTags
+	reqParams["groups"] = inboundGroups
 	reqParams["remark"] = remark
 	if inboundType == contracts.InboundTypeChain {
 		reqParams["listen"] = "127.0.0.1"
@@ -598,8 +598,8 @@ func (s *EndNodeServer) ListInbound(ctx context.Context, req *proto.ListInboundR
 						inboundType = contracts.InboundTypeDirect
 					}
 					info.InboundType = string(inboundType)
-					if len(meta.AccessTags) > 0 {
-						info.AccessTags = append([]string(nil), meta.AccessTags...)
+					if len(meta.Groups) > 0 {
+						info.Groups = append([]string(nil), meta.Groups...)
 					}
 					info.Remark = meta.Remark
 					if inboundType == contracts.InboundTypeChain && meta.ChainOutboundURI != "" {
@@ -785,8 +785,8 @@ func formatChainRelayRef(rec *store.ChainRelayRecord) string {
 	}
 }
 
-// SetInboundAccessTags updates the Layer 2 access tags on an existing inbound.
-func (s *EndNodeServer) SetInboundAccessTags(ctx context.Context, req *proto.SetInboundAccessTagsReq) (*proto.InboundOpRsp, error) {
+// SetInboundGroups updates the Layer 2 allowed user groups on an existing inbound.
+func (s *EndNodeServer) SetInboundGroups(ctx context.Context, req *proto.SetInboundGroupsReq) (*proto.InboundOpRsp, error) {
 	rsp := &proto.InboundOpRsp{Code: 0}
 
 	containerType := strings.TrimSpace(req.GetContainer())
@@ -802,10 +802,10 @@ func (s *EndNodeServer) SetInboundAccessTags(ctx context.Context, req *proto.Set
 		rsp.Msg = "name is required"
 		return rsp, nil
 	}
-	tags, err := contracts.NormalizeAccessTags(req.GetAccessTags())
+	groups, err := contracts.NormalizeGroups(req.GetGroups())
 	if err != nil {
 		rsp.Code = 600
-		rsp.Msg = fmt.Sprintf("invalid access_tags: %v", err)
+		rsp.Msg = fmt.Sprintf("invalid groups: %v", err)
 		return rsp, nil
 	}
 
@@ -823,15 +823,15 @@ func (s *EndNodeServer) SetInboundAccessTags(ctx context.Context, req *proto.Set
 		errMsg  string
 	)
 	err = s.containerMgr.WithContainer(ct, func(c container.Container) error {
-		updater, ok := c.(container.InboundTagUpdater)
+		updater, ok := c.(container.InboundGroupUpdater)
 		if !ok {
 			errCode = 600
-			errMsg = fmt.Sprintf("container %s does not support access tag updates", containerType)
+			errMsg = fmt.Sprintf("container %s does not support inbound group updates", containerType)
 			return fmt.Errorf("%s", errMsg)
 		}
-		if uErr := updater.SetInboundAccessTags(name, tags); uErr != nil {
+		if uErr := updater.SetInboundGroups(name, groups); uErr != nil {
 			errCode = 601
-			errMsg = fmt.Sprintf("set inbound access tags failed: %v", uErr)
+			errMsg = fmt.Sprintf("set inbound groups failed: %v", uErr)
 			return uErr
 		}
 		return nil
@@ -847,7 +847,7 @@ func (s *EndNodeServer) SetInboundAccessTags(ctx context.Context, req *proto.Set
 		return rsp, nil
 	}
 
-	log.Info("SetInboundAccessTags success", "container", containerType, "name", name, "access_tags", tags)
+	log.Info("SetInboundGroups success", "container", containerType, "name", name, "groups", groups)
 	return rsp, nil
 }
 

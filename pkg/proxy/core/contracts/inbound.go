@@ -42,10 +42,10 @@ func (r *ChainRef) IsEmpty() bool {
 	return r == nil || (r.ExitNodeID == "" && r.ExitNodeName == "" && r.ExitContainer == "" && r.ExitInboundTag == "" && r.RelayID == "")
 }
 
-// InboundMeta holds chain-proxy and visibility metadata for an inbound.
+// InboundMeta holds chain-proxy and group-visibility metadata for an inbound.
 type InboundMeta struct {
 	InboundType      InboundType `json:"inbound_type,omitempty"`
-	AccessTags       []string    `json:"access_tags,omitempty"`
+	Groups           []string    `json:"groups,omitempty"`
 	ChainOutboundURI string      `json:"chain_outbound_uri,omitempty"`
 	Remark           string      `json:"remark,omitempty"`
 	ChainRef         *ChainRef   `json:"chain_ref,omitempty"`
@@ -71,13 +71,13 @@ func isValidTagChar(b byte) bool {
 		b == '.' || b == '_' || b == '-'
 }
 
-func validateTagToken(token string) error {
+func validateToken(kind, token string) error {
 	if len(token) == 0 || len(token) > 64 {
-		return fmt.Errorf("tag %q must be 1..64 characters", token)
+		return fmt.Errorf("%s %q must be 1..64 characters", kind, token)
 	}
 	for i := 0; i < len(token); i++ {
 		if !isValidTagChar(token[i]) {
-			return fmt.Errorf("tag %q contains invalid character %q (allowed: a-zA-Z0-9._-)", token, token[i])
+			return fmt.Errorf("%s %q contains invalid character %q (allowed: a-zA-Z0-9._-)", kind, token, token[i])
 		}
 	}
 	return nil
@@ -89,33 +89,33 @@ func ValidateInboundTag(tag string) error {
 	if strings.HasPrefix(tag, "__") {
 		return fmt.Errorf("inbound tag %q must not start with reserved prefix \"__\"", tag)
 	}
-	if err := validateTagToken(tag); err != nil {
+	if err := validateToken("tag", tag); err != nil {
 		return fmt.Errorf("invalid inbound %w", err)
 	}
 	return nil
 }
 
-// NormalizeAccessTags trims whitespace, skips empty strings, validates each tag
+// NormalizeGroups trims whitespace, skips empty strings, validates each group name
 // against ^[a-zA-Z0-9._-]{1,64}$, deduplicates, and sorts ascending.
-func NormalizeAccessTags(tags []string) ([]string, error) {
-	if len(tags) == 0 {
+func NormalizeGroups(groups []string) ([]string, error) {
+	if len(groups) == 0 {
 		return nil, nil
 	}
-	seen := make(map[string]struct{}, len(tags))
-	out := make([]string, 0, len(tags))
-	for _, raw := range tags {
-		tag := strings.TrimSpace(raw)
-		if tag == "" {
+	seen := make(map[string]struct{}, len(groups))
+	out := make([]string, 0, len(groups))
+	for _, raw := range groups {
+		group := strings.TrimSpace(raw)
+		if group == "" {
 			continue
 		}
-		if err := validateTagToken(tag); err != nil {
-			return nil, fmt.Errorf("invalid access %w", err)
+		if err := validateToken("group", group); err != nil {
+			return nil, fmt.Errorf("invalid %w", err)
 		}
-		if _, dup := seen[tag]; dup {
+		if _, dup := seen[group]; dup {
 			continue
 		}
-		seen[tag] = struct{}{}
-		out = append(out, tag)
+		seen[group] = struct{}{}
+		out = append(out, group)
 	}
 	if len(out) == 0 {
 		return nil, nil

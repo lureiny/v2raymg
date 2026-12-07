@@ -136,16 +136,16 @@ func TestReqAddUsers_StampsAuthAndMapsResponse(t *testing.T) {
 
 type mockChainEndNodeAccessClient struct {
 	proto.EndNodeAccessClient
-	gotSetTags *proto.SetInboundAccessTagsReq
-	setTagsRsp *proto.InboundOpRsp
-	setTagsErr error
-	listRsp    *proto.ListInboundRsp
-	contRsp    *proto.GetContainersRsp
+	gotSetGroups *proto.SetInboundGroupsReq
+	setGroupsRsp *proto.InboundOpRsp
+	setGroupsErr error
+	listRsp      *proto.ListInboundRsp
+	contRsp      *proto.GetContainersRsp
 }
 
-func (m *mockChainEndNodeAccessClient) SetInboundAccessTags(ctx context.Context, in *proto.SetInboundAccessTagsReq, opts ...grpc.CallOption) (*proto.InboundOpRsp, error) {
-	m.gotSetTags = in
-	return m.setTagsRsp, m.setTagsErr
+func (m *mockChainEndNodeAccessClient) SetInboundGroups(ctx context.Context, in *proto.SetInboundGroupsReq, opts ...grpc.CallOption) (*proto.InboundOpRsp, error) {
+	m.gotSetGroups = in
+	return m.setGroupsRsp, m.setGroupsErr
 }
 
 func (m *mockChainEndNodeAccessClient) ListInbound(ctx context.Context, in *proto.ListInboundReq, opts ...grpc.CallOption) (*proto.ListInboundRsp, error) {
@@ -184,22 +184,22 @@ func (m *mockChainRelayEndNodeAccessClient) DeleteInboundByName(ctx context.Cont
 	return m.delRsp, m.delErr
 }
 
-func TestSetInboundAccessTagsAndChainClientRPC(t *testing.T) {
-	if getReqAndCallbakcFunc(SetInboundAccessTagsReqType) == nil {
-		t.Fatal("SetInboundAccessTagsReqType must be registered by init()")
+func TestSetInboundGroupsAndChainClientRPC(t *testing.T) {
+	if getReqAndCallbakcFunc(SetInboundGroupsReqType) == nil {
+		t.Fatal("SetInboundGroupsReqType must be registered by init()")
 	}
 	auth := NewNodeAuthInfo("tok", &proto.Node{Name: "n1"}, &proto.Node{Name: "dst"})
 
-	reqBytes, err := pb.Marshal(&proto.SetInboundAccessTagsReq{
-		Container:  "mihomo",
-		Name:       "hy2-chain",
-		AccessTags: []string{"hk", "vip"},
+	reqBytes, err := pb.Marshal(&proto.SetInboundGroupsReq{
+		Container: "mihomo",
+		Name:      "hy2-chain",
+		Groups:    []string{"hk", "vip"},
 	})
 	if err != nil {
-		t.Fatalf("marshal SetInboundAccessTagsReq: %v", err)
+		t.Fatalf("marshal SetInboundGroupsReq: %v", err)
 	}
 	m := &mockChainEndNodeAccessClient{
-		setTagsRsp: &proto.InboundOpRsp{Code: 0},
+		setGroupsRsp: &proto.InboundOpRsp{Code: 0},
 		listRsp: &proto.ListInboundRsp{
 			Code: 0,
 			Inbounds: []*proto.InboundInfo{
@@ -207,7 +207,7 @@ func TestSetInboundAccessTagsAndChainClientRPC(t *testing.T) {
 					Container:     "mihomo",
 					Name:          "hy2-chain",
 					InboundType:   "chain",
-					AccessTags:    []string{"hk", "vip"},
+					Groups:        []string{"hk", "vip"},
 					Remark:        "HK Exit",
 					ChainProtocol: "socks5",
 					ChainTarget:   "1.2.3.4:1080",
@@ -225,15 +225,15 @@ func TestSetInboundAccessTagsAndChainClientRPC(t *testing.T) {
 		},
 	}
 
-	if _, err := ReqSetInboundAccessTags(context.Background(), reqBytes, m, auth, "tok"); err != nil {
-		t.Fatalf("ReqSetInboundAccessTags failed: %v", err)
+	if _, err := ReqSetInboundGroups(context.Background(), reqBytes, m, auth, "tok"); err != nil {
+		t.Fatalf("ReqSetInboundGroups failed: %v", err)
 	}
-	if m.gotSetTags == nil || m.gotSetTags.GetNodeAuthInfo() == nil || m.gotSetTags.GetName() != "hy2-chain" {
-		t.Fatalf("unexpected outgoing SetInboundAccessTagsReq: %+v", m.gotSetTags)
+	if m.gotSetGroups == nil || m.gotSetGroups.GetNodeAuthInfo() == nil || m.gotSetGroups.GetName() != "hy2-chain" {
+		t.Fatalf("unexpected outgoing SetInboundGroupsReq: %+v", m.gotSetGroups)
 	}
 
-	mErr := &mockChainEndNodeAccessClient{setTagsRsp: &proto.InboundOpRsp{Code: 601, Msg: "not supported"}}
-	if _, err := ReqSetInboundAccessTags(context.Background(), reqBytes, mErr, auth, "tok"); err == nil || err.Error() != "not supported" {
+	mErr := &mockChainEndNodeAccessClient{setGroupsRsp: &proto.InboundOpRsp{Code: 601, Msg: "not supported"}}
+	if _, err := ReqSetInboundGroups(context.Background(), reqBytes, mErr, auth, "tok"); err == nil || err.Error() != "not supported" {
 		t.Fatalf("expected 'not supported', got %v", err)
 	}
 

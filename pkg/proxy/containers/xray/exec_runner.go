@@ -951,7 +951,7 @@ type inboundAddOptions struct {
 // After a successful gRPC call, the inbound is also registered in the in-memory
 // map so that GetUserSubscriptions and other local queries can find it.
 // If an InboundRecord already exists in the store for this tag, its metadata
-// (inbound_type, access_tags, chain_outbound_uri, remark, cert_source, cert_domain)
+// (inbound_type, groups, chain_outbound_uri, remark, cert_source, cert_domain)
 // is preserved instead of being overwritten with blank defaults.
 func (e *Executor) AddInboundNative(nativeInboundJSON []byte) error {
 	e.inboundOpMu.Lock()
@@ -1004,7 +1004,7 @@ func (e *Executor) addInboundNativeLocked(nativeInboundJSON []byte, persist bool
 			}
 			opts.meta = contracts.InboundMeta{
 				InboundType:      it,
-				AccessTags:       slices.Clone(existingRec.AccessTags),
+				Groups:           slices.Clone(existingRec.Groups),
 				ChainOutboundURI: existingRec.ChainOutboundURI,
 				Remark:           existingRec.Remark,
 				ChainRef:         chainRef,
@@ -1158,7 +1158,7 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 		certSource:        certSource,
 		certDomain:        opts.certDomain,
 		inboundType:       inboundType,
-		accessTags:        slices.Clone(opts.meta.AccessTags),
+		groups:            slices.Clone(opts.meta.Groups),
 		chainOutboundURI:  opts.meta.ChainOutboundURI,
 		remark:            opts.meta.Remark,
 		chainRef:          chainRef,
@@ -1243,17 +1243,17 @@ func (e *Executor) ValidateChainURI(rawURI string) error {
 	return err
 }
 
-// SetInboundAccessTags implements container.InboundTagUpdater.
-// It updates the inbound's access_tags in memory and persistent store without
+// SetInboundGroups implements container.InboundGroupUpdater.
+// It updates the inbound's visibility groups in memory and persistent store without
 // restarting or reloading xray, rolling back memory on store failure, and
 // immediately runs bidirectional user reconciliation for the inbound.
-func (e *Executor) SetInboundAccessTags(tag string, accessTags []string) error {
+func (e *Executor) SetInboundGroups(tag string, groups []string) error {
 	if strings.TrimSpace(tag) == "" {
 		return errs.Newf(errs.ErrInvalidInboundSpec, "inbound tag is required")
 	}
-	normalized, err := contracts.NormalizeAccessTags(accessTags)
+	normalized, err := contracts.NormalizeGroups(groups)
 	if err != nil {
-		return errs.Wrap(errs.ErrInvalidInboundSpec, "invalid access_tags", err)
+		return errs.Wrap(errs.ErrInvalidInboundSpec, "invalid groups", err)
 	}
 
 	e.inboundOpMu.Lock()
@@ -1265,27 +1265,27 @@ func (e *Executor) SetInboundAccessTags(tag string, accessTags []string) error {
 		return errs.Newf(errs.ErrInboundNotFound, "inbound %s not found", tag)
 	}
 
-	prevTags := xi.GetAccessTags()
-	xi.SetAccessTags(normalized)
+	prevGroups := xi.GetGroups()
+	xi.SetGroups(normalized)
 
 	if e.storeMgr != nil {
 		rec, getErr := e.storeMgr.InboundStore().Get(tag)
 		if getErr != nil {
-			xi.SetAccessTags(prevTags)
+			xi.SetGroups(prevGroups)
 			e.inboundsMu.Unlock()
 			e.inboundOpMu.Unlock()
-			return errs.Wrap(errs.ErrInternal, "failed to load inbound record for tag update", getErr)
+			return errs.Wrap(errs.ErrInternal, "failed to load inbound record for group update", getErr)
 		}
 		if rec == nil {
 			rec = xi.toInboundRecord()
 		} else {
-			rec.AccessTags = slices.Clone(normalized)
+			rec.Groups = slices.Clone(normalized)
 		}
 		if saveErr := e.storeMgr.InboundStore().Save(rec); saveErr != nil {
-			xi.SetAccessTags(prevTags)
+			xi.SetGroups(prevGroups)
 			e.inboundsMu.Unlock()
 			e.inboundOpMu.Unlock()
-			return errs.Wrap(errs.ErrInternal, "failed to persist inbound access_tags", saveErr)
+			return errs.Wrap(errs.ErrInternal, "failed to persist inbound groups", saveErr)
 		}
 	}
 	e.inboundsMu.Unlock()
@@ -1626,7 +1626,7 @@ func (e *Executor) stopUserEventHandler() {
 }
 
 // handleUserEvent processes a single user event from usermanager.
-// This implements two-layer access control (Node group + Inbound access_tags):
+// This implements two-layer access control (Node group + Inbound groups):
 // - Add/Update: evaluate CanUserAccessInbound per inbound -> AddUser if allowed, RemoveUser if denied
 // - Remove/Expire: remove user from all inbounds -> release forward ports
 func (e *Executor) handleUserEvent(event usermanager.UserEvent) error {
@@ -1661,7 +1661,7 @@ func (e *Executor) syncUserToInbound(username string, user *contracts.User) {
 	e.inboundsMu.RUnlock()
 
 	for _, inbound := range inbounds {
-		if e.userMgr != nil && !e.userMgr.CanUserAccessInbound(user, inbound.GetAccessTags()) {
+		if e.userMgr != nil && !e.userMgr.CanUserAccessInbound(user, inbound.GetGroups()) {
 			if err := inbound.RemoveUser(username); err != nil {
 				log.Warn("[syncUserToInbound] failed to remove denied user from inbound", "user", username, "inbound", inbound.Tag(), "err", err)
 			}
@@ -1671,7 +1671,7 @@ func (e *Executor) syncUserToInbound(username string, user *contracts.User) {
 			log.Warn("[syncUserToInbound] failed to add user to inbound", "user", username, "inbound", inbound.Tag(), "err", err)
 			continue
 		}
-		if e.userMgr != nil && !e.userMgr.CanUserAccessInbound(user, inbound.GetAccessTags()) {
+		if e.userMgr != nil && !e.userMgr.CanUserAccessInbound(user, inbound.GetGroups()) {
 			_ = inbound.RemoveUser(username)
 		}
 	}
@@ -1721,12 +1721,12 @@ func (e *Executor) reconcileUsers() {
 	e.inboundsMu.RUnlock()
 
 	for _, inbound := range inbounds {
-		accessTags := inbound.GetAccessTags()
+		inboundGroups := inbound.GetGroups()
 
 		// Remove users that are tracked but no longer visible or no longer authorized.
 		for _, username := range inbound.listAddedUsers() {
 			u, visible := userByName[username]
-			if !visible || !e.userMgr.CanUserAccessInbound(u, accessTags) {
+			if !visible || !e.userMgr.CanUserAccessInbound(u, inboundGroups) {
 				if err := inbound.RemoveUser(username); err != nil {
 					log.Warn("[reconcileUsers] failed to remove stale/unauthorized user from inbound",
 						"user", username, "inbound", inbound.Tag(), "err", err)
@@ -1736,7 +1736,7 @@ func (e *Executor) reconcileUsers() {
 
 		// Add users that pass both layers and are not yet tracked.
 		for _, user := range users {
-			if !e.userMgr.CanUserAccessInbound(user, accessTags) {
+			if !e.userMgr.CanUserAccessInbound(user, inboundGroups) {
 				continue
 			}
 			if inbound.hasAddedUser(user.Username) {
@@ -1746,7 +1746,7 @@ func (e *Executor) reconcileUsers() {
 				log.Warn("[reconcileUsers] failed to add user to inbound", "user", user.Username, "inbound", inbound.Tag(), "err", err)
 				continue
 			}
-			if !e.userMgr.CanUserAccessInbound(user, inbound.GetAccessTags()) {
+			if !e.userMgr.CanUserAccessInbound(user, inbound.GetGroups()) {
 				_ = inbound.RemoveUser(user.Username)
 			}
 		}
@@ -1770,7 +1770,7 @@ func (e *Executor) reconcileUsersForInbound(tag string) {
 		return
 	}
 
-	accessTags := inbound.GetAccessTags()
+	inboundGroups := inbound.GetGroups()
 	users := e.userMgr.ListUsers()
 	userByName := make(map[string]*contracts.User, len(users))
 	for _, u := range users {
@@ -1780,7 +1780,7 @@ func (e *Executor) reconcileUsersForInbound(tag string) {
 	// Remove tracked users who are no longer visible or fail CanUserAccessInbound.
 	for _, username := range inbound.listAddedUsers() {
 		u, visible := userByName[username]
-		if !visible || !e.userMgr.CanUserAccessInbound(u, accessTags) {
+		if !visible || !e.userMgr.CanUserAccessInbound(u, inboundGroups) {
 			if err := inbound.RemoveUser(username); err != nil {
 				log.Warn("[reconcileUsersForInbound] failed to remove stale/unauthorized user from inbound",
 					"user", username, "inbound", tag, "err", err)
@@ -1790,7 +1790,7 @@ func (e *Executor) reconcileUsersForInbound(tag string) {
 
 	// Add visible users who pass CanUserAccessInbound and are not yet tracked.
 	for _, user := range users {
-		if !e.userMgr.CanUserAccessInbound(user, accessTags) {
+		if !e.userMgr.CanUserAccessInbound(user, inboundGroups) {
 			continue
 		}
 		if inbound.hasAddedUser(user.Username) {
@@ -1800,7 +1800,7 @@ func (e *Executor) reconcileUsersForInbound(tag string) {
 			log.Warn("[reconcileUsersForInbound] failed to add user to inbound", "user", user.Username, "inbound", tag, "err", err)
 			continue
 		}
-		if !e.userMgr.CanUserAccessInbound(user, inbound.GetAccessTags()) {
+		if !e.userMgr.CanUserAccessInbound(user, inbound.GetGroups()) {
 			_ = inbound.RemoveUser(user.Username)
 		}
 	}
@@ -1902,12 +1902,12 @@ type XrayInbound struct {
 	certSource string
 	certDomain string
 
-	// Chain proxy & two-layer visibility metadata. accessTags can be updated at
-	// runtime via SetInboundAccessTags while concurrent readers inspect it.
+	// Chain proxy & two-layer visibility metadata. groups can be updated at
+	// runtime via SetInboundGroups while concurrent readers inspect it.
 	metaMu           sync.RWMutex
 	removed          atomic.Bool
 	inboundType      contracts.InboundType
-	accessTags       []string
+	groups           []string
 	chainOutboundURI string
 	remark           string
 	chainRef         *contracts.ChainRef
@@ -1972,18 +1972,18 @@ func (in *XrayInbound) GetInboundType() contracts.InboundType {
 	return in.inboundType
 }
 
-// GetAccessTags returns a cloned slice of this inbound's Layer-2 access tags.
-func (in *XrayInbound) GetAccessTags() []string {
+// GetGroups returns a cloned slice of this inbound's Layer-2 visibility groups.
+func (in *XrayInbound) GetGroups() []string {
 	in.metaMu.RLock()
 	defer in.metaMu.RUnlock()
-	return slices.Clone(in.accessTags)
+	return slices.Clone(in.groups)
 }
 
-// SetAccessTags replaces this inbound's Layer-2 access tags safely.
-func (in *XrayInbound) SetAccessTags(tags []string) {
+// SetGroups replaces this inbound's Layer-2 visibility groups safely.
+func (in *XrayInbound) SetGroups(groups []string) {
 	in.metaMu.Lock()
 	defer in.metaMu.Unlock()
-	in.accessTags = slices.Clone(tags)
+	in.groups = slices.Clone(groups)
 }
 
 // GetChainOutboundURI returns the raw backend URI for a chain inbound.
@@ -2017,7 +2017,7 @@ func (in *XrayInbound) GetMeta() contracts.InboundMeta {
 	}
 	return contracts.InboundMeta{
 		InboundType:      it,
-		AccessTags:       slices.Clone(in.accessTags),
+		Groups:           slices.Clone(in.groups),
 		ChainOutboundURI: in.chainOutboundURI,
 		Remark:           in.remark,
 		ChainRef:         in.chainRef.Clone(),
@@ -2041,7 +2041,7 @@ func (in *XrayInbound) toInboundRecord() *InboundRecord {
 		CertDomain:       in.certDomain,
 		NativeJSON:       nativeJSON,
 		InboundType:      string(meta.InboundType),
-		AccessTags:       slices.Clone(meta.AccessTags),
+		Groups:           slices.Clone(meta.Groups),
 		ChainOutboundURI: meta.ChainOutboundURI,
 		Remark:           meta.Remark,
 		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
@@ -2465,7 +2465,7 @@ func (in *XrayInbound) SetUserPortForTest(email string, port uint32) {
 // Returns error if the user is denied or not found in UserManager's port mapping.
 func (in *XrayInbound) GetSub(req contracts.SubscriptionRequest) (contracts.SubscriptionSpec, error) {
 	meta := in.GetMeta()
-	if in.userMgr != nil && !in.userMgr.CanUserAccessInboundByUsername(req.User.Username, meta.AccessTags) {
+	if in.userMgr != nil && !in.userMgr.CanUserAccessInboundByUsername(req.User.Username, meta.Groups) {
 		return contracts.SubscriptionSpec{}, fmt.Errorf("user %s not found in inbound %s", req.User.Username, in.tag)
 	}
 
@@ -2663,7 +2663,7 @@ func (e *Executor) Init(config any) error {
 //   - "server_name": SNI name for TLS (defaults to "localhost")
 //   - "inbound_type": "direct" (default) or "chain"
 //   - "chain_uri": backend proxy URI (required when inbound_type=="chain", forbidden when "direct")
-//   - "access_tags": []string Layer-2 visibility tags
+//   - "groups": []string Layer-2 visibility groups
 //   - "remark": display remark (for chain inbounds defaults to URI #fragment)
 //
 // TLS Certificate handling (priority order):
@@ -2678,7 +2678,7 @@ func (e *Executor) Init(config any) error {
 // Returns error if:
 //   - tag is empty or invalid
 //   - protocol is missing or invalid
-//   - inbound_type / chain_uri / listen / access_tags invalid
+//   - inbound_type / chain_uri / listen / groups invalid
 //   - TLS required but no certificate provided
 //   - shadowsocks protocol missing method or password
 func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
@@ -2706,9 +2706,9 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	if err != nil {
 		return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid inbound chain parameters", err)
 	}
-	accessTags, err := parseAccessTagsParam(params)
+	inboundGroups, err := parseGroupsParam(params)
 	if err != nil {
-		return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid access_tags", err)
+		return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid groups", err)
 	}
 	listenAddr, err := parseListenParam(params, inboundType)
 	if err != nil {
@@ -3082,7 +3082,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		certSource:        certSource,
 		certDomain:        certDomain,
 		inboundType:       inboundType,
-		accessTags:        slices.Clone(accessTags),
+		groups:            slices.Clone(inboundGroups),
 		chainOutboundURI:  chainURI,
 		remark:            remark,
 		chainRef:          chainRef.Clone(),
@@ -3232,8 +3232,8 @@ func parseInboundTypeAndChainParams(params map[string]any) (contracts.InboundTyp
 	return inboundType, chainURI, nil
 }
 
-func parseAccessTagsParam(params map[string]any) ([]string, error) {
-	raw, exists := params["access_tags"]
+func parseGroupsParam(params map[string]any) ([]string, error) {
+	raw, exists := params["groups"]
 	if !exists || raw == nil {
 		return nil, nil
 	}
@@ -3246,14 +3246,14 @@ func parseAccessTagsParam(params map[string]any) ([]string, error) {
 		for i, item := range v {
 			s, ok := item.(string)
 			if !ok {
-				return nil, fmt.Errorf("access_tags[%d] must be a string, got %T", i, item)
+				return nil, fmt.Errorf("groups[%d] must be a string, got %T", i, item)
 			}
 			items = append(items, s)
 		}
 	default:
-		return nil, fmt.Errorf("access_tags must be a string slice, got %T", raw)
+		return nil, fmt.Errorf("groups must be a string slice, got %T", raw)
 	}
-	return contracts.NormalizeAccessTags(items)
+	return contracts.NormalizeGroups(items)
 }
 
 func parseListenParam(params map[string]any, inboundType contracts.InboundType) (string, error) {
@@ -3678,11 +3678,11 @@ func (e *Executor) Restore(ctx context.Context) error {
 				"inbound", rec.Tag, "inbound_type", rec.InboundType, "err", typeErr)
 			continue
 		}
-		accessTags, tagErr := contracts.NormalizeAccessTags(rec.AccessTags)
-		if tagErr != nil {
-			// Fail-closed: never downgrade access control by clearing invalid tags.
-			log.Error("[Restore] invalid access_tags, skipping inbound",
-				"inbound", rec.Tag, "err", tagErr)
+		inboundGroups, groupErr := contracts.NormalizeGroups(rec.Groups)
+		if groupErr != nil {
+			// Fail-closed: never downgrade access control by clearing invalid groups.
+			log.Error("[Restore] invalid groups, skipping inbound",
+				"inbound", rec.Tag, "err", groupErr)
 			continue
 		}
 
@@ -3698,7 +3698,7 @@ func (e *Executor) Restore(ctx context.Context) error {
 
 		meta := contracts.InboundMeta{
 			InboundType:      inboundType,
-			AccessTags:       accessTags,
+			Groups:           inboundGroups,
 			ChainOutboundURI: rec.ChainOutboundURI,
 			Remark:           rec.Remark,
 			ChainRef:         chainRef,
@@ -4121,7 +4121,7 @@ func updateTLSCertPaths(nativeJSON []byte, certFile, keyFile string) ([]byte, er
 var _ container.Container = (*Executor)(nil)
 var _ container.RuntimeAPI = (*Executor)(nil)
 var _ container.ChainCapable = (*Executor)(nil)
-var _ container.InboundTagUpdater = (*Executor)(nil)
+var _ container.InboundGroupUpdater = (*Executor)(nil)
 var _ container.InboundMetaProvider = (*Executor)(nil)
 var _ inbound.Inbound = (*XrayInbound)(nil)
 var _ inbound.TransportSecurityProvider = (*XrayInbound)(nil)

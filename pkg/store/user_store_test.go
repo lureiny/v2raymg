@@ -2,7 +2,6 @@ package store_test
 
 import (
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -232,71 +231,59 @@ func TestUserStore_UpdateLoginPassword(t *testing.T) {
 	}
 }
 
-func TestUserStore_InboundTags_RoundTrip(t *testing.T) {
-	s := openUserStore(t)
+func TestUserStore_LegacyInboundTagsColumnIgnored(t *testing.T) {
+	db, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	s := store.NewSQLiteUserStore(db)
 
 	alice := &contracts.User{
 		Username:    "alice",
 		AuthToken:   "tok-a",
 		TargetGroup: "vip",
-		InboundTags: []string{"home-sh", "vip"},
-	}
-	bob := &contracts.User{
-		Username:    "bob",
-		AuthToken:   "tok-b",
-		TargetGroup: "vip",
 	}
 	if err := s.Save(alice); err != nil {
 		t.Fatalf("Save alice: %v", err)
 	}
-	if err := s.Save(bob); err != nil {
-		t.Fatalf("Save bob: %v", err)
-	}
 
-	// Verify Load
-	loaded, err := s.Load()
-	if err != nil {
-		t.Fatalf("Load: %v", err)
+	// Populate legacy users.inbound_tags with valid JSON array and confirm reads ignore it cleanly.
+	if _, err := db.DB().Exec(`UPDATE users SET inbound_tags = '["legacy-tag"]' WHERE username = 'alice'`); err != nil {
+		t.Fatalf("seed legacy inbound_tags: %v", err)
 	}
-	if len(loaded) != 2 {
-		t.Fatalf("expected 2 users, got %d", len(loaded))
-	}
-
-	// Verify Get
 	gotAlice, err := s.Get("alice")
 	if err != nil {
-		t.Fatalf("Get alice: %v", err)
+		t.Fatalf("Get alice with legacy inbound_tags: %v", err)
 	}
-	if !reflect.DeepEqual(gotAlice.InboundTags, []string{"home-sh", "vip"}) {
-		t.Errorf("Get alice InboundTags = %v, want [home-sh vip]", gotAlice.InboundTags)
+	if gotAlice == nil || gotAlice.TargetGroup != "vip" {
+		t.Fatalf("Get alice TargetGroup = %+v, want vip", gotAlice)
 	}
-	gotBob, err := s.Get("bob")
-	if err != nil {
-		t.Fatalf("Get bob: %v", err)
+	loaded, err := s.Load()
+	if err != nil || len(loaded) != 1 || loaded[0].TargetGroup != "vip" {
+		t.Fatalf("Load with legacy inbound_tags failed: loaded=%+v err=%v", loaded, err)
 	}
-	if len(gotBob.InboundTags) != 0 {
-		t.Errorf("Get bob InboundTags = %v, want empty", gotBob.InboundTags)
-	}
-
-	// Verify ListByGroup
 	byGroup, err := s.ListByGroup("vip")
-	if err != nil {
-		t.Fatalf("ListByGroup: %v", err)
-	}
-	if len(byGroup) != 2 || !reflect.DeepEqual(byGroup[0].InboundTags, []string{"home-sh", "vip"}) {
-		t.Errorf("ListByGroup alice InboundTags = %v", byGroup[0].InboundTags)
+	if err != nil || len(byGroup) != 1 || byGroup[0].Username != "alice" {
+		t.Fatalf("ListByGroup with legacy inbound_tags failed: users=%+v err=%v", byGroup, err)
 	}
 
-	// Clear tags and verify update persists
-	alice.InboundTags = nil
+	// Populate malformed JSON in legacy column and confirm Get/Load/Save remain unaffected.
+	if _, err := db.DB().Exec(`UPDATE users SET inbound_tags = '{not-valid-json' WHERE username = 'alice'`); err != nil {
+		t.Fatalf("seed malformed inbound_tags: %v", err)
+	}
+	gotAlice2, err := s.Get("alice")
+	if err != nil || gotAlice2 == nil || gotAlice2.TargetGroup != "vip" {
+		t.Fatalf("Get alice with malformed legacy inbound_tags failed: %+v err=%v", gotAlice2, err)
+	}
+	loaded2, err := s.Load()
+	if err != nil || len(loaded2) != 1 || loaded2[0].TargetGroup != "vip" {
+		t.Fatalf("Load with malformed legacy inbound_tags failed: loaded=%+v err=%v", loaded2, err)
+	}
 	if err := s.Save(alice); err != nil {
-		t.Fatalf("Save cleared alice: %v", err)
-	}
-	gotCleared, err := s.Get("alice")
-	if err != nil {
-		t.Fatalf("Get cleared alice: %v", err)
-	}
-	if len(gotCleared.InboundTags) != 0 {
-		t.Errorf("expected empty InboundTags after clear, got %v", gotCleared.InboundTags)
+		t.Fatalf("re-Save alice with malformed legacy inbound_tags: %v", err)
 	}
 }

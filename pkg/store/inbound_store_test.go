@@ -52,7 +52,7 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 		CertDomain:       "example.com",
 		NativeJSON:       []byte(`{"tag":"chain-sh","port":10002}`),
 		InboundType:      "chain",
-		AccessTags:       []string{"home-sh", "vip"},
+		Groups:           []string{"home-sh", "vip"},
 		ChainOutboundURI: "hy2://user:pass@home.example:28443?sni=bing.com",
 		Remark:           "SH Home",
 		ChainRefJSON:     `{"exit_node_id":"exit-1","exit_node_name":"hk-exit","exit_container":"hysteria","exit_inbound_tag":"hysteria-default","relay_id":"relay-1"}`,
@@ -85,8 +85,8 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	if gotDirect.InboundType != "direct" {
 		t.Errorf("direct InboundType = %q, want direct", gotDirect.InboundType)
 	}
-	if len(gotDirect.AccessTags) != 0 {
-		t.Errorf("direct AccessTags = %v, want empty", gotDirect.AccessTags)
+	if len(gotDirect.Groups) != 0 {
+		t.Errorf("direct Groups = %v, want empty", gotDirect.Groups)
 	}
 	if gotDirect.ChainRefJSON != "" {
 		t.Errorf("direct ChainRefJSON = %q, want empty", gotDirect.ChainRefJSON)
@@ -102,8 +102,8 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	if gotChain.InboundType != "chain" {
 		t.Errorf("InboundType = %q, want chain", gotChain.InboundType)
 	}
-	if !reflect.DeepEqual(gotChain.AccessTags, []string{"home-sh", "vip"}) {
-		t.Errorf("AccessTags = %v, want [home-sh vip]", gotChain.AccessTags)
+	if !reflect.DeepEqual(gotChain.Groups, []string{"home-sh", "vip"}) {
+		t.Errorf("Groups = %v, want [home-sh vip]", gotChain.Groups)
 	}
 	if gotChain.ChainOutboundURI != chainRec.ChainOutboundURI {
 		t.Errorf("ChainOutboundURI = %q, want %q", gotChain.ChainOutboundURI, chainRec.ChainOutboundURI)
@@ -115,8 +115,8 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 		t.Errorf("ChainRefJSON = %q, want %q", gotChain.ChainRefJSON, chainRec.ChainRefJSON)
 	}
 
-	// Upsert updates access_tags and chain_ref_json back to empty
-	chainRec.AccessTags = nil
+	// Upsert updates groups (persisted in access_tags column) and chain_ref_json back to empty
+	chainRec.Groups = nil
 	chainRec.ChainRefJSON = ""
 	if err := s.Save(chainRec); err != nil {
 		t.Fatalf("Save update: %v", err)
@@ -125,8 +125,8 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get updated: %v", err)
 	}
-	if len(gotUpdated.AccessTags) != 0 {
-		t.Errorf("expected empty AccessTags after clear, got %v", gotUpdated.AccessTags)
+	if len(gotUpdated.Groups) != 0 {
+		t.Errorf("expected empty Groups after clear, got %v", gotUpdated.Groups)
 	}
 	if gotUpdated.ChainRefJSON != "" {
 		t.Errorf("expected empty ChainRefJSON after clear, got %q", gotUpdated.ChainRefJSON)
@@ -145,7 +145,7 @@ func TestInboundStore_SaveLoadGetDelete(t *testing.T) {
 	}
 }
 
-func TestInboundStore_CorruptAccessTagsFailClosed(t *testing.T) {
+func TestInboundStore_CorruptGroupsFailClosed(t *testing.T) {
 	db, err := store.Open(filepath.Join(t.TempDir(), "corrupt.db"))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
@@ -160,7 +160,7 @@ func TestInboundStore_CorruptAccessTagsFailClosed(t *testing.T) {
 		Tag:           "private-in",
 		ContainerType: "xray",
 		NativeJSON:    []byte(`{"tag":"private-in"}`),
-		AccessTags:    []string{"vip"},
+		Groups:        []string{"vip"},
 	}); err != nil {
 		t.Fatalf("Save: %v", err)
 	}

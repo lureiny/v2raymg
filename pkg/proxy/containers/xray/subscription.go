@@ -61,7 +61,7 @@ func (e *Executor) GetUserSubscriptions(req contracts.SubscriptionRequest) ([]co
 
 	var specs []contracts.SubscriptionSpec
 	for _, in := range inboundList {
-		if e.userMgr != nil && !e.userMgr.CanUserAccessInboundByUsername(req.User.Username, in.GetAccessTags()) {
+		if e.userMgr != nil && !e.userMgr.CanUserAccessInboundByUsername(req.User.Username, in.GetGroups()) {
 			continue
 		}
 		// Use the inbound's GetSub method which uses the internal mapping

@@ -31,7 +31,7 @@ type chainInboundSummaryItem struct {
 	Container     string   `json:"container"`
 	Name          string   `json:"name"`
 	InboundType   string   `json:"inbound_type"`
-	AccessTags    []string `json:"access_tags"`
+	Groups        []string `json:"groups"`
 	Remark        string   `json:"remark"`
 	ChainProtocol string   `json:"chain_protocol"`
 	ChainTarget   string   `json:"chain_target"`
@@ -209,15 +209,15 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		})
 	}
 
-	setNodeGroups(nodeA, nodeA, []string{"vip", "hk"})
-	setNodeGroups(nodeA, nodeB, []string{"vip", "jp"})
+	setNodeGroups(nodeA, nodeA, []string{"vip", "basic", "promo"})
+	setNodeGroups(nodeA, nodeB, []string{"vip", "basic", "promo"})
 	setNodeGroups(nodeA, nodeC, []string{"sg"})
 
 	// Create 5 inbounds across the 3 nodes (issued from nodeA over real gRPC fan-out):
-	// - nodeA: xray direct (public) + xray chain (access_tags=["vip"]) -> backendA
-	// - nodeB: mihomo direct (public) + mihomo chain (access_tags=["vip","home-b"]) -> backendB
-	// - nodeC: xray chain (access_tags=["vip"]) -> backendC
-	fastAddSSWithPort := func(targetNode, tag, cont, inboundType, chainURI, remark string, accessTags []string, port int) {
+	// - nodeA: xray direct (groups=[]) + xray chain (groups=["vip"]) -> backendA
+	// - nodeB: mihomo direct (groups=[]) + mihomo chain (groups=["vip","home-b"]) -> backendB
+	// - nodeC: xray chain (groups=["sg","vip"]) -> backendC
+	fastAddSSWithPort := func(targetNode, tag, cont, inboundType, chainURI, remark string, groups []string, port int) {
 		payload := map[string]any{
 			"target":       targetNode,
 			"tag":          tag,
@@ -236,14 +236,14 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		if remark != "" {
 			payload["remark"] = remark
 		}
-		if accessTags != nil {
-			payload["access_tags"] = accessTags
+		if groups != nil {
+			payload["groups"] = groups
 		}
 		code, body, err := nodeA.apiPost("/api/inbound/fast", payload)
 		requireOK(t, fmt.Sprintf("POST /api/inbound/fast(%s/%s)", targetNode, tag), code, body, err)
 	}
-	fastAddSS := func(targetNode, tag, cont, inboundType, chainURI, remark string, accessTags []string) {
-		fastAddSSWithPort(targetNode, tag, cont, inboundType, chainURI, remark, accessTags, 0)
+	fastAddSS := func(targetNode, tag, cont, inboundType, chainURI, remark string, groups []string) {
+		fastAddSSWithPort(targetNode, tag, cont, inboundType, chainURI, remark, groups, 0)
 	}
 
 	nodeADirectBackendPort, err := freeTCPPort()
@@ -257,7 +257,7 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		fmt.Sprintf("socks5://userB:secretPassB@127.0.0.1:%d#ChainMihomoB", backendB.Port()), "", []string{"vip", "home-b"})
 
 	fastAddSS(nodeC.name, "c-xray-chain", "xray", "chain",
-		fmt.Sprintf("socks5://userC:secretPassC@127.0.0.1:%d#ChainXrayC", backendC.Port()), "", []string{"vip"})
+		fmt.Sprintf("socks5://userC:secretPassC@127.0.0.1:%d#ChainXrayC", backendC.Port()), "", []string{"sg", "vip"})
 
 	// Negative checks on real cluster node (even with AllowLoopbackChainTarget=true):
 	// custom xray grpc_port, mihomo API port, and claimed local container inbound port must all be rejected!
@@ -300,24 +300,23 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		require.Contains(t, strings.ToLower(string(body)), "mihomo")
 	}
 
-	// Create 3 normal-role users with target="all" testing Layer 1 vs Layer 2 same-name isolation:
-	// - carol: group="vip", inbound_tags=["vip"] -> sees nodeA + nodeB (direct+chain), NOT nodeC (group="sg")
-	// - alice: group="vip", inbound_tags=[]      -> sees nodeA + nodeB direct ONLY (no Layer1 "vip" -> Layer2 "vip" leak)
-	// - dave:  group="sg",  inbound_tags=["vip"] -> sees ONLY nodeC c-xray-chain
+	// Create 3 normal-role users with target="all" testing unified user.group L1 + L2 isolation:
+	// - carol: group="vip"   -> sees nodeA + nodeB (direct+chain), NOT nodeC (group="sg")
+	// - alice: group="basic" -> passes L1 on nodeA/nodeB (direct ONLY), fails L2 groups=["vip"]
+	// - dave:  group="sg"    -> sees ONLY nodeC c-xray-chain (L1 ["sg"] + L2 ["sg","vip"])
 	const (
 		carolUser, carolPass = "e2e-carol", "carol-pass-12345"
 		aliceUser, alicePass = "e2e-alice", "alice-pass-12345"
 		daveUser, davePass   = "e2e-dave", "dave-pass-12345"
 	)
-	addClusterUser := func(username, password, group string, inboundTags []string) {
+	addClusterUser := func(username, password, group string) {
 		code, body, err := nodeA.apiPost("/api/user", map[string]any{
-			"target":       "all",
-			"user":         username,
-			"pwd":          password,
-			"role":         "normal",
-			"ttl":          86400,
-			"group":        group,
-			"inbound_tags": inboundTags,
+			"target": "all",
+			"user":   username,
+			"pwd":    password,
+			"role":   "normal",
+			"ttl":    86400,
+			"group":  group,
 		})
 		requireOK(t, fmt.Sprintf("POST /api/user(%s)", username), code, body, err)
 		t.Cleanup(func() {
@@ -334,9 +333,9 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		}
 	}
 
-	addClusterUser(carolUser, carolPass, "vip", []string{"vip"})
-	addClusterUser(aliceUser, alicePass, "vip", []string{})
-	addClusterUser(daveUser, davePass, "sg", []string{"vip"})
+	addClusterUser(carolUser, carolPass, "vip")
+	addClusterUser(aliceUser, alicePass, "basic")
+	addClusterUser(daveUser, davePass, "sg")
 
 	// =========================================================================
 	// Phase 1: Aggregated /sub, /api/profile, and Admin Control Plane /api/inbounds
@@ -442,13 +441,13 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	require.Equal(t, "chain", adminInbounds[nodeA.name]["a-xray-chain"].InboundType)
 	require.Equal(t, "socks5", adminInbounds[nodeA.name]["a-xray-chain"].ChainProtocol)
 	require.Equal(t, fmt.Sprintf("127.0.0.1:%d", backendA.Port()), adminInbounds[nodeA.name]["a-xray-chain"].ChainTarget)
-	require.Equal(t, []string{"vip"}, adminInbounds[nodeA.name]["a-xray-chain"].AccessTags)
+	require.Equal(t, []string{"vip"}, adminInbounds[nodeA.name]["a-xray-chain"].Groups)
 
 	require.Equal(t, "direct", adminInbounds[nodeB.name]["b-mihomo-direct"].InboundType)
 	require.Equal(t, "chain", adminInbounds[nodeB.name]["b-mihomo-chain"].InboundType)
 	require.Equal(t, "socks5", adminInbounds[nodeB.name]["b-mihomo-chain"].ChainProtocol)
 	require.Equal(t, fmt.Sprintf("127.0.0.1:%d", backendB.Port()), adminInbounds[nodeB.name]["b-mihomo-chain"].ChainTarget)
-	require.Equal(t, []string{"home-b", "vip"}, adminInbounds[nodeB.name]["b-mihomo-chain"].AccessTags)
+	require.Equal(t, []string{"home-b", "vip"}, adminInbounds[nodeB.name]["b-mihomo-chain"].Groups)
 
 	require.Equal(t, "chain", adminInbounds[nodeC.name]["c-xray-chain"].InboundType)
 	require.Equal(t, "socks5", adminInbounds[nodeC.name]["c-xray-chain"].ChainProtocol)
@@ -546,28 +545,28 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		require.Equal(t, msg, string(buf))
 	}
 
-	// Dynamic inbound tag updates across cluster nodes (issued from nodeB -> nodeA, nodeC -> nodeB).
-	code, body, err := nodeB.apiPut("/api/inbounds/tags", map[string]any{
-		"target":      nodeA.name,
-		"container":   "xray",
-		"name":        "a-xray-chain",
-		"access_tags": []string{"vip", "promo"},
+	// Dynamic inbound group updates across cluster nodes (issued from nodeB -> nodeA, nodeC -> nodeB).
+	code, body, err := nodeB.apiPut("/api/inbounds/groups", map[string]any{
+		"target":    nodeA.name,
+		"container": "xray",
+		"name":      "a-xray-chain",
+		"groups":    []string{"vip", "promo"},
 	})
-	requireOK(t, "PUT /api/inbounds/tags(nodeA)", code, body, err)
+	requireOK(t, "PUT /api/inbounds/groups(nodeA)", code, body, err)
 
-	code, body, err = nodeC.apiPut("/api/inbounds/tags", map[string]any{
-		"target":      nodeB.name,
-		"container":   "mihomo",
-		"name":        "b-mihomo-chain",
-		"access_tags": []string{"vip", "home-b", "promo"},
+	code, body, err = nodeC.apiPut("/api/inbounds/groups", map[string]any{
+		"target":    nodeB.name,
+		"container": "mihomo",
+		"name":      "b-mihomo-chain",
+		"groups":    []string{"vip", "home-b", "promo"},
 	})
-	requireOK(t, "PUT /api/inbounds/tags(nodeB)", code, body, err)
+	requireOK(t, "PUT /api/inbounds/groups(nodeB)", code, body, err)
 
-	// Grant alice inbound_tags=["promo"] via nodeC targeting all nodes.
+	// Move alice to group="promo" via nodeC targeting all nodes.
 	code, body, err = nodeC.apiPut("/api/user", map[string]any{
-		"target":       "all",
-		"user":         aliceUser,
-		"inbound_tags": []string{"promo"},
+		"target": "all",
+		"user":   aliceUser,
+		"group":  "promo",
 	})
 	requireOK(t, "PUT /api/user grant alice promo", code, body, err)
 
@@ -614,13 +613,13 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	require.Equal(t, "alice-promo-b\n", got)
 	require.Greater(t, backendB.DialCount(), dialsB)
 
-	// Revoke alice's inbound_tags across the cluster and assert immediate Forward port closure.
+	// Move alice back to group="basic" across the cluster and assert immediate Forward port closure.
 	code, body, err = nodeA.apiPut("/api/user", map[string]any{
-		"target":       "all",
-		"user":         aliceUser,
-		"inbound_tags": []string{},
+		"target": "all",
+		"user":   aliceUser,
+		"group":  "basic",
 	})
-	requireOK(t, "PUT /api/user revoke alice tags", code, body, err)
+	requireOK(t, "PUT /api/user move alice basic", code, body, err)
 
 	eventually(t, "alice /sub drops back to 2 direct URIs", 20*time.Second, func() bool {
 		uris, err := nodeC.getRawSub(aliceUser, alicePass)
@@ -642,17 +641,17 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	})
 
 	// Heartbeat delta-sync propagation test (single-node mutation, NOT target="all"):
-	// Mutate alice's inbound_tags ONLY on nodeA -> nodeB must receive via heartbeat sync
+	// Mutate alice's group ONLY on nodeA -> nodeB must receive via heartbeat sync
 	// and dynamically open alice's forward port on b-mihomo-chain!
 	code, body, err = nodeA.apiPut("/api/user", map[string]any{
-		"target":       nodeA.name,
-		"user":         aliceUser,
-		"inbound_tags": []string{"promo"},
+		"target": nodeA.name,
+		"user":   aliceUser,
+		"group":  "promo",
 	})
 	requireOK(t, "PUT /api/user single-node grant alice promo on nodeA only", code, body, err)
 
 	var hbAlicePortA, hbAlicePortB int
-	eventually(t, "heartbeat delta-sync propagates alice inbound_tags from nodeA to nodeB data plane", 25*time.Second, func() bool {
+	eventually(t, "heartbeat delta-sync propagates alice group from nodeA to nodeB data plane", 25*time.Second, func() bool {
 		prof := fetchProfileInbounds(t, nodeB, aliceJWT)
 		pa := prof[nodeA.name]["a-xray-chain"].Port
 		pb := prof[nodeB.name]["b-mihomo-chain"].Port
@@ -672,14 +671,14 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		return ok
 	})
 
-	// Now revoke alice's inbound_tags ONLY on nodeC (a node where alice isn't even Layer-1 visible)
-	// and verify heartbeat delta-sync propagates the clear to BOTH nodeA and nodeB and closes both ports.
+	// Now move alice back to "basic" ONLY on nodeC (a node where alice isn't even Layer-1 visible)
+	// and verify heartbeat delta-sync propagates the group update to BOTH nodeA and nodeB and closes both ports.
 	code, body, err = nodeC.apiPut("/api/user", map[string]any{
-		"target":       nodeC.name,
-		"user":         aliceUser,
-		"inbound_tags": []string{},
+		"target": nodeC.name,
+		"user":   aliceUser,
+		"group":  "basic",
 	})
-	requireOK(t, "PUT /api/user single-node revoke alice tags on nodeC only", code, body, err)
+	requireOK(t, "PUT /api/user single-node revoke alice on nodeC only", code, body, err)
 
 	eventually(t, "heartbeat delta-sync revokes alice chain ports on nodeA and nodeB", 25*time.Second, func() bool {
 		prof := fetchProfileInbounds(t, nodeA, aliceJWT)

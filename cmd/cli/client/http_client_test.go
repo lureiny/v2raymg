@@ -401,7 +401,7 @@ func TestChainAndIsolationHTTPClientPayloads(t *testing.T) {
 	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{Protocol: "vless"}); err != nil {
 		t.Fatalf("FastAddInbound direct: %v", err)
 	}
-	for _, k := range []string{"inbound_type", "chain_uri", "access_tags", "remark"} {
+	for _, k := range []string{"inbound_type", "chain_uri", "groups", "remark"} {
 		if _, exists := lastBody[k]; exists {
 			t.Fatalf("expected empty %q omitted, got %+v", k, lastBody)
 		}
@@ -411,44 +411,59 @@ func TestChainAndIsolationHTTPClientPayloads(t *testing.T) {
 		Protocol:    "vless",
 		InboundType: "chain",
 		ChainURI:    "socks5://1.2.3.4:1080",
-		AccessTags:  []string{"hk", "vip"},
+		Groups:      []string{"hk", "vip"},
 		Remark:      "HK",
 	}); err != nil {
 		t.Fatalf("FastAddInbound chain: %v", err)
 	}
-	if lastBody["inbound_type"] != "chain" || lastBody["chain_uri"] != "socks5://1.2.3.4:1080" || lastBody["remark"] != "HK" || !reflect.DeepEqual(lastBody["access_tags"], []any{"hk", "vip"}) {
+	if lastBody["inbound_type"] != "chain" || lastBody["chain_uri"] != "socks5://1.2.3.4:1080" || lastBody["remark"] != "HK" || !reflect.DeepEqual(lastBody["groups"], []any{"hk", "vip"}) {
 		t.Fatalf("unexpected FastAddInbound body: %+v", lastBody)
 	}
 
-	// SetInboundTags sends PUT /api/inbounds/tags with non-nil [] for empty clear.
-	if _, err := SetInboundTags(srv.URL, "tok", "node-a", "mihomo", "hy2", nil); err != nil {
-		t.Fatalf("SetInboundTags: %v", err)
+	// SetInboundGroups sends PUT /api/inbounds/groups with non-nil [] for empty clear and preserves non-empty groups.
+	if _, err := SetInboundGroups(srv.URL, "tok", "node-a", "mihomo", "hy2", nil); err != nil {
+		t.Fatalf("SetInboundGroups clear: %v", err)
 	}
-	if lastMethod != http.MethodPut || lastPath != "/api/inbounds/tags" || !reflect.DeepEqual(lastBody["access_tags"], []any{}) {
-		t.Fatalf("unexpected SetInboundTags call: %s %s %+v", lastMethod, lastPath, lastBody)
+	if lastMethod != http.MethodPut || lastPath != "/api/inbounds/groups" || !reflect.DeepEqual(lastBody["groups"], []any{}) {
+		t.Fatalf("unexpected SetInboundGroups clear call: %s %s %+v", lastMethod, lastPath, lastBody)
 	}
 
-	// AddUser & UpdateUser inbound_tags semantics (omit vs clear vs set).
-	if _, err := AddUser(srv.URL, "tok", "", "alice", "pw", 0, 0, "", "", 0, 0, 0, 0, 0, []string{"hk"}); err != nil {
+	if _, err := SetInboundGroups(srv.URL, "tok", "node-a", "mihomo", "hy2", []string{"vip", "hk"}); err != nil {
+		t.Fatalf("SetInboundGroups non-empty: %v", err)
+	}
+	if lastMethod != http.MethodPut || lastPath != "/api/inbounds/groups" || !reflect.DeepEqual(lastBody["groups"], []any{"vip", "hk"}) {
+		t.Fatalf("unexpected SetInboundGroups non-empty call: %s %s %+v", lastMethod, lastPath, lastBody)
+	}
+
+	// AddUser & UpdateUser group semantics (set vs empty preserve on update; no inbound_tags field).
+	if _, err := AddUser(srv.URL, "tok", "", "alice", "pw", 0, 0, "", "hk", 0, 0, 0, 0, 0); err != nil {
 		t.Fatalf("AddUser: %v", err)
 	}
-	if !reflect.DeepEqual(lastBody["inbound_tags"], []any{"hk"}) {
-		t.Fatalf("AddUser expected inbound_tags=[hk], got %+v", lastBody)
+	if lastBody["group"] != "hk" {
+		t.Fatalf("AddUser expected group=hk, got %+v", lastBody)
+	}
+	if _, hasLegacy := lastBody["inbound_tags"]; hasLegacy {
+		t.Fatalf("unexpected legacy inbound_tags in AddUser payload: %+v", lastBody)
 	}
 
-	if _, err := UpdateUser(srv.URL, "tok", "", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "", nil); err != nil {
-		t.Fatalf("UpdateUser nil: %v", err)
+	if _, err := UpdateUser(srv.URL, "tok", "", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, ""); err != nil {
+		t.Fatalf("UpdateUser empty group: %v", err)
 	}
-	if _, exists := lastBody["inbound_tags"]; exists {
-		t.Fatalf("UpdateUser with nil inboundTags must omit key, got %+v", lastBody)
+	if lastBody["group"] != "" {
+		t.Fatalf("UpdateUser expected empty group string, got %+v", lastBody)
+	}
+	if _, hasLegacy := lastBody["inbound_tags"]; hasLegacy {
+		t.Fatalf("unexpected legacy inbound_tags in UpdateUser payload: %+v", lastBody)
 	}
 
-	empty := []string{}
-	if _, err := UpdateUser(srv.URL, "tok", "", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "", &empty); err != nil {
-		t.Fatalf("UpdateUser empty: %v", err)
+	if _, err := UpdateUser(srv.URL, "tok", "", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "vip"); err != nil {
+		t.Fatalf("UpdateUser set group: %v", err)
 	}
-	if !reflect.DeepEqual(lastBody["inbound_tags"], []any{}) {
-		t.Fatalf("UpdateUser with empty slice must send [], got %+v", lastBody)
+	if lastBody["group"] != "vip" {
+		t.Fatalf("UpdateUser expected group=vip, got %+v", lastBody)
+	}
+	if _, hasLegacy := lastBody["inbound_tags"]; hasLegacy {
+		t.Fatalf("unexpected legacy inbound_tags in UpdateUser payload: %+v", lastBody)
 	}
 }
 

@@ -205,7 +205,7 @@ func TestAuthHysteria2_FailClosedWhenContainerDisabledOrUnloaded(t *testing.T) {
 			hasMeta: true,
 			meta: contracts.InboundMeta{
 				InboundType: contracts.InboundTypeDirect,
-				AccessTags:  []string{"vip"}, // relays bypass human Layer 2 tags
+				Groups:      []string{"vip"}, // relays bypass human group isolation
 			},
 		})
 		s := newTestHttpServer(ul)

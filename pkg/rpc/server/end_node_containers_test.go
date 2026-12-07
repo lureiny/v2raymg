@@ -523,7 +523,7 @@ func (c *serializingSpyContainer) FastAddInbound(string, map[string]any) error {
 	c.enterOp(false)
 	return nil
 }
-func (c *serializingSpyContainer) SetInboundAccessTags(string, []string) error {
+func (c *serializingSpyContainer) SetInboundGroups(string, []string) error {
 	c.enterOp(false)
 	return nil
 }
@@ -639,10 +639,10 @@ func TestEndNodeContainers_ConcurrentDisableAndInboundMutations_Serialized(t *te
 		go func() {
 			defer wg.Done()
 			<-startCh
-			rsp, err := srv.SetInboundAccessTags(ctx, &proto.SetInboundAccessTagsReq{
-				Container:  "xray",
-				Name:       "race-tag",
-				AccessTags: []string{"vip"},
+			rsp, err := srv.SetInboundGroups(ctx, &proto.SetInboundGroupsReq{
+				Container: "xray",
+				Name:      "race-tag",
+				Groups:    []string{"vip"},
 			})
 			require.NoError(t, err)
 			if rsp.GetCode() != 0 {

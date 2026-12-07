@@ -497,8 +497,8 @@ func TestSnellContainer_ReenableExplicitOverrideBeatsPersistedWhilePreservingSta
 	waitPidAlive(t, pidFile, 5*time.Second)
 
 	if err := sc1.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
-		"remark":      "my-snell",
+		"groups": []string{"vip"},
+		"remark": "my-snell",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
@@ -539,8 +539,8 @@ func TestSnellContainer_ReenableExplicitOverrideBeatsPersistedWhilePreservingSta
 	if sc2.inbound.Enabled() {
 		t.Fatal("sc2 should preserve disabled runtime state (inboundEnabled=false)")
 	}
-	if !reflect.DeepEqual(sc2.inbound.AccessTags(), []string{"vip"}) {
-		t.Fatalf("sc2 accessTags = %v, want [vip]", sc2.inbound.AccessTags())
+	if !reflect.DeepEqual(sc2.inbound.Groups(), []string{"vip"}) {
+		t.Fatalf("sc2 groups = %v, want [vip]", sc2.inbound.Groups())
 	}
 	if sc2.inbound.Remark() != "my-snell" {
 		t.Fatalf("sc2 remark = %q, want my-snell", sc2.inbound.Remark())
@@ -561,8 +561,8 @@ func TestSnellContainer_ReenableExplicitOverrideBeatsPersistedWhilePreservingSta
 	if restored.Enabled() {
 		t.Fatal("persisted enabled should remain false")
 	}
-	if !reflect.DeepEqual(rec.AccessTags, []string{"vip"}) || rec.Remark != "my-snell" {
-		t.Fatalf("persisted meta = (%v, %q), want ([vip], my-snell)", rec.AccessTags, rec.Remark)
+	if !reflect.DeepEqual(rec.Groups, []string{"vip"}) || rec.Remark != "my-snell" {
+		t.Fatalf("persisted meta = (%v, %q), want ([vip], my-snell)", rec.Groups, rec.Remark)
 	}
 
 	_ = sc2.Stop()

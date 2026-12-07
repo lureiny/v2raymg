@@ -64,7 +64,7 @@ func (c *MihomoContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 	specs := make([]contracts.SubscriptionSpec, 0, len(inbounds))
 
 	for _, inb := range inbounds {
-		if !c.userMgr.CanUserAccessInboundByUsername(req.User.Username, inb.GetAccessTags()) {
+		if !c.userMgr.CanUserAccessInboundByUsername(req.User.Username, inb.GetGroups()) {
 			log.Debugf("mihomo: subscription skip inbound %q for user %q (access denied)", inb.Tag(), req.User.Username)
 			continue
 		}

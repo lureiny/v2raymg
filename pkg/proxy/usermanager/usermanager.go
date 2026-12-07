@@ -6,7 +6,6 @@ import (
 	stderrors "errors"
 	"fmt"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -262,7 +261,7 @@ func (m *UserManager) EnableClusterSync(defaultGroup string, ngs NodeGroupsStore
 	defer m.mu.Unlock()
 
 	m.clusterEnabled = true
-	m.defaultGroup = defaultGroup
+	m.defaultGroup = strings.TrimSpace(defaultGroup)
 	m.nodeGroupsStore = ngs
 
 	if ngs != nil {
@@ -319,14 +318,24 @@ func makeGroupSet(groups []string) map[string]struct{} {
 
 // isUserVisibleLocked returns true if the user should be visible to local
 // containers/inbounds. Must be called with mu held (read or write).
+// In cluster mode, empty TargetGroup fails closed with a warning log.
 func (m *UserManager) isUserVisibleLocked(user *contracts.User) bool {
-	if !m.clusterEnabled || len(m.cachedNodeGroups) == 0 {
+	if user == nil {
+		return false
+	}
+	if !m.clusterEnabled {
 		return true
 	}
-	if user.TargetGroup == "" {
+	group := strings.TrimSpace(user.TargetGroup)
+	if group == "" {
+		log.Warn("L1 visibility check blocked: user has empty target group",
+			"user", user.Username, "node", m.localNodeName)
+		return false
+	}
+	if len(m.cachedNodeGroups) == 0 {
 		return true
 	}
-	_, ok := m.cachedNodeGroups[user.TargetGroup]
+	_, ok := m.cachedNodeGroups[group]
 	return ok
 }
 
@@ -339,53 +348,55 @@ func (m *UserManager) IsUserVisible(user *contracts.User) bool {
 }
 
 // CanUserAccessInbound evaluates both Layer 1 (node group visibility) and
-// Layer 2 (inbound access_tags intersection) for a user in strict order.
-func (m *UserManager) CanUserAccessInbound(user *contracts.User, inboundAccessTags []string) bool {
+// Layer 2 (inbound group membership) for a user in strict order.
+// When inboundGroups is empty, Layer 2 inherits Layer 1 and allows all visible users.
+func (m *UserManager) CanUserAccessInbound(user *contracts.User, inboundGroups []string) bool {
 	if user == nil {
 		return false
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.canUserAccessInboundLocked(user, inboundAccessTags)
+	return m.canUserAccessInboundLocked(user, inboundGroups)
 }
 
 // CanUserAccessInboundByUsername evaluates two-layer access control against the
 // authoritative live user record held in UserManager.
-func (m *UserManager) CanUserAccessInboundByUsername(username string, inboundAccessTags []string) bool {
+func (m *UserManager) CanUserAccessInboundByUsername(username string, inboundGroups []string) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	user, exists := m.users[username]
 	if !exists {
 		return false
 	}
-	return m.canUserAccessInboundLocked(user, inboundAccessTags)
+	return m.canUserAccessInboundLocked(user, inboundGroups)
 }
 
-func (m *UserManager) canUserAccessInboundLocked(user *contracts.User, inboundAccessTags []string) bool {
+func (m *UserManager) canUserAccessInboundLocked(user *contracts.User, inboundGroups []string) bool {
 	if user == nil || user.IsDeleting() || user.IsExpired() {
 		return false
 	}
 	if !m.isUserVisibleLocked(user) {
 		return false
 	}
-	if len(inboundAccessTags) == 0 {
+	if len(inboundGroups) == 0 {
 		return true
 	}
-	return hasTagIntersection(user.InboundTags, inboundAccessTags)
-}
-
-func hasTagIntersection(userTags, inboundTags []string) bool {
-	if len(userTags) == 0 || len(inboundTags) == 0 {
+	group := strings.TrimSpace(user.TargetGroup)
+	if group == "" {
+		log.Debug("L2 inbound access check blocked: user has empty target group",
+			"user", user.Username, "node", m.localNodeName, "inbound_groups", inboundGroups)
 		return false
 	}
-	for _, it := range inboundTags {
-		if it == "" {
-			continue
-		}
-		for _, ut := range userTags {
-			if ut != "" && ut == it {
-				return true
-			}
+	return containsGroup(inboundGroups, group)
+}
+
+func containsGroup(groups []string, target string) bool {
+	if target == "" || len(groups) == 0 {
+		return false
+	}
+	for _, g := range groups {
+		if g != "" && g == target {
+			return true
 		}
 	}
 	return false
@@ -552,7 +563,6 @@ type AddUserRequest struct {
 	TTL         time.Duration // 0 means no expiration
 	Role        string
 	TargetGroup string
-	InboundTags []string
 }
 
 // AddUser adds a new user.
@@ -560,13 +570,18 @@ func (m *UserManager) AddUser(req AddUserRequest) error {
 	if err := m.validateUserCredentials(req.Username, req.Password); err != nil {
 		return err
 	}
-	normalizedInboundTags, err := contracts.NormalizeAccessTags(req.InboundTags)
-	if err != nil {
-		return errors.Wrap(errors.ErrInvalidUserSpec, "invalid inbound_tags", err)
-	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	targetGroup := strings.TrimSpace(req.TargetGroup)
+	defaultGroup := strings.TrimSpace(m.defaultGroup)
+	if targetGroup == "" && defaultGroup != "" {
+		targetGroup = defaultGroup
+	}
+	if targetGroup == "" && m.clusterEnabled {
+		return errors.New(errors.ErrInvalidUserSpec, "group cannot be empty")
+	}
 
 	// Check if user exists (including deleting state)
 	if existing, exists := m.users[req.Username]; exists {
@@ -590,8 +605,7 @@ func (m *UserManager) AddUser(req AddUserRequest) error {
 	user := &contracts.User{
 		Username:    req.Username,
 		Role:        req.Role,
-		TargetGroup: req.TargetGroup,
-		InboundTags: normalizedInboundTags,
+		TargetGroup: targetGroup,
 	}
 	_ = m.setAuthTokenLocked(user, "") // empty → auto-generate unique token
 
@@ -599,10 +613,6 @@ func (m *UserManager) AddUser(req AddUserRequest) error {
 		user.ExpiryTime = time.Now().Add(req.TTL)
 	}
 
-	// Assign default group if configured (set via EnableClusterSync).
-	if user.TargetGroup == "" && m.defaultGroup != "" {
-		user.TargetGroup = m.defaultGroup
-	}
 	m.stampVersion(user)
 
 	// Generate login_password so the user can log in immediately via /login.
@@ -860,20 +870,12 @@ func (m *UserManager) SetUserRole(username, role string) error {
 
 // SetUserGroup updates the cluster group of an existing user and persists the change.
 func (m *UserManager) SetUserGroup(username, group string) error {
-	return m.mutateUser(username, UserEventUpdate, func(user *contracts.User) error {
-		user.TargetGroup = group
-		return nil
-	})
-}
-
-// SetUserInboundTags normalizes and replaces the inbound access tags of an existing user.
-func (m *UserManager) SetUserInboundTags(username string, tags []string) error {
-	normalized, err := contracts.NormalizeAccessTags(tags)
-	if err != nil {
-		return errors.Wrap(errors.ErrInvalidUserSpec, "invalid inbound_tags", err)
+	group = strings.TrimSpace(group)
+	if group == "" {
+		return errors.New(errors.ErrInvalidUserSpec, "group cannot be empty")
 	}
 	return m.mutateUser(username, UserEventUpdate, func(user *contracts.User) error {
-		user.InboundTags = normalized
+		user.TargetGroup = group
 		return nil
 	})
 }
@@ -1936,7 +1938,6 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 		existing.OriginNode = incoming.OriginNode
 		existing.Hash = incoming.Hash
 		existing.TargetGroup = incoming.TargetGroup
-		existing.InboundTags = slices.Clone(incoming.InboundTags)
 
 		if m.store != nil {
 			if err := m.store.Save(existing); err != nil {
@@ -1958,12 +1959,6 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 
 	// Case 2: incoming is an active user.
 	if !exists {
-		// Deep-copy InboundTags so caller mutations never alias m.users.
-		if incoming.InboundTags != nil {
-			copied := make([]string, len(incoming.InboundTags))
-			copy(copied, incoming.InboundTags)
-			incoming.InboundTags = copied
-		}
 		// New user from remote. Ensure auth token is valid and unique.
 		if err := m.setAuthTokenLocked(incoming, incoming.AuthToken); err != nil {
 			// Invalid or conflicting token — auto-generate a new one.
@@ -2002,12 +1997,6 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 	existing.ExpiryTime = incoming.ExpiryTime
 	existing.Role = incoming.Role
 	existing.TargetGroup = incoming.TargetGroup
-	if incoming.InboundTags != nil {
-		existing.InboundTags = make([]string, len(incoming.InboundTags))
-		copy(existing.InboundTags, incoming.InboundTags)
-	} else {
-		existing.InboundTags = nil
-	}
 	existing.BandwidthUploadBps = incoming.BandwidthUploadBps
 	existing.BandwidthDownloadBps = incoming.BandwidthDownloadBps
 	existing.MaxClients = incoming.MaxClients
@@ -2098,20 +2087,29 @@ func (m *UserManager) GetUserForSync(username string) *contracts.User {
 }
 
 // BackfillClusterFields fills in UpdatedAtUs/OriginNode/Hash for users loaded
-// from a database that predates cluster-sync support (UpdatedAtUs == 0).
+// from a database that predates cluster-sync support (UpdatedAtUs == 0), and
+// assigns defaultGroup to active users loaded with an empty TargetGroup.
 func (m *UserManager) BackfillClusterFields() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	defaultGroup := strings.TrimSpace(m.defaultGroup)
 	var count int
 	for _, u := range m.users {
-		if u.UpdatedAtUs != 0 {
+		needsBackfill := u.UpdatedAtUs == 0
+		if strings.TrimSpace(u.TargetGroup) == "" && defaultGroup != "" && (u.UpdatedAtUs == 0 || !u.IsDeleting()) {
+			u.TargetGroup = defaultGroup
+			needsBackfill = true
+		}
+		if !needsBackfill {
 			continue
 		}
-		if u.TargetGroup == "" && m.defaultGroup != "" {
-			u.TargetGroup = m.defaultGroup
-		}
+		prevUpdatedAtUs := u.UpdatedAtUs
 		m.stampVersion(u)
+		if u.UpdatedAtUs <= prevUpdatedAtUs {
+			u.UpdatedAtUs = prevUpdatedAtUs + 1
+			u.Hash = usync.ComputeHash(u)
+		}
 		if m.store != nil {
 			if err := m.store.Save(u); err != nil {
 				log.Warn("BackfillClusterFields: persist failed", "user", u.Username, "err", err)

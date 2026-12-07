@@ -81,10 +81,10 @@ type ChainCapable interface {
 	ValidateChainURI(rawURI string) error
 }
 
-// InboundTagUpdater is an optional capability interface implemented by containers
-// that support updating an inbound's access tags at runtime without restart.
-type InboundTagUpdater interface {
-	SetInboundAccessTags(tag string, accessTags []string) error
+// InboundGroupUpdater is an optional capability interface implemented by containers
+// that support updating an inbound's allowed user groups at runtime without restart.
+type InboundGroupUpdater interface {
+	SetInboundGroups(tag string, groups []string) error
 }
 
 // InboundMetaProvider is an optional capability interface implemented by containers

@@ -30,7 +30,7 @@ type mihomoMatrixCase struct {
 	wantTransport     contracts.Transport
 	wantSecurity      contracts.Security
 	wantInboundType   contracts.InboundType
-	wantAccessTags    []string
+	wantGroups        []string
 	wantRemark        string
 	wantChainProtocol string
 	wantChainTarget   string
@@ -133,7 +133,7 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 				"tls_min_version":        "1.2",
 				"tls_reject_unknown_sni": true,
 				"utls_fingerprint":       "chrome",
-				"access_tags":            []string{"vip"},
+				"groups":                 []string{"vip"},
 				"remark":                 "Mihomo VLESS TLS",
 			},
 			wantProtocol:    contracts.ProtocolVLess,
@@ -141,7 +141,7 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			wantTransport:   contracts.TransportTCP,
 			wantSecurity:    contracts.SecurityTLS,
 			wantInboundType: contracts.InboundTypeDirect,
-			wantAccessTags:  []string{"vip"},
+			wantGroups:      []string{"vip"},
 			wantRemark:      "Mihomo VLESS TLS",
 			wantExtKeys: map[string]any{
 				"sni":                "vless-tls.example.com",
@@ -360,14 +360,14 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 				"key_file":     keyFile,
 				"inbound_type": "chain",
 				"chain_uri":    chainURI,
-				"access_tags":  []string{"vip", "team-b"},
+				"groups":       []string{"vip", "team-b"},
 			},
 			wantProtocol:      contracts.ProtocolVLess,
 			wantListenAddr:    "127.0.0.1",
 			wantTransport:     contracts.TransportTCP,
 			wantSecurity:      contracts.SecurityTLS,
 			wantInboundType:   contracts.InboundTypeChain,
-			wantAccessTags:    []string{"team-b", "vip"},
+			wantGroups:        []string{"team-b", "vip"},
 			wantRemark:        "MihomoChain",
 			wantChainProtocol: "socks5",
 			wantChainTarget:   "127.0.0.1:1080",
@@ -1204,7 +1204,7 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			}
 			rtMeta := contracts.InboundMeta{
 				InboundType:      meta.InboundType,
-				AccessTags:       meta.AccessTags,
+				Groups:           meta.Groups,
 				ChainOutboundURI: meta.ChainOutboundURI,
 				Remark:           meta.Remark,
 			}
@@ -1433,8 +1433,8 @@ func verifyMihomoInboundDetail(t *testing.T, inb *MihomoInbound, meta *contracts
 		detail.ChainProtocol != tc.wantChainProtocol || detail.ChainTarget != tc.wantChainTarget {
 		t.Fatalf("Detail mismatch: %+v", detail)
 	}
-	if !equalStringSlices(detail.AccessTags, tc.wantAccessTags) {
-		t.Fatalf("AccessTags = %v, want %v", detail.AccessTags, tc.wantAccessTags)
+	if !equalStringSlices(detail.Groups, tc.wantGroups) {
+		t.Fatalf("Groups = %v, want %v", detail.Groups, tc.wantGroups)
 	}
 
 	httpBytes, err := json.Marshal(detail)

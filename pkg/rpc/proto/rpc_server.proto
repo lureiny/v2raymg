@@ -22,8 +22,8 @@ message User {
     string group = 13;
     string auth_token = 14;  // proxy auth token (UUID), returned by GetUsers/ClusterSync
     string login_password_hash = 15; // bcrypt hash of login password, propagated via ClusterSync
-    repeated string inbound_tags = 16;
-    bool update_inbound_tags = 17;
+    reserved 16, 17;
+    reserved "inbound_tags", "update_inbound_tags";
 }
 
 enum BuilderType {
@@ -336,18 +336,18 @@ message InboundInfo {
     string container = 1; // container type: "xray" / "snell" / "hysteria"
     string name = 2;      // inbound unique identifier within the container (tag)
     string inbound_type = 3;
-    repeated string access_tags = 4;
+    repeated string groups = 4;
     string remark = 5;
     string chain_protocol = 6;
     string chain_target = 7;
     ChainRef chain_ref = 8;
 }
 
-message SetInboundAccessTagsReq {
+message SetInboundGroupsReq {
     NodeAuthInfo node_auth_info = 1;
     string container = 2;
     string name = 3;
-    repeated string access_tags = 4;
+    repeated string groups = 4;
 }
 
 message ListInboundReq {
@@ -430,7 +430,7 @@ message FastAddInboundReq {
     map<string, string> extra_params = 14; // additional params: ws_path, grpc_service_name, httpupgrade_path, xhttp_path, xhttp_mode, alpn, sniffing_enabled, etc.
     string inbound_type = 15;
     string chain_uri = 16;
-    repeated string access_tags = 17;
+    repeated string groups = 17;
     string remark = 18;
     ChainRef chain_ref = 19;
 }
@@ -590,7 +590,7 @@ service EndNodeAccess {
     rpc GetInbound(GetInboundReq) returns (GetInboundRsp) {}
     rpc ListInbound(ListInboundReq) returns (ListInboundRsp) {}
     rpc DeleteInboundByName(DeleteInboundByNameReq) returns (InboundOpRsp) {}
-    rpc SetInboundAccessTags(SetInboundAccessTagsReq) returns (InboundOpRsp) {}
+    rpc SetInboundGroups(SetInboundGroupsReq) returns (InboundOpRsp) {}
 
     // proxy
     rpc UpdateProxy(UpdateProxyReq) returns (UpdateProxyRsp) {}

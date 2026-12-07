@@ -186,13 +186,13 @@ func TestQA_HysteriaModeA_ChainRelayAndAuthHTTPFlow(t *testing.T) {
 		Username:    "alice",
 		Password:    "AlicePass123!",
 		Role:        "normal",
-		InboundTags: []string{"vip"},
+		TargetGroup: "vip",
 	}))
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{
 		Username:    "bob",
 		Password:    "BobPass123!",
 		Role:        "normal",
-		InboundTags: []string{"std"},
+		TargetGroup: "std",
 	}))
 	aliceUser, err := um.GetUser("alice")
 	require.NoError(t, err)
@@ -283,12 +283,12 @@ func TestQA_HysteriaModeA_ChainRelayAndAuthHTTPFlow(t *testing.T) {
 	assertAuth403(prov1.RelayID)
 	assertAuth403(authTok1[:len(authTok1)-1])
 
-	// 3. Layer 2 AccessTags isolation: blocks unauthorized human users while allowing authorized users AND valid relay token.
-	require.NoError(t, hyContainer.SetInboundAccessTags("hysteria-default", []string{"vip"}))
+	// 3. Inbound Groups isolation: blocks unauthorized human users while allowing authorized users AND valid relay token.
+	require.NoError(t, hyContainer.SetInboundGroups("hysteria-default", []string{"vip"}))
 	assertAuth200(aliceUser.AuthToken, "alice")
 	assertAuth403(bobUser.AuthToken)
 	assertAuth200(authTok1, "__relay:"+prov1.RelayID)
-	require.NoError(t, hyContainer.SetInboundAccessTags("hysteria-default", nil))
+	require.NoError(t, hyContainer.SetInboundGroups("hysteria-default", nil))
 
 	// 4. Fail-Closed when hysteria-default inbound is disabled -> rejects even valid relay auth_token (403).
 	require.NoError(t, hyContainer.RemoveInboundConfig("hysteria-default"))

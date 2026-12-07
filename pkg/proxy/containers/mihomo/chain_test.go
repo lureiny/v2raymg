@@ -30,8 +30,8 @@ func TestMihomoContainer_OptionalInterfaceCompliance(t *testing.T) {
 		t.Fatal("MihomoContainer.SupportsChainOutbound() must return true")
 	}
 
-	if _, ok := any(c).(container.InboundTagUpdater); !ok {
-		t.Fatal("MihomoContainer must implement container.InboundTagUpdater")
+	if _, ok := any(c).(container.InboundGroupUpdater); !ok {
+		t.Fatal("MihomoContainer must implement container.InboundGroupUpdater")
 	}
 	if _, ok := any(c).(container.InboundMetaProvider); !ok {
 		t.Fatal("MihomoContainer must implement container.InboundMetaProvider")
@@ -214,12 +214,12 @@ func TestFastAddInbound_ChainValidationAndListenLock(t *testing.T) {
 			},
 		},
 		{
-			name: "invalid access_tags",
+			name: "invalid groups",
 			params: map[string]any{
-				"protocol":    "vmess",
-				"port":        10001,
-				"uuid":        "u",
-				"access_tags": []string{"ok", "bad,tag"},
+				"protocol": "vmess",
+				"port":     10001,
+				"uuid":     "u",
+				"groups":   []string{"ok", "bad,tag"},
 			},
 		},
 		{
@@ -264,18 +264,18 @@ func TestFastAddInbound_ChainValidationAndListenLock(t *testing.T) {
 	}
 
 	// Happy path: empty inbound_type + non-empty chain_uri normalizes to chain,
-	// remark falls back to URI #fragment, access_tags are normalized/sorted/deduped,
+	// remark falls back to URI #fragment, groups are normalized/sorted/deduped,
 	// and listen defaults to 127.0.0.1.
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
 	if err := c.FastAddInbound("sh-home", map[string]any{
-		"protocol":    "vless",
-		"port":        10101,
-		"uuid":        "u-vless",
-		"chain_uri":   "hy2://alice:secret@home.example:28443?sni=bing.com#SH-Home",
-		"access_tags": []string{" vip ", "home-sh", "vip", ""},
-		"listen":      "",
+		"protocol":  "vless",
+		"port":      10101,
+		"uuid":      "u-vless",
+		"chain_uri": "hy2://alice:secret@home.example:28443?sni=bing.com#SH-Home",
+		"groups":    []string{" vip ", "home-sh", "vip", ""},
+		"listen":    "",
 	}); err != nil {
 		t.Fatalf("FastAddInbound valid chain: %v", err)
 	}
@@ -298,15 +298,15 @@ func TestFastAddInbound_ChainValidationAndListenLock(t *testing.T) {
 	if meta.Remark != "SH-Home" {
 		t.Errorf("Remark = %q, want SH-Home", meta.Remark)
 	}
-	if !reflect.DeepEqual(meta.AccessTags, []string{"home-sh", "vip"}) {
-		t.Errorf("AccessTags = %v, want [home-sh vip]", meta.AccessTags)
+	if !reflect.DeepEqual(meta.Groups, []string{"home-sh", "vip"}) {
+		t.Errorf("Groups = %v, want [home-sh vip]", meta.Groups)
 	}
 
-	// Verify GetInboundMeta returns a cloned AccessTags slice.
-	meta.AccessTags[0] = "tampered"
+	// Verify GetInboundMeta returns a cloned Groups slice.
+	meta.Groups[0] = "tampered"
 	meta2, _ := c.GetInboundMeta("sh-home")
-	if !reflect.DeepEqual(meta2.AccessTags, []string{"home-sh", "vip"}) {
-		t.Errorf("GetInboundMeta did not clone AccessTags: %v", meta2.AccessTags)
+	if !reflect.DeepEqual(meta2.Groups, []string{"home-sh", "vip"}) {
+		t.Errorf("GetInboundMeta did not clone Groups: %v", meta2.Groups)
 	}
 }
 
@@ -324,7 +324,7 @@ func TestFastAddInbound_ChainPushFailure_RollsBackStoreMapAndPort(t *testing.T) 
 		"uuid":         "u-vless",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://1.2.3.4:1080#Fail",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	})
 	if err == nil {
 		t.Fatal("expected REST push failure")
@@ -371,7 +371,7 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 		"uuid":         "u-1",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://u:p@sh.example.com:1080#SH",
-		"access_tags":  []string{"vip", "home-sh"},
+		"groups":       []string{"vip", "home-sh"},
 		"remark":       "Shanghai-Home",
 	}); err != nil {
 		t.Fatalf("FastAddInbound chain-sh: %v", err)
@@ -383,7 +383,7 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 		t.Fatalf("InboundStore.Get(chain-sh) = (%+v, %v)", rec, err)
 	}
 	if rec.InboundType != "chain" || rec.ChainOutboundURI != "socks5://u:p@sh.example.com:1080#SH" ||
-		rec.Remark != "Shanghai-Home" || !reflect.DeepEqual(rec.AccessTags, []string{"home-sh", "vip"}) {
+		rec.Remark != "Shanghai-Home" || !reflect.DeepEqual(rec.Groups, []string{"home-sh", "vip"}) {
 		t.Errorf("persisted record mismatch: %+v", rec)
 	}
 
@@ -433,7 +433,7 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 	if chainMeta.InboundType != contracts.InboundTypeChain ||
 		chainMeta.ChainOutboundURI != "socks5://u:p@sh.example.com:1080#SH" ||
 		chainMeta.Remark != "Shanghai-Home" ||
-		!reflect.DeepEqual(chainMeta.AccessTags, []string{"home-sh", "vip"}) {
+		!reflect.DeepEqual(chainMeta.Groups, []string{"home-sh", "vip"}) {
 		t.Errorf("restored chain meta mismatch: %+v", chainMeta)
 	}
 
@@ -467,15 +467,15 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 	}
 }
 
-func TestTwoLayerIsolation_UserEventAdd_And_SetInboundAccessTags(t *testing.T) {
+func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 	c, um, fwdMgr := newTestContainerWithUserMgr(t)
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
-	// Layer 1 node group is "vip".
-	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip"}})
+	// Layer 1 node groups include "vip", "basic", "extra".
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip", "basic", "extra"}})
 
-	// One public direct inbound and one private chain inbound tagged "vip".
+	// One public direct inbound (groups=[] inherits L1) and one private chain inbound with groups=["vip"].
 	if err := c.FastAddInbound("direct-pub", map[string]any{
 		"protocol": "vmess",
 		"port":     10201,
@@ -489,21 +489,21 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundAccessTags(t *testing.T) {
 		"uuid":         "u-vip",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://100.64.0.2:1080#HomeVIP",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound chain-vip: %v", err)
 	}
 
-	// Users:
-	// - alice: group="vip", inbound_tags=[] -> Layer 1 OK, Layer 2 DENIED on chain-vip (same-name "vip" must NOT cross layers!)
-	// - bob:   group="basic", inbound_tags=["vip"] -> Layer 1 DENIED on BOTH inbounds!
-	// - carol: group="vip", inbound_tags=["vip"] -> BOTH layers OK on BOTH inbounds!
-	// - dave:  group="vip", inbound_tags=["extra"] -> Layer 1 OK, initially denied on chain-vip
+	// Users (unified user.group governs both L1 and L2):
+	// - alice: group="basic" -> Layer 1 OK (direct-pub), Layer 2 DENIED on chain-vip
+	// - bob:   group="other" -> Layer 1 DENIED on BOTH inbounds!
+	// - carol: group="vip"   -> BOTH layers OK on BOTH inbounds!
+	// - dave:  group="extra" -> Layer 1 OK (direct-pub), initially denied on chain-vip
 	for _, req := range []usermanager.AddUserRequest{
-		{Username: "alice", Password: "pw", TargetGroup: "vip"},
-		{Username: "bob", Password: "pw", TargetGroup: "basic", InboundTags: []string{"vip"}},
-		{Username: "carol", Password: "pw", TargetGroup: "vip", InboundTags: []string{"vip"}},
-		{Username: "dave", Password: "pw", TargetGroup: "vip", InboundTags: []string{"extra"}},
+		{Username: "alice", Password: "pw", TargetGroup: "basic"},
+		{Username: "bob", Password: "pw", TargetGroup: "other"},
+		{Username: "carol", Password: "pw", TargetGroup: "vip"},
+		{Username: "dave", Password: "pw", TargetGroup: "extra"},
 	} {
 		if err := um.AddUser(req); err != nil {
 			t.Fatalf("AddUser(%s): %v", req.Username, err)
@@ -529,23 +529,23 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundAccessTags(t *testing.T) {
 	}
 
 	assertRule("direct-pub", "alice", true)
-	assertRule("chain-vip", "alice", false) // same-name "vip" isolation!
-	assertRule("direct-pub", "bob", false)  // UserEventAdd must NOT allocate for non-visible user!
+	assertRule("chain-vip", "alice", false)
+	assertRule("direct-pub", "bob", false) // UserEventAdd must NOT allocate for Layer-1 denied user!
 	assertRule("chain-vip", "bob", false)
 	assertRule("direct-pub", "carol", true)
 	assertRule("chain-vip", "carol", true)
 	assertRule("direct-pub", "dave", true)
 	assertRule("chain-vip", "dave", false)
 
-	// SetInboundAccessTags must NOT push REST config / reload mihomo.
+	// SetInboundGroups must NOT push REST config / reload mihomo.
 	restCountBefore := srv.bodyCount()
 
 	// Grant "extra" on chain-vip -> dave immediately gets forward port, alice still denied, carol preserved.
-	if err := c.SetInboundAccessTags("chain-vip", []string{"vip", "extra", "vip"}); err != nil {
-		t.Fatalf("SetInboundAccessTags add extra: %v", err)
+	if err := c.SetInboundGroups("chain-vip", []string{"vip", "extra", "vip"}); err != nil {
+		t.Fatalf("SetInboundGroups add extra: %v", err)
 	}
 	if srv.bodyCount() != restCountBefore {
-		t.Errorf("SetInboundAccessTags must NOT trigger REST PUT /configs (count %d -> %d)", restCountBefore, srv.bodyCount())
+		t.Errorf("SetInboundGroups must NOT trigger REST PUT /configs (count %d -> %d)", restCountBefore, srv.bodyCount())
 	}
 	assertRule("chain-vip", "dave", true)
 	assertRule("chain-vip", "carol", true)
@@ -553,48 +553,48 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundAccessTags(t *testing.T) {
 	assertRule("chain-vip", "bob", false)
 
 	// Restrict to ["other-only"] -> carol and dave immediately revoked.
-	if err := c.SetInboundAccessTags("chain-vip", []string{"other-only"}); err != nil {
-		t.Fatalf("SetInboundAccessTags restrict: %v", err)
+	if err := c.SetInboundGroups("chain-vip", []string{"other-only"}); err != nil {
+		t.Fatalf("SetInboundGroups restrict: %v", err)
 	}
 	if srv.bodyCount() != restCountBefore {
-		t.Errorf("SetInboundAccessTags must NOT trigger REST PUT /configs")
+		t.Errorf("SetInboundGroups must NOT trigger REST PUT /configs")
 	}
 	assertRule("chain-vip", "carol", false)
 	assertRule("chain-vip", "dave", false)
 
-	// Clear tags -> all Layer-1 visible users (alice, carol, dave) get ports; bob remains denied.
-	if err := c.SetInboundAccessTags("chain-vip", []string{}); err != nil {
-		t.Fatalf("SetInboundAccessTags clear: %v", err)
+	// Clear groups -> all Layer-1 visible users (alice, carol, dave) get ports; bob remains denied.
+	if err := c.SetInboundGroups("chain-vip", []string{}); err != nil {
+		t.Fatalf("SetInboundGroups clear: %v", err)
 	}
 	assertRule("chain-vip", "alice", true)
 	assertRule("chain-vip", "carol", true)
 	assertRule("chain-vip", "dave", true)
 	assertRule("chain-vip", "bob", false)
 
-	// Verify DB persistence of updated access_tags.
+	// Verify DB persistence of updated groups.
 	rec, err := c.storeMgr.InboundStore().Get("chain-vip")
 	if err != nil {
 		t.Fatalf("InboundStore.Get: %v", err)
 	}
-	if len(rec.AccessTags) != 0 {
-		t.Errorf("persisted AccessTags = %v, want empty", rec.AccessTags)
+	if len(rec.Groups) != 0 {
+		t.Errorf("persisted Groups = %v, want empty", rec.Groups)
 	}
 
-	// Verify SetInboundAccessTags error paths: missing tag, invalid tag, store rollback.
-	if err := c.SetInboundAccessTags("missing", []string{"vip"}); err == nil {
+	// Verify SetInboundGroups error paths: missing tag, invalid group, store rollback.
+	if err := c.SetInboundGroups("missing", []string{"vip"}); err == nil {
 		t.Error("expected error for missing inbound tag")
 	}
-	if err := c.SetInboundAccessTags("chain-vip", []string{"bad,tag"}); err == nil {
-		t.Error("expected error for invalid access tag")
+	if err := c.SetInboundGroups("chain-vip", []string{"bad,tag"}); err == nil {
+		t.Error("expected error for invalid group")
 	}
 
-	// Seed a baseline tag, test UserEventUpdate Layer 2 grant/revoke, then test store rollback.
-	if err := c.SetInboundAccessTags("chain-vip", []string{"vip"}); err != nil {
-		t.Fatalf("SetInboundAccessTags baseline: %v", err)
+	// Seed a baseline group, test UserEventUpdate Layer 2 grant/revoke, then test store rollback.
+	if err := c.SetInboundGroups("chain-vip", []string{"vip"}); err != nil {
+		t.Fatalf("SetInboundGroups baseline: %v", err)
 	}
 	assertRule("chain-vip", "alice", false)
-	if err := um.SetUserInboundTags("alice", []string{"vip"}); err != nil {
-		t.Fatalf("SetUserInboundTags grant alice: %v", err)
+	if err := um.SetUserGroup("alice", "vip"); err != nil {
+		t.Fatalf("SetUserGroup grant alice: %v", err)
 	}
 	c.handleUserEvent(usermanager.UserEvent{
 		Type:     usermanager.UserEventUpdate,
@@ -603,8 +603,8 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundAccessTags(t *testing.T) {
 	})
 	assertRule("chain-vip", "alice", true)
 
-	if err := um.SetUserInboundTags("alice", nil); err != nil {
-		t.Fatalf("SetUserInboundTags revoke alice: %v", err)
+	if err := um.SetUserGroup("alice", "basic"); err != nil {
+		t.Fatalf("SetUserGroup revoke alice: %v", err)
 	}
 	c.handleUserEvent(usermanager.UserEvent{
 		Type:     usermanager.UserEventUpdate,
@@ -614,12 +614,12 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundAccessTags(t *testing.T) {
 	assertRule("chain-vip", "alice", false)
 
 	_ = c.storeMgr.Close()
-	if err := c.SetInboundAccessTags("chain-vip", []string{"rolled-back"}); err == nil {
+	if err := c.SetInboundGroups("chain-vip", []string{"rolled-back"}); err == nil {
 		t.Error("expected error when store is closed")
 	}
 	meta, _ := c.GetInboundMeta("chain-vip")
-	if !reflect.DeepEqual(meta.AccessTags, []string{"vip"}) {
-		t.Errorf("AccessTags not rolled back on store failure: got %v, want [vip]", meta.AccessTags)
+	if !reflect.DeepEqual(meta.Groups, []string{"vip"}) {
+		t.Errorf("Groups not rolled back on store failure: got %v, want [vip]", meta.Groups)
 	}
 }
 
@@ -628,7 +628,7 @@ func TestReconcileUsers_EnforcesLayer2AndRemovesUnauthorized(t *testing.T) {
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
-	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip"}})
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip", "basic"}})
 
 	if err := c.FastAddInbound("chain-vip", map[string]any{
 		"protocol":     "vmess",
@@ -636,15 +636,15 @@ func TestReconcileUsers_EnforcesLayer2AndRemovesUnauthorized(t *testing.T) {
 		"uuid":         "u-vip",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://100.64.0.2:1080#VIP",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "vip"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", TargetGroup: "vip", InboundTags: []string{"vip"}})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "basic"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", TargetGroup: "vip"})
 
-	// Simulate stale/leaked tracking for alice (who has Layer 1 visibility but lacks Layer 2 "vip" tag).
+	// Simulate stale/leaked tracking for alice (who passes Layer 1 but fails Layer 2 groups=["vip"]).
 	inb, _ := c.GetInboundConfig("chain-vip")
 	mi := inb.(*MihomoInbound)
 	if _, err := mi.AddUser("alice", nil); err != nil {
@@ -666,7 +666,7 @@ func TestGetUserSubscriptions_IsolationAndNodeNaming(t *testing.T) {
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
-	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip"}})
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip", "basic"}})
 
 	// 1. Direct without remark (legacy naming preserved)
 	if err := c.FastAddInbound("direct-plain", map[string]any{
@@ -685,14 +685,14 @@ func TestGetUserSubscriptions_IsolationAndNodeNaming(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("FastAddInbound direct-remark: %v", err)
 	}
-	// 3. Chain with remark from URI fragment (plus access_tags)
+	// 3. Chain with remark from URI fragment (plus groups)
 	if err := c.FastAddInbound("chain-remark", map[string]any{
 		"protocol":     "vless",
 		"port":         10403,
 		"uuid":         "u-3",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://100.64.0.2:1080#SH-Home",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound chain-remark: %v", err)
 	}
@@ -703,14 +703,14 @@ func TestGetUserSubscriptions_IsolationAndNodeNaming(t *testing.T) {
 		"uuid":         "u-4",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://100.64.0.3:1080",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound chain-notag-remark: %v", err)
 	}
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "vip"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "bob", Password: "pw", TargetGroup: "basic", InboundTags: []string{"vip"}})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", TargetGroup: "vip", InboundTags: []string{"vip"}})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "basic"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "bob", Password: "pw", TargetGroup: "other"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", TargetGroup: "vip"})
 
 	for _, name := range []string{"alice", "bob", "carol"} {
 		u := um.GetUserIncludingDeleting(name)
@@ -799,7 +799,7 @@ func TestGetUserSubscriptions_IsolationAndNodeNaming(t *testing.T) {
 	}
 }
 
-func TestSetInboundAccessTags_ConcurrentAccessSafe(t *testing.T) {
+func TestSetInboundGroups_ConcurrentAccessSafe(t *testing.T) {
 	c, um, _ := newTestContainerWithUserMgr(t)
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
@@ -810,13 +810,13 @@ func TestSetInboundAccessTags_ConcurrentAccessSafe(t *testing.T) {
 		"uuid":         "u-conc",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://100.64.0.2:1080#Conc",
-		"access_tags":  []string{"t1"},
+		"groups":       []string{"t1"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "u1", Password: "pw", InboundTags: []string{"t1"}})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "u2", Password: "pw", InboundTags: []string{"t2"}})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "u1", Password: "pw", TargetGroup: "t1"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "u2", Password: "pw", TargetGroup: "t2"})
 
 	var wg sync.WaitGroup
 	tagSets := [][]string{{"t1"}, {"t2"}, {"t1", "t2"}, nil}
@@ -825,12 +825,12 @@ func TestSetInboundAccessTags_ConcurrentAccessSafe(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			for i := 0; i < 15; i++ {
-				_ = c.SetInboundAccessTags("chain-conc", tagSets[(id+i)%len(tagSets)])
+				_ = c.SetInboundGroups("chain-conc", tagSets[(id+i)%len(tagSets)])
 				meta, ok := c.GetInboundMeta("chain-conc")
 				if !ok || meta.InboundType != contracts.InboundTypeChain {
 					t.Errorf("unexpected meta during concurrent read: %+v, ok=%v", meta, ok)
 				}
-				_ = slices.Clone(meta.AccessTags)
+				_ = slices.Clone(meta.Groups)
 				_, _ = c.GetUserSubscriptions(contracts.SubscriptionRequest{
 					User: contracts.UserSpec{Username: "u1"},
 					Host: "edge.example.com",
@@ -847,7 +847,7 @@ func TestRestore_PreservesAddedUsersForRevocationAndReleasesDropped(t *testing.T
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
-	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip"}})
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip", "basic"}})
 
 	if err := c.FastAddInbound("in-keep", map[string]any{
 		"protocol":     "vmess",
@@ -855,7 +855,7 @@ func TestRestore_PreservesAddedUsersForRevocationAndReleasesDropped(t *testing.T
 		"uuid":         "u-keep",
 		"inbound_type": "chain",
 		"chain_uri":    "socks5://100.64.0.2:1080#Keep",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound in-keep: %v", err)
 	}
@@ -868,8 +868,8 @@ func TestRestore_PreservesAddedUsersForRevocationAndReleasesDropped(t *testing.T
 	}
 
 	for _, req := range []usermanager.AddUserRequest{
-		{Username: "alice", Password: "pw", TargetGroup: "vip", InboundTags: []string{"vip"}},
-		{Username: "carol", Password: "pw", TargetGroup: "vip", InboundTags: []string{"vip"}},
+		{Username: "alice", Password: "pw", TargetGroup: "vip"},
+		{Username: "carol", Password: "pw", TargetGroup: "vip"},
 	} {
 		if err := um.AddUser(req); err != nil {
 			t.Fatalf("AddUser(%s): %v", req.Username, err)
@@ -884,10 +884,10 @@ func TestRestore_PreservesAddedUsersForRevocationAndReleasesDropped(t *testing.T
 		t.Fatal("expected initial rules on in-drop")
 	}
 
-	// Revoke alice's tag without firing handleUserEvent, and remove in-drop from store
+	// Move alice to "basic" without firing handleUserEvent, and remove in-drop from store
 	// to simulate restart/reload against updated store state.
-	if err := um.SetUserInboundTags("alice", nil); err != nil {
-		t.Fatalf("SetUserInboundTags: %v", err)
+	if err := um.SetUserGroup("alice", "basic"); err != nil {
+		t.Fatalf("SetUserGroup: %v", err)
 	}
 	if err := c.storeMgr.InboundStore().Delete("in-drop"); err != nil {
 		t.Fatalf("Delete in-drop: %v", err)

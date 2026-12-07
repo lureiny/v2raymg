@@ -61,12 +61,12 @@ type MihomoInbound struct {
 	addedUsers   map[string]struct{}
 
 	// metaMu guards chain-proxy and two-layer visibility metadata.
-	// accessTags can be mutated at runtime via SetInboundAccessTags while
+	// groups can be mutated at runtime via SetInboundGroups while
 	// concurrent event/reconcile/subscription paths read it.
 	metaMu           sync.RWMutex
 	removed          atomic.Bool
 	inboundType      contracts.InboundType
-	accessTags       []string
+	groups           []string
 	chainOutboundURI string
 	remark           string
 	chainRef         *contracts.ChainRef
@@ -390,18 +390,18 @@ func populateProtocolExtra(dst map[string]any, pp *protocolparams.ProtocolParams
 	}
 }
 
-// GetAccessTags returns a defensive copy of the inbound's Layer 2 access tags.
-func (i *MihomoInbound) GetAccessTags() []string {
+// GetGroups returns a defensive copy of the inbound's Layer 2 visibility groups.
+func (i *MihomoInbound) GetGroups() []string {
 	i.metaMu.RLock()
 	defer i.metaMu.RUnlock()
-	return slices.Clone(i.accessTags)
+	return slices.Clone(i.groups)
 }
 
-// SetAccessTags atomically replaces the inbound's Layer 2 access tags.
-func (i *MihomoInbound) SetAccessTags(tags []string) {
+// SetGroups atomically replaces the inbound's Layer 2 visibility groups.
+func (i *MihomoInbound) SetGroups(groups []string) {
 	i.metaMu.Lock()
 	defer i.metaMu.Unlock()
-	i.accessTags = slices.Clone(tags)
+	i.groups = slices.Clone(groups)
 }
 
 // GetChainOutboundURI returns the backend chain proxy URI (empty for direct inbounds).
@@ -438,7 +438,7 @@ func (i *MihomoInbound) SetChainRef(ref *contracts.ChainRef) {
 }
 
 // Meta returns a snapshot of the inbound's chain and visibility metadata with a
-// cloned AccessTags slice and ChainRef.
+// cloned Groups slice and ChainRef.
 func (i *MihomoInbound) Meta() contracts.InboundMeta {
 	i.metaMu.RLock()
 	defer i.metaMu.RUnlock()
@@ -448,7 +448,7 @@ func (i *MihomoInbound) Meta() contracts.InboundMeta {
 	}
 	return contracts.InboundMeta{
 		InboundType:      t,
-		AccessTags:       slices.Clone(i.accessTags),
+		Groups:           slices.Clone(i.groups),
 		ChainOutboundURI: i.chainOutboundURI,
 		Remark:           i.remark,
 		ChainRef:         i.chainRef.Clone(),
@@ -464,7 +464,7 @@ func (i *MihomoInbound) SetMeta(meta contracts.InboundMeta) {
 		t = contracts.InboundTypeDirect
 	}
 	i.inboundType = t
-	i.accessTags = slices.Clone(meta.AccessTags)
+	i.groups = slices.Clone(meta.Groups)
 	i.chainOutboundURI = meta.ChainOutboundURI
 	i.remark = meta.Remark
 	if t == contracts.InboundTypeChain && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {

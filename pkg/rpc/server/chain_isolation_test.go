@@ -116,10 +116,10 @@ func (c *chainContainerStub) GetInboundMeta(tag string) (contracts.InboundMeta, 
 	return m, ok
 }
 
-func (c *chainContainerStub) SetInboundAccessTags(tag string, accessTags []string) error {
+func (c *chainContainerStub) SetInboundGroups(tag string, groups []string) error {
 	c.setTagsCalls = append(c.setTagsCalls, setTagsCall{
 		tag:  tag,
-		tags: append([]string(nil), accessTags...),
+		tags: append([]string(nil), groups...),
 	})
 	if c.setTagsErr != nil {
 		return c.setTagsErr
@@ -128,7 +128,7 @@ func (c *chainContainerStub) SetInboundAccessTags(tag string, accessTags []strin
 		c.metas = make(map[string]contracts.InboundMeta)
 	}
 	meta := c.metas[tag]
-	meta.AccessTags = append([]string(nil), accessTags...)
+	meta.Groups = append([]string(nil), groups...)
 	c.metas[tag] = meta
 	return nil
 }
@@ -147,10 +147,10 @@ func (c *chainContainerStub) GetUserSubscriptions(contracts.SubscriptionRequest)
 	return c.subSpecs, nil
 }
 
-func TestMethodRspMap_ContainsSetInboundAccessTags(t *testing.T) {
-	rsp, err := newEmptyRsp("/proto.EndNodeAccess/SetInboundAccessTags")
+func TestMethodRspMap_ContainsSetInboundGroups(t *testing.T) {
+	rsp, err := newEmptyRsp("/proto.EndNodeAccess/SetInboundGroups")
 	require.NoError(t, err)
-	require.NotNil(t, rsp, "SetInboundAccessTags must be registered in methodRspMap")
+	require.NotNil(t, rsp, "SetInboundGroups must be registered in methodRspMap")
 	_, isInboundOp := rsp.(*proto.InboundOpRsp)
 	assert.True(t, isInboundOp, "expected *proto.InboundOpRsp, got %T", rsp)
 }
@@ -344,7 +344,7 @@ func TestFastAddInbound_PreCertValidationAndMetadata(t *testing.T) {
 			Domain:             "ok.example.com",
 			Security:           "tls",
 			ChainUri:           "socks5://user:pass@127.0.0.1:7890#home-relay",
-			AccessTags:         []string{" vip ", "hk", "vip", ""},
+			Groups:             []string{" vip ", "hk", "vip", ""},
 		})
 		require.NoError(t, err)
 		assert.Equal(t, int32(0), rsp.Code, "unexpected error: %s", rsp.Msg)
@@ -353,7 +353,7 @@ func TestFastAddInbound_PreCertValidationAndMetadata(t *testing.T) {
 		assert.Equal(t, 12+8, len(xray.lastTag), "expected vless-chain-<8hex>, got %q", xray.lastTag)
 		assert.Equal(t, "chain", xray.lastParams["inbound_type"])
 		assert.Equal(t, "socks5://user:pass@127.0.0.1:7890#home-relay", xray.lastParams["chain_uri"])
-		assert.Equal(t, []string{"hk", "vip"}, xray.lastParams["access_tags"])
+		assert.Equal(t, []string{"hk", "vip"}, xray.lastParams["groups"])
 		assert.Equal(t, "home-relay", xray.lastParams["remark"])
 		assert.Equal(t, "127.0.0.1", xray.lastParams["listen"])
 	})
@@ -444,13 +444,13 @@ func TestListInbound_EnrichesMetaAndRedactsChainURI(t *testing.T) {
 		metas: map[string]contracts.InboundMeta{
 			"chain-1": {
 				InboundType:      contracts.InboundTypeChain,
-				AccessTags:       []string{"hk", "vip"},
+				Groups:           []string{"hk", "vip"},
 				ChainOutboundURI: "socks5://alice:super-secret@203.0.113.10:1080#hk-home",
 				Remark:           "HK Home",
 			},
 			"direct-1": {
 				InboundType: contracts.InboundTypeDirect,
-				AccessTags:  []string{"std"},
+				Groups:      []string{"std"},
 			},
 		},
 	}
@@ -475,14 +475,14 @@ func TestListInbound_EnrichesMetaAndRedactsChainURI(t *testing.T) {
 	chainInfo := rsp.Inbounds[1]
 	assert.Equal(t, "chain-1", chainInfo.GetName())
 	assert.Equal(t, "chain", chainInfo.GetInboundType())
-	assert.Equal(t, []string{"hk", "vip"}, chainInfo.GetAccessTags())
+	assert.Equal(t, []string{"hk", "vip"}, chainInfo.GetGroups())
 	assert.Equal(t, "HK Home", chainInfo.GetRemark())
 	assert.Equal(t, "socks5", chainInfo.GetChainProtocol())
 	assert.Equal(t, "203.0.113.10:1080", chainInfo.GetChainTarget())
 	assert.NotContains(t, chainInfo.String(), "super-secret")
 }
 
-func TestSetInboundAccessTags(t *testing.T) {
+func TestSetInboundGroups(t *testing.T) {
 	xray := &chainContainerStub{
 		captureContainer: captureContainer{kind: contracts.ContainerXray},
 	}
@@ -492,29 +492,29 @@ func TestSetInboundAccessTags(t *testing.T) {
 	mgr.SetForTest(contracts.ContainerSnell, plain)
 	srv := &EndNodeServer{containerMgr: mgr}
 
-	// Missing container / name / invalid tag
-	rsp, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{Name: "t1"})
+	// Missing container / name / invalid group
+	rsp, err := srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{Name: "t1"})
 	require.NoError(t, err)
 	assert.NotEqual(t, int32(0), rsp.Code)
 
-	rsp, err = srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{Container: "xray"})
+	rsp, err = srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{Container: "xray"})
 	require.NoError(t, err)
 	assert.NotEqual(t, int32(0), rsp.Code)
 
-	rsp, err = srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{Container: "xray", Name: "t1", AccessTags: []string{"bad,tag"}})
+	rsp, err = srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{Container: "xray", Name: "t1", Groups: []string{"bad,tag"}})
 	require.NoError(t, err)
 	assert.NotEqual(t, int32(0), rsp.Code)
 
-	// Container without InboundTagUpdater
-	rsp, err = srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{Container: "snell", Name: "snell-default", AccessTags: []string{"vip"}})
+	// Container without InboundGroupUpdater
+	rsp, err = srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{Container: "snell", Name: "snell-default", Groups: []string{"vip"}})
 	require.NoError(t, err)
 	assert.NotEqual(t, int32(0), rsp.Code)
 
-	// Normalizes and forwards to InboundTagUpdater
-	rsp, err = srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
-		Container:  "xray",
-		Name:       "t1",
-		AccessTags: []string{" vip ", "hk", "vip", ""},
+	// Normalizes and forwards to InboundGroupUpdater
+	rsp, err = srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{
+		Container: "xray",
+		Name:      "t1",
+		Groups:    []string{" vip ", "hk", "vip", ""},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), rsp.Code)
@@ -522,14 +522,14 @@ func TestSetInboundAccessTags(t *testing.T) {
 	assert.Equal(t, "t1", xray.setTagsCalls[0].tag)
 	assert.Equal(t, []string{"hk", "vip"}, xray.setTagsCalls[0].tags)
 
-	// Empty clears tags
-	rsp, err = srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
+	// Empty clears groups
+	rsp, err = srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{
 		Container: "xray",
 		Name:      "t1",
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), rsp.Code)
-	assert.Empty(t, xray.metas["t1"].AccessTags)
+	assert.Empty(t, xray.metas["t1"].Groups)
 }
 
 func TestGetContainers_IncludesContainerInfos(t *testing.T) {
@@ -576,22 +576,20 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 		subMgr:       subMgr,
 	}
 
-	// 1. AddUsers: atomic single event with Role, Group, InboundTags
+	// 1. AddUsers: atomic single event with Role and Group
 	addRsp, err := srv.AddUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
 			{
-				Name:        "alice",
-				Passwd:      "pw1",
-				Role:        "admin",
-				Group:       "default",
-				InboundTags: []string{" vip ", "hk", "vip"},
+				Name:   "alice",
+				Passwd: "pw1",
+				Role:   "admin",
+				Group:  "default",
 			},
 			{
-				Name:        "hidden",
-				Passwd:      "pw2",
-				Role:        "normal",
-				Group:       "other-group",
-				InboundTags: []string{"hk"},
+				Name:   "hidden",
+				Passwd: "pw2",
+				Role:   "normal",
+				Group:  "other-group",
 			},
 		},
 	})
@@ -616,39 +614,38 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	assert.Equal(t, usermanager.UserEventAdd, events[0].Type)
 	assert.Equal(t, "admin", events[0].User.Role)
 	assert.Equal(t, "default", events[0].User.TargetGroup)
-	assert.Equal(t, []string{"hk", "vip"}, events[0].User.InboundTags)
 
-	// 2. UpdateUsers: UpdateInboundTags=false keeps tags intact; UpdateInboundTags=true replaces/clears
+	// 2. UpdateUsers: empty Group keeps group intact; non-empty Group replaces it
 	updRsp, err := srv.UpdateUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
-			{Name: "alice", Role: "normal", UpdateInboundTags: false},
+			{Name: "alice", Role: "normal"},
 		},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, updRsp.Msg)
 	uAlice, err := um.GetUser("alice")
 	require.NoError(t, err)
-	assert.Equal(t, []string{"hk", "vip"}, uAlice.InboundTags)
+	assert.Equal(t, "default", uAlice.TargetGroup)
 
 	updRsp, err = srv.UpdateUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
-			{Name: "alice", UpdateInboundTags: true, InboundTags: []string{"jp"}},
+			{Name: "alice", Group: "vip"},
 		},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, updRsp.Msg)
 	uAlice, _ = um.GetUser("alice")
-	assert.Equal(t, []string{"jp"}, uAlice.InboundTags)
+	assert.Equal(t, "vip", uAlice.TargetGroup)
 
 	updRsp, err = srv.UpdateUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
-			{Name: "alice", UpdateInboundTags: true, InboundTags: nil},
+			{Name: "alice", Group: "default"},
 		},
 	})
 	require.NoError(t, err)
 	assert.Empty(t, updRsp.Msg)
 	uAlice, _ = um.GetUser("alice")
-	assert.Empty(t, uAlice.InboundTags)
+	assert.Equal(t, "default", uAlice.TargetGroup)
 
 	// 3. GetProfile: hidden user returns basic fields with nil Inbounds; visible user gets Inbounds
 	profHidden, err := srv.GetProfile(context.Background(), &proto.GetProfileReq{Username: "hidden"})
@@ -672,14 +669,13 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	assert.Empty(t, subRsp.GetMsg())
 	assert.Nil(t, subRsp.GetUris())
 
-	// 5. Cluster sync conversion roundtrip preserves InboundTags & sets UpdateInboundTags=true
+	// 5. Cluster sync conversion roundtrip preserves TargetGroup
 	uHidden, _ := um.GetUser("hidden")
 	syncProto := userToProtoClusterUserSync(uHidden)
 	require.NotNil(t, syncProto.GetUser())
-	assert.True(t, syncProto.GetUser().GetUpdateInboundTags())
-	assert.Equal(t, []string{"hk"}, syncProto.GetUser().GetInboundTags())
+	assert.Equal(t, "other-group", syncProto.GetUser().GetGroup())
 	roundTrip := protoClusterUserSyncToUser(syncProto)
-	assert.Equal(t, []string{"hk"}, roundTrip.InboundTags)
+	assert.Equal(t, "other-group", roundTrip.TargetGroup)
 }
 
 type stubInboundStore struct {
@@ -927,7 +923,7 @@ func TestFastAddInbound_ModeAReEnableAndListenAddrLock(t *testing.T) {
 		Tag:                "hysteria-default",
 		Domain:             "hy2.example.com",
 		InboundType:        "direct",
-		AccessTags:         []string{"vip"},
+		Groups:             []string{"vip"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), rsp.Code, "disabled hysteria-default should be re-enableable: %s", rsp.Msg)
@@ -1024,20 +1020,20 @@ func TestUpdateUsers_ErrorReturnsNonZeroCode(t *testing.T) {
 	assert.NotEqual(t, int32(0), rsp.GetCode(), "UpdateUsers must set non-zero Code on error")
 	assert.NotEmpty(t, rsp.GetMsg())
 
-	// Also verify invalid inbound_tags returns non-zero Code even for an existing user.
+	// Also verify invalid/whitespace group returns non-zero Code even for an existing user.
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw"}))
 	rsp2, err := srv.UpdateUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
-			{Name: "alice", UpdateInboundTags: true, InboundTags: []string{"bad,tag"}},
+			{Name: "alice", Group: "   "},
 		},
 	})
 	require.NoError(t, err)
-	assert.NotEqual(t, int32(0), rsp2.GetCode(), "UpdateUsers must set non-zero Code on invalid inbound_tags")
+	assert.NotEqual(t, int32(0), rsp2.GetCode(), "UpdateUsers must set non-zero Code on whitespace group")
 	assert.NotEmpty(t, rsp2.GetMsg())
 }
 
 func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
-	ngs := newTestNGStore("vip")
+	ngs := newTestNGStore("vip", "basic")
 	fm := &chainForwardMgrStub{
 		rules: []*forward.ForwardRule{
 			{Username: "alice", InboundTag: "direct-pub", ContainerType: contracts.ContainerXray, ListenPort: 10001},
@@ -1050,15 +1046,14 @@ func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
-		TargetGroup: "vip",
-		InboundTags: nil, // lacks "vip" tag even though stale forward rule still exists in fm
+		TargetGroup: "basic", // L1 OK, blocked on chain-vip (groups=["vip"])
 	}))
 
 	xray := &chainContainerStub{
 		captureContainer: captureContainer{kind: contracts.ContainerXray},
 		metas: map[string]contracts.InboundMeta{
-			"direct-pub": {InboundType: contracts.InboundTypeDirect, AccessTags: nil},
-			"chain-vip":  {InboundType: contracts.InboundTypeChain, AccessTags: []string{"vip"}},
+			"direct-pub": {InboundType: contracts.InboundTypeDirect, Groups: nil},
+			"chain-vip":  {InboundType: contracts.InboundTypeChain, Groups: []string{"vip"}},
 		},
 	}
 	mgr := container.NewContainerMgr(nil, container.BuildOptions{})
@@ -1075,8 +1070,8 @@ func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
 	require.Len(t, prof.GetInbounds(), 1, "GetProfile must synchronously exclude Layer-2 unauthorized inbound")
 	assert.Equal(t, "direct-pub", prof.GetInbounds()[0].GetTag())
 
-	// Granting "vip" immediately exposes chain-vip in GetProfile.
-	require.NoError(t, um.SetUserInboundTags("alice", []string{"vip"}))
+	// Moving alice to "vip" immediately exposes chain-vip in GetProfile.
+	require.NoError(t, um.SetUserGroup("alice", "vip"))
 	prof2, err := srv.GetProfile(context.Background(), &proto.GetProfileReq{Username: "alice"})
 	require.NoError(t, err)
 	assert.Len(t, prof2.GetInbounds(), 2)
@@ -1135,7 +1130,7 @@ func TestFastAddInbound_CorruptStoreFailClosedAndCrossContainerRace(t *testing.T
 		Tag:           "hysteria-default",
 		ContainerType: string(contracts.ContainerHysteria),
 		NativeJSON:    []byte(`{"enabled":false,"port":9443}`),
-		AccessTags:    []string{"vip"},
+		Groups:        []string{"vip"},
 	}))
 	_, err = sm.DB().DB().Exec(`UPDATE inbounds SET access_tags = '{corrupt' WHERE tag = 'hysteria-default'`)
 	require.NoError(t, err)

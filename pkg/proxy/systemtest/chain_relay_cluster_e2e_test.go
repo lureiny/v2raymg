@@ -44,7 +44,7 @@ type crInboundSummaryView struct {
 	Container     string          `json:"container"`
 	Name          string          `json:"name"`
 	InboundType   string          `json:"inbound_type,omitempty"`
-	AccessTags    []string        `json:"access_tags,omitempty"`
+	Groups        []string        `json:"groups,omitempty"`
 	Remark        string          `json:"remark,omitempty"`
 	ChainProtocol string          `json:"chain_protocol,omitempty"`
 	ChainTarget   string          `json:"chain_target,omitempty"`
@@ -56,7 +56,7 @@ type crInboundDetailView struct {
 	Name          string          `json:"name"`
 	Port          int             `json:"port"`
 	InboundType   string          `json:"inbound_type,omitempty"`
-	AccessTags    []string        `json:"access_tags,omitempty"`
+	Groups        []string        `json:"groups,omitempty"`
 	Remark        string          `json:"remark,omitempty"`
 	ChainProtocol string          `json:"chain_protocol,omitempty"`
 	ChainTarget   string          `json:"chain_target,omitempty"`

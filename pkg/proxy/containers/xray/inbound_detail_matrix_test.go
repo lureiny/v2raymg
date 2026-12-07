@@ -23,7 +23,7 @@ type xrayMatrixCase struct {
 	wantTransport     contracts.Transport
 	wantSecurity      contracts.Security
 	wantInboundType   contracts.InboundType
-	wantAccessTags    []string
+	wantGroups        []string
 	wantRemark        string
 	wantChainProtocol string
 	wantChainTarget   string
@@ -67,7 +67,7 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 				"server_name":     "vless-tls.example.com",
 				"certificateFile": certFile,
 				"keyFile":         keyFile,
-				"access_tags":     []string{"vip"},
+				"groups":          []string{"vip"},
 				"remark":          "VLESS TCP TLS",
 			},
 			wantProtocol:     contracts.ProtocolVLess,
@@ -75,7 +75,7 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 			wantTransport:    contracts.TransportTCP,
 			wantSecurity:     contracts.SecurityTLS,
 			wantInboundType:  contracts.InboundTypeDirect,
-			wantAccessTags:   []string{"vip"},
+			wantGroups:       []string{"vip"},
 			wantRemark:       "VLESS TCP TLS",
 			wantExtKeys:      map[string]any{"server_name": "vless-tls.example.com", "cert_source": "file"},
 			secretStrings:    []string{vlessUUID},
@@ -339,14 +339,14 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 				"keyFile":         keyFile,
 				"inbound_type":    "chain",
 				"chain_uri":       chainURI,
-				"access_tags":     []string{"vip", "team-a"},
+				"groups":          []string{"vip", "team-a"},
 			},
 			wantProtocol:      contracts.ProtocolVLess,
 			wantListenAddr:    "127.0.0.1",
 			wantTransport:     contracts.TransportTCP,
 			wantSecurity:      contracts.SecurityTLS,
 			wantInboundType:   contracts.InboundTypeChain,
-			wantAccessTags:    []string{"team-a", "vip"},
+			wantGroups:        []string{"team-a", "vip"},
 			wantRemark:        "XrayChain",
 			wantChainProtocol: "socks5",
 			wantChainTarget:   "127.0.0.1:1080",
@@ -953,14 +953,14 @@ func TestXrayInboundDetail_AddInboundNativeAndRestore(t *testing.T) {
 				"keyFile":         keyFile,
 				"inbound_type":    "chain",
 				"chain_uri":       chainURI,
-				"access_tags":     []string{"vip"},
+				"groups":          []string{"vip"},
 			},
 			wantProtocol:      contracts.ProtocolVMess,
 			wantListenAddr:    "127.0.0.1",
 			wantTransport:     contracts.TransportWS,
 			wantSecurity:      contracts.SecurityTLS,
 			wantInboundType:   contracts.InboundTypeChain,
-			wantAccessTags:    []string{"vip"},
+			wantGroups:        []string{"vip"},
 			wantRemark:        "RestoredChain",
 			wantChainProtocol: "socks5",
 			wantChainTarget:   "127.0.0.1:2080",
@@ -1117,7 +1117,7 @@ func verifyXrayInboundDetail(t *testing.T, exec *Executor, tc xrayMatrixCase) {
 	assert.Equal(t, tc.wantTransport, detail.Transport)
 	assert.Equal(t, tc.wantSecurity, detail.Security)
 	assert.Equal(t, tc.wantInboundType, detail.InboundType)
-	assert.Equal(t, tc.wantAccessTags, detail.AccessTags)
+	assert.Equal(t, tc.wantGroups, detail.Groups)
 	assert.Equal(t, tc.wantRemark, detail.Remark)
 	assert.Equal(t, tc.wantChainProtocol, detail.ChainProtocol)
 	assert.Equal(t, tc.wantChainTarget, detail.ChainTarget)

@@ -13,7 +13,7 @@ const (
 	FastAddInbound = "api/inbound/fast"
 	Inbound        = "api/inbound"
 	Inbounds       = "api/inbounds"
-	InboundsTags   = "api/inbounds/tags"
+	InboundsGroups = "api/inbounds/groups"
 
 	CopyUserBetweenNodes = "api/copyUserBetweenNodes"
 	User                 = "api/user"

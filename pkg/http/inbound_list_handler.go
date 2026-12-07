@@ -15,7 +15,7 @@ import (
 const inboundListHelp = `GET /api/inbounds
 	列出所有节点的所有 inbound（跨 xray/snell/hysteria/mihomo container）
 	query: target（默认当前节点）
-	返回: [{"container":"xray","name":"tag1","inbound_type":"direct|chain","access_tags":[...],"remark":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}, ...]`
+	返回: [{"container":"xray","name":"tag1","inbound_type":"direct|chain","groups":[...],"remark":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}, ...]`
 
 // InboundListReq is the request payload for GET /api/inbounds and MCP tool list_inbounds.
 type InboundListReq struct {
@@ -154,29 +154,29 @@ func (handler *InboundDeleteByNameHandler) help() string {
 	return inboundDeleteByNameHelp
 }
 
-const inboundSetTagsHelp = `PUT /api/inbounds/tags
-	更新指定 inbound 的 Layer 2 访问控制标签 (access_tags)
-	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "access_tags": ["tag1", "tag2"]}`
+const inboundSetGroupsHelp = `PUT /api/inbounds/groups
+	更新指定 inbound 的 Layer 2 允许分组列表 (groups)
+	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "groups": ["vip", "hk"]}`
 
-// SetInboundTagsReq is the request payload for PUT /api/inbounds/tags and MCP tool set_inbound_tags.
-type SetInboundTagsReq struct {
-	Target     string   `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
-	Container  string   `json:"container" jsonschema:"Container type owning the inbound: 'xray', 'snell', 'hysteria', or 'mihomo' (required)"`
-	Name       string   `json:"name" jsonschema:"Inbound tag/name to update (required)"`
-	AccessTags []string `json:"access_tags,omitempty" jsonschema:"Layer 2 access tags controlling which users can access this inbound (empty clears tags so inbound is unrestricted)"`
+// SetInboundGroupsReq is the request payload for PUT /api/inbounds/groups and MCP tool set_inbound_groups.
+type SetInboundGroupsReq struct {
+	Target    string   `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
+	Container string   `json:"container" jsonschema:"Container type owning the inbound: 'xray', 'snell', 'hysteria', or 'mihomo' (required)"`
+	Name      string   `json:"name" jsonschema:"Inbound tag/name to update (required)"`
+	Groups    []string `json:"groups,omitempty" jsonschema:"Layer 2 allowed user groups matching user.group (empty clears restrictions so inbound inherits node groups)"`
 }
 
-func (s *HttpServer) inboundSetTagsEndpoint() Endpoint[SetInboundTagsReq, map[string]any] {
-	return Endpoint[SetInboundTagsReq, map[string]any]{
+func (s *HttpServer) inboundSetGroupsEndpoint() Endpoint[SetInboundGroupsReq, map[string]any] {
+	return Endpoint[SetInboundGroupsReq, map[string]any]{
 		Method:         "PUT",
-		Path:           "/inbounds/tags",
+		Path:           "/inbounds/groups",
 		Scope:          ScopeAdmin,
-		Help:           inboundSetTagsHelp,
-		MCPName:        "set_inbound_tags",
-		MCPDescription: "Replace Layer 2 access_tags on an existing inbound across target cluster node(s). Pass an empty access_tags array to clear restrictions so all visible users can access the inbound. Target defaults to the local node when omitted.",
+		Help:           inboundSetGroupsHelp,
+		MCPName:        "set_inbound_groups",
+		MCPDescription: "Replace Layer 2 allowed user groups on an existing inbound across target cluster node(s). Pass an empty groups array to clear restrictions so all L1-visible users can access the inbound. Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
-		Execute: func(ctx context.Context, caller Caller, req SetInboundTagsReq) (map[string]any, error) {
+		Execute: func(ctx context.Context, caller Caller, req SetInboundGroupsReq) (map[string]any, error) {
 			containerType := strings.TrimSpace(req.Container)
 			if containerType == "" {
 				return nil, NewEndpointErr(400, "container is required")
@@ -185,9 +185,9 @@ func (s *HttpServer) inboundSetTagsEndpoint() Endpoint[SetInboundTagsReq, map[st
 			if name == "" {
 				return nil, NewEndpointErr(400, "name is required")
 			}
-			tags, err := contracts.NormalizeAccessTags(req.AccessTags)
+			groups, err := contracts.NormalizeGroups(req.Groups)
 			if err != nil {
-				return nil, NewEndpointErr(400, fmt.Sprintf("invalid access_tags: %v", err))
+				return nil, NewEndpointErr(400, fmt.Sprintf("invalid groups: %v", err))
 			}
 
 			req.Target = resolveTarget(req.Target, s.Name)
@@ -201,17 +201,17 @@ func (s *HttpServer) inboundSetTagsEndpoint() Endpoint[SetInboundTagsReq, map[st
 			}
 			_, failedList, _ := rpcClient.ReqToMultiEndNodeServer(
 				ctx,
-				client.SetInboundAccessTagsReqType,
-				&proto.SetInboundAccessTagsReq{
-					Container:  containerType,
-					Name:       name,
-					AccessTags: tags,
+				client.SetInboundGroupsReqType,
+				&proto.SetInboundGroupsReq{
+					Container: containerType,
+					Name:      name,
+					Groups:    groups,
 				},
 				s.GetClusterToken(),
 			)
 			if len(failedList) != 0 {
 				errMsg := joinFailedList(failedList)
-				log.Errorf("Err=%s|OpType=setInboundAccessTags|Target=%s|Container=%s|Name=%s", errMsg, req.Target, containerType, name)
+				log.Errorf("Err=%s|OpType=setInboundGroups|Target=%s|Container=%s|Name=%s", errMsg, req.Target, containerType, name)
 				return nil, NewEndpointErr(500, errMsg)
 			}
 			return map[string]any{"code": 0, "msg": "ok"}, nil
@@ -219,19 +219,19 @@ func (s *HttpServer) inboundSetTagsEndpoint() Endpoint[SetInboundTagsReq, map[st
 	}
 }
 
-// InboundSetTagsHandler PUT /inbounds/tags — 更新 inbound 的 access_tags
-type InboundSetTagsHandler struct{ HttpHandlerImp }
+// InboundSetGroupsHandler PUT /inbounds/groups — 更新 inbound 的 groups
+type InboundSetGroupsHandler struct{ HttpHandlerImp }
 
-func (handler *InboundSetTagsHandler) handlerFunc(c *gin.Context) {
-	endpointHandlerFunc(handler.getHttpServer().inboundSetTagsEndpoint())(c)
+func (handler *InboundSetGroupsHandler) handlerFunc(c *gin.Context) {
+	endpointHandlerFunc(handler.getHttpServer().inboundSetGroupsEndpoint())(c)
 }
 
-func (handler *InboundSetTagsHandler) getHandlers() []gin.HandlerFunc {
+func (handler *InboundSetGroupsHandler) getHandlers() []gin.HandlerFunc {
 	return []gin.HandlerFunc{handler.handlerFunc}
 }
 
-func (handler *InboundSetTagsHandler) getRelativePath() string { return "/inbounds/tags" }
+func (handler *InboundSetGroupsHandler) getRelativePath() string { return "/inbounds/groups" }
 
-func (handler *InboundSetTagsHandler) help() string {
-	return inboundSetTagsHelp
+func (handler *InboundSetGroupsHandler) help() string {
+	return inboundSetGroupsHelp
 }

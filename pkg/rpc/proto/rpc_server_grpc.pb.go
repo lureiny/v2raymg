@@ -42,7 +42,7 @@ const (
 	EndNodeAccess_GetInbound_FullMethodName           = "/proto.EndNodeAccess/GetInbound"
 	EndNodeAccess_ListInbound_FullMethodName          = "/proto.EndNodeAccess/ListInbound"
 	EndNodeAccess_DeleteInboundByName_FullMethodName  = "/proto.EndNodeAccess/DeleteInboundByName"
-	EndNodeAccess_SetInboundAccessTags_FullMethodName = "/proto.EndNodeAccess/SetInboundAccessTags"
+	EndNodeAccess_SetInboundGroups_FullMethodName     = "/proto.EndNodeAccess/SetInboundGroups"
 	EndNodeAccess_UpdateProxy_FullMethodName          = "/proto.EndNodeAccess/UpdateProxy"
 	EndNodeAccess_AddAdaptiveConfig_FullMethodName    = "/proto.EndNodeAccess/AddAdaptiveConfig"
 	EndNodeAccess_DeleteAdaptiveConfig_FullMethodName = "/proto.EndNodeAccess/DeleteAdaptiveConfig"
@@ -94,7 +94,7 @@ type EndNodeAccessClient interface {
 	GetInbound(ctx context.Context, in *GetInboundReq, opts ...grpc.CallOption) (*GetInboundRsp, error)
 	ListInbound(ctx context.Context, in *ListInboundReq, opts ...grpc.CallOption) (*ListInboundRsp, error)
 	DeleteInboundByName(ctx context.Context, in *DeleteInboundByNameReq, opts ...grpc.CallOption) (*InboundOpRsp, error)
-	SetInboundAccessTags(ctx context.Context, in *SetInboundAccessTagsReq, opts ...grpc.CallOption) (*InboundOpRsp, error)
+	SetInboundGroups(ctx context.Context, in *SetInboundGroupsReq, opts ...grpc.CallOption) (*InboundOpRsp, error)
 	// proxy
 	UpdateProxy(ctx context.Context, in *UpdateProxyReq, opts ...grpc.CallOption) (*UpdateProxyRsp, error)
 	AddAdaptiveConfig(ctx context.Context, in *AdaptiveOpReq, opts ...grpc.CallOption) (*AdaptiveRsp, error)
@@ -361,10 +361,10 @@ func (c *endNodeAccessClient) DeleteInboundByName(ctx context.Context, in *Delet
 	return out, nil
 }
 
-func (c *endNodeAccessClient) SetInboundAccessTags(ctx context.Context, in *SetInboundAccessTagsReq, opts ...grpc.CallOption) (*InboundOpRsp, error) {
+func (c *endNodeAccessClient) SetInboundGroups(ctx context.Context, in *SetInboundGroupsReq, opts ...grpc.CallOption) (*InboundOpRsp, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(InboundOpRsp)
-	err := c.cc.Invoke(ctx, EndNodeAccess_SetInboundAccessTags_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, EndNodeAccess_SetInboundGroups_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -591,7 +591,7 @@ type EndNodeAccessServer interface {
 	GetInbound(context.Context, *GetInboundReq) (*GetInboundRsp, error)
 	ListInbound(context.Context, *ListInboundReq) (*ListInboundRsp, error)
 	DeleteInboundByName(context.Context, *DeleteInboundByNameReq) (*InboundOpRsp, error)
-	SetInboundAccessTags(context.Context, *SetInboundAccessTagsReq) (*InboundOpRsp, error)
+	SetInboundGroups(context.Context, *SetInboundGroupsReq) (*InboundOpRsp, error)
 	// proxy
 	UpdateProxy(context.Context, *UpdateProxyReq) (*UpdateProxyRsp, error)
 	AddAdaptiveConfig(context.Context, *AdaptiveOpReq) (*AdaptiveRsp, error)
@@ -697,8 +697,8 @@ func (UnimplementedEndNodeAccessServer) ListInbound(context.Context, *ListInboun
 func (UnimplementedEndNodeAccessServer) DeleteInboundByName(context.Context, *DeleteInboundByNameReq) (*InboundOpRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DeleteInboundByName not implemented")
 }
-func (UnimplementedEndNodeAccessServer) SetInboundAccessTags(context.Context, *SetInboundAccessTagsReq) (*InboundOpRsp, error) {
-	return nil, status.Errorf(codes.Unimplemented, "method SetInboundAccessTags not implemented")
+func (UnimplementedEndNodeAccessServer) SetInboundGroups(context.Context, *SetInboundGroupsReq) (*InboundOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetInboundGroups not implemented")
 }
 func (UnimplementedEndNodeAccessServer) UpdateProxy(context.Context, *UpdateProxyReq) (*UpdateProxyRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method UpdateProxy not implemented")
@@ -1192,20 +1192,20 @@ func _EndNodeAccess_DeleteInboundByName_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
-func _EndNodeAccess_SetInboundAccessTags_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(SetInboundAccessTagsReq)
+func _EndNodeAccess_SetInboundGroups_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetInboundGroupsReq)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(EndNodeAccessServer).SetInboundAccessTags(ctx, in)
+		return srv.(EndNodeAccessServer).SetInboundGroups(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: EndNodeAccess_SetInboundAccessTags_FullMethodName,
+		FullMethod: EndNodeAccess_SetInboundGroups_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(EndNodeAccessServer).SetInboundAccessTags(ctx, req.(*SetInboundAccessTagsReq))
+		return srv.(EndNodeAccessServer).SetInboundGroups(ctx, req.(*SetInboundGroupsReq))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1652,8 +1652,8 @@ var EndNodeAccess_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _EndNodeAccess_DeleteInboundByName_Handler,
 		},
 		{
-			MethodName: "SetInboundAccessTags",
-			Handler:    _EndNodeAccess_SetInboundAccessTags_Handler,
+			MethodName: "SetInboundGroups",
+			Handler:    _EndNodeAccess_SetInboundGroups_Handler,
 		},
 		{
 			MethodName: "UpdateProxy",

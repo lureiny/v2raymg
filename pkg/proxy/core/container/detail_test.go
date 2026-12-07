@@ -176,7 +176,7 @@ func TestContainerMgr_GetInboundDetail_ZeroTouchMock5thContainerAndFilter(t *tes
 			metas: map[string]contracts.InboundMeta{
 				"x-vless": {
 					InboundType:      contracts.InboundTypeChain,
-					AccessTags:       []string{"vip"},
+					Groups:           []string{"vip"},
 					ChainOutboundURI: "socks5://u:secret-pass@198.51.100.2:1080#exit",
 					Remark:           "US Exit",
 				},
@@ -213,7 +213,7 @@ func TestContainerMgr_GetInboundDetail_ZeroTouchMock5thContainerAndFilter(t *tes
 			metas: map[string]contracts.InboundMeta{
 				"sb-tuic": {
 					InboundType:      contracts.InboundTypeChain,
-					AccessTags:       []string{"sg"},
+					Groups:           []string{"sg"},
 					ChainOutboundURI: "trojan://secret-pw@198.51.100.9:443",
 					Remark:           "SingBox Chain",
 				},
@@ -374,7 +374,7 @@ func TestContainerMgr_ListInboundDetails_DeterministicSortAndMCPSanitize(t *test
 			metas: map[string]contracts.InboundMeta{
 				"zeta": {
 					InboundType:      contracts.InboundTypeChain,
-					AccessTags:       []string{"vip"},
+					Groups:           []string{"vip"},
 					ChainOutboundURI: "socks5://user:super-secret@192.0.2.50:1080#exit",
 					Remark:           "Zeta Chain",
 				},

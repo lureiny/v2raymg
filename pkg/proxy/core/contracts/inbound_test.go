@@ -77,21 +77,21 @@ func TestValidateInboundTag(t *testing.T) {
 	}
 }
 
-func TestNormalizeAccessTags(t *testing.T) {
+func TestNormalizeGroups(t *testing.T) {
 	t.Run("empty_and_whitespace", func(t *testing.T) {
 		for _, in := range [][]string{nil, {}, {"", "   ", "\t"}} {
-			got, err := contracts.NormalizeAccessTags(in)
+			got, err := contracts.NormalizeGroups(in)
 			if err != nil {
-				t.Fatalf("NormalizeAccessTags(%v) unexpected error: %v", in, err)
+				t.Fatalf("NormalizeGroups(%v) unexpected error: %v", in, err)
 			}
 			if len(got) != 0 {
-				t.Errorf("NormalizeAccessTags(%v) = %v, want empty", in, got)
+				t.Errorf("NormalizeGroups(%v) = %v, want empty", in, got)
 			}
 		}
 	})
 
 	t.Run("trim_dedup_sort", func(t *testing.T) {
-		got, err := contracts.NormalizeAccessTags([]string{" vip ", "", "home-sh", "vip", "  alpha.1_2  "})
+		got, err := contracts.NormalizeGroups([]string{" vip ", "", "home-sh", "vip", "  alpha.1_2  "})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -103,14 +103,17 @@ func TestNormalizeAccessTags(t *testing.T) {
 
 	t.Run("rejects_invalid_chars_or_length", func(t *testing.T) {
 		for _, bad := range [][]string{
-			{"good", "bad,tag"},
-			{"bad:tag"},
-			{"bad tag"},
-			{"bad\ntag"},
+			{"good", "bad,group"},
+			{"bad:group"},
+			{"bad group"},
+			{"bad\ngroup"},
 			{strings.Repeat("x", 65)},
 		} {
-			if _, err := contracts.NormalizeAccessTags(bad); err == nil {
-				t.Errorf("NormalizeAccessTags(%v) expected error, got nil", bad)
+			_, err := contracts.NormalizeGroups(bad)
+			if err == nil {
+				t.Errorf("NormalizeGroups(%v) expected error, got nil", bad)
+			} else if strings.Contains(err.Error(), "tag") {
+				t.Errorf("NormalizeGroups(%v) error %q must not reference 'tag'", bad, err.Error())
 			}
 		}
 	})

@@ -15,7 +15,7 @@ type InboundRecord struct {
 	CertDomain       string
 	NativeJSON       []byte // stored as formatted JSON bytes
 	InboundType      string
-	AccessTags       []string
+	Groups           []string
 	ChainOutboundURI string
 	Remark           string
 	ChainRefJSON     string
@@ -57,13 +57,13 @@ func (s *SQLiteInboundStore) Save(rec *InboundRecord) error {
 		inboundType = "direct"
 	}
 
-	accessTagsJSON := "[]"
-	if len(rec.AccessTags) > 0 {
-		data, err := json.Marshal(rec.AccessTags)
+	groupsJSON := "[]"
+	if len(rec.Groups) > 0 {
+		data, err := json.Marshal(rec.Groups)
 		if err != nil {
-			return fmt.Errorf("inbound_store.Save: marshal access_tags: %w", err)
+			return fmt.Errorf("inbound_store.Save: marshal groups (access_tags column): %w", err)
 		}
-		accessTagsJSON = string(data)
+		groupsJSON = string(data)
 	}
 
 	_, err = s.db.DB().Exec(`
@@ -72,7 +72,7 @@ func (s *SQLiteInboundStore) Save(rec *InboundRecord) error {
 			inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json, updated_at
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
 	`, rec.Tag, rec.ContainerType, rec.CertSource, rec.CertDomain, string(pretty),
-		inboundType, accessTagsJSON, rec.ChainOutboundURI, rec.Remark, rec.ChainRefJSON)
+		inboundType, groupsJSON, rec.ChainOutboundURI, rec.Remark, rec.ChainRefJSON)
 	if err != nil {
 		return fmt.Errorf("inbound_store.Save: %w", err)
 	}
@@ -127,16 +127,16 @@ func scanInboundRow(scanner interface{ Scan(dest ...any) error }) (*InboundRecor
 	if r.InboundType == "" {
 		r.InboundType = "direct"
 	}
-	trimmedTags := strings.TrimSpace(accessTagsStr)
-	if trimmedTags != "" && trimmedTags != "[]" {
-		var tags []string
-		if err := json.Unmarshal([]byte(trimmedTags), &tags); err != nil {
-			return nil, fmt.Errorf("corrupt access_tags for inbound %q: %w", r.Tag, err)
+	trimmedGroups := strings.TrimSpace(accessTagsStr)
+	if trimmedGroups != "" && trimmedGroups != "[]" {
+		var groups []string
+		if err := json.Unmarshal([]byte(trimmedGroups), &groups); err != nil {
+			return nil, fmt.Errorf("corrupt groups (access_tags column) for inbound %q: %w", r.Tag, err)
 		}
-		if tags == nil {
-			return nil, fmt.Errorf("corrupt access_tags for inbound %q: null is not a valid tag list", r.Tag)
+		if groups == nil {
+			return nil, fmt.Errorf("corrupt groups (access_tags column) for inbound %q: null is not a valid group list", r.Tag)
 		}
-		r.AccessTags = tags
+		r.Groups = groups
 	}
 	return &r, nil
 }

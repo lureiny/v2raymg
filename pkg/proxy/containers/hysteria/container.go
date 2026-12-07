@@ -48,9 +48,9 @@ type HysteriaContainer struct {
 	storeMgr      *store.StoreManager
 	certReader    CertReader
 	certMgr       certIssuer // triggers cert issuance if not found
-	// mu guards addedUsers, inboundEnabled, accessTags, and remark against
+	// mu guards addedUsers, inboundEnabled, groups, and remark against
 	// concurrent access between the user-event handler goroutine, reconcile loop,
-	// and runtime metadata/tag updates. Held only around map/field reads/writes —
+	// and runtime metadata/group updates. Held only around map/field reads/writes —
 	// never while calling userMgr or store methods.
 	mu sync.Mutex
 	// addedUsers tracks users for whom a forward UDP rule has been allocated.
@@ -58,15 +58,15 @@ type HysteriaContainer struct {
 	// inboundEnabled controls whether per-user forward rules are active.
 	// FastAddInbound sets it true; RemoveInboundConfig sets it false.
 	inboundEnabled bool
-	// accessTags restricts Layer 2 user visibility on the default inbound.
-	accessTags []string
+	// groups restricts Layer 2 user visibility on the default inbound.
+	groups []string
 	// remark is an optional human-readable suffix for subscription node names.
 	remark string
 	// persistMu serializes inbound state + store mutations (FastAddInbound,
-	// RemoveInboundConfig, SetInboundAccessTags, startup restore/save).
+	// RemoveInboundConfig, SetInboundGroups, startup restore/save).
 	persistMu sync.Mutex
-	// reconcileMu serializes reconcileUsers sweeps so concurrent tag updates
-	// converge deterministically to the latest accessTags.
+	// reconcileMu serializes reconcileUsers sweeps so concurrent group updates
+	// converge deterministically to the latest groups.
 	reconcileMu     sync.Mutex
 	reconcileStopCh chan struct{}
 	reconcileWg     sync.WaitGroup
@@ -84,7 +84,7 @@ type HysteriaContainer struct {
 var (
 	_ container.Container           = (*HysteriaContainer)(nil)
 	_ container.ChainCapable        = (*HysteriaContainer)(nil)
-	_ container.InboundTagUpdater   = (*HysteriaContainer)(nil)
+	_ container.InboundGroupUpdater = (*HysteriaContainer)(nil)
 	_ container.InboundMetaProvider = (*HysteriaContainer)(nil)
 )
 
@@ -425,7 +425,7 @@ func (hc *HysteriaContainer) buildInboundLocked() *HysteriaInbound {
 		hc.cfg,
 		hc.httpPort,
 		WithInboundEnabled(hc.inboundEnabled),
-		WithInboundAccessTags(hc.accessTags),
+		WithInboundGroups(hc.groups),
 		WithInboundRemark(hc.remark),
 	)
 }
@@ -661,7 +661,7 @@ func (hc *HysteriaContainer) GetInboundMeta(tag string) (contracts.InboundMeta, 
 	}
 	hc.mu.Lock()
 	enabled := hc.inboundEnabled
-	tags := cloneStringSlice(hc.accessTags)
+	groups := cloneStringSlice(hc.groups)
 	remark := hc.remark
 	hc.mu.Unlock()
 	if !enabled {
@@ -669,19 +669,19 @@ func (hc *HysteriaContainer) GetInboundMeta(tag string) (contracts.InboundMeta, 
 	}
 	return contracts.InboundMeta{
 		InboundType: contracts.InboundTypeDirect,
-		AccessTags:  tags,
+		Groups:      groups,
 		Remark:      remark,
 	}, true
 }
 
-// SetInboundAccessTags updates the default inbound's visibility tags at runtime
+// SetInboundGroups updates the default inbound's visibility groups at runtime
 // without restarting the hysteria process, persists the change (rolling back on
 // store error), and immediately reconciles user forward rules.
-func (hc *HysteriaContainer) SetInboundAccessTags(tag string, accessTags []string) error {
+func (hc *HysteriaContainer) SetInboundGroups(tag string, groups []string) error {
 	if tag != defaultInboundTag {
 		return fmt.Errorf("hysteria: inbound %q not found", tag)
 	}
-	normalized, err := contracts.NormalizeAccessTags(accessTags)
+	normalized, err := contracts.NormalizeGroups(groups)
 	if err != nil {
 		return err
 	}
@@ -693,22 +693,22 @@ func (hc *HysteriaContainer) SetInboundAccessTags(tag string, accessTags []strin
 		hc.persistMu.Unlock()
 		return fmt.Errorf("hysteria: inbound %q is disabled", tag)
 	}
-	prevTags := cloneStringSlice(hc.accessTags)
-	hc.accessTags = cloneStringSlice(normalized)
+	prevGroups := cloneStringSlice(hc.groups)
+	hc.groups = cloneStringSlice(normalized)
 	if hc.inbound != nil {
-		hc.inbound.SetAccessTags(normalized)
+		hc.inbound.SetGroups(normalized)
 	}
 	hc.mu.Unlock()
 
 	if err := hc.saveInboundConfig(); err != nil {
 		hc.mu.Lock()
-		hc.accessTags = prevTags
+		hc.groups = prevGroups
 		if hc.inbound != nil {
-			hc.inbound.SetAccessTags(prevTags)
+			hc.inbound.SetGroups(prevGroups)
 		}
 		hc.mu.Unlock()
 		hc.persistMu.Unlock()
-		return fmt.Errorf("hysteria: persist access tags for %q: %w", tag, err)
+		return fmt.Errorf("hysteria: persist groups for %q: %w", tag, err)
 	}
 	hc.persistMu.Unlock()
 
@@ -717,7 +717,7 @@ func (hc *HysteriaContainer) SetInboundAccessTags(tag string, accessTags []strin
 }
 
 // FastAddInbound enables the default inbound: validates that chain mode is not
-// requested, normalizes optional access_tags and remark, persists the state
+// requested, normalizes optional groups and remark, persists the state
 // (rolling back on store error), and reconciles forward rules for all current users.
 func (hc *HysteriaContainer) FastAddInbound(tag string, params map[string]any) error {
 	meta, err := parseFastAddMetaParams(params, hc.ValidateChainURI)
@@ -731,16 +731,16 @@ func (hc *HysteriaContainer) FastAddInbound(tag string, params map[string]any) e
 	hc.persistMu.Lock()
 	hc.mu.Lock()
 	prevEnabled := hc.inboundEnabled
-	prevTags := cloneStringSlice(hc.accessTags)
+	prevGroups := cloneStringSlice(hc.groups)
 	prevRemark := hc.remark
 	hc.inboundEnabled = true
-	hc.accessTags = cloneStringSlice(meta.accessTags)
+	hc.groups = cloneStringSlice(meta.groups)
 	hc.remark = meta.remark
 	if hc.inbound == nil {
 		hc.inbound = hc.buildInboundLocked()
 	} else {
 		hc.inbound.SetEnabled(true)
-		hc.inbound.SetAccessTags(meta.accessTags)
+		hc.inbound.SetGroups(meta.groups)
 		hc.inbound.SetRemark(meta.remark)
 	}
 	hc.mu.Unlock()
@@ -748,11 +748,11 @@ func (hc *HysteriaContainer) FastAddInbound(tag string, params map[string]any) e
 	if err := hc.saveInboundConfig(); err != nil {
 		hc.mu.Lock()
 		hc.inboundEnabled = prevEnabled
-		hc.accessTags = prevTags
+		hc.groups = prevGroups
 		hc.remark = prevRemark
 		if hc.inbound != nil {
 			hc.inbound.SetEnabled(prevEnabled)
-			hc.inbound.SetAccessTags(prevTags)
+			hc.inbound.SetGroups(prevGroups)
 			hc.inbound.SetRemark(prevRemark)
 		}
 		hc.mu.Unlock()
@@ -829,21 +829,21 @@ func (hc *HysteriaContainer) handleUserEvent(event usermanager.UserEvent) {
 	case usermanager.UserEventAdd, usermanager.UserEventUpdate:
 		hc.mu.Lock()
 		enabled := hc.inboundEnabled
-		accessTags := cloneStringSlice(hc.accessTags)
+		groups := cloneStringSlice(hc.groups)
 		hc.mu.Unlock()
 
-		if !enabled || !hc.userMgr.CanUserAccessInbound(event.User, accessTags) {
+		if !enabled || !hc.userMgr.CanUserAccessInbound(event.User, groups) {
 			hc.revokeUserForwardRule(event.Username, "access denied")
 			return
 		}
-		hc.ensureUserForwardRule(event.Username, event.User, accessTags)
+		hc.ensureUserForwardRule(event.Username, event.User, groups)
 
 	case usermanager.UserEventRemove, usermanager.UserEventExpire:
 		hc.revokeUserForwardRule(event.Username, "remove")
 	}
 }
 
-func (hc *HysteriaContainer) ensureUserForwardRule(username string, user *contracts.User, checkedTags []string) {
+func (hc *HysteriaContainer) ensureUserForwardRule(username string, user *contracts.User, checkedGroups []string) {
 	if hc.startFailed.Load() {
 		return
 	}
@@ -870,20 +870,20 @@ func (hc *HysteriaContainer) ensureUserForwardRule(username string, user *contra
 		return
 	}
 
-	// Re-check under mu in case RemoveInboundConfig, SetInboundAccessTags,
+	// Re-check under mu in case RemoveInboundConfig, SetInboundGroups,
 	// or a terminal start failure raced while GetBindPort was running unlocked.
 	hc.mu.Lock()
 	failedAfter := hc.startFailed.Load()
 	enabledAfter := hc.inboundEnabled
-	tagsAfter := cloneStringSlice(hc.accessTags)
-	if !failedAfter && enabledAfter && stringSlicesEqual(checkedTags, tagsAfter) {
+	groupsAfter := cloneStringSlice(hc.groups)
+	if !failedAfter && enabledAfter && stringSlicesEqual(checkedGroups, groupsAfter) {
 		hc.addedUsers[username] = struct{}{}
 		hc.mu.Unlock()
 		return
 	}
 	hc.mu.Unlock()
 
-	if failedAfter || !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, tagsAfter) {
+	if failedAfter || !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, groupsAfter) {
 		if err := hc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
 			Username: username,
 			BindPort: port,
@@ -938,7 +938,7 @@ func (hc *HysteriaContainer) saveInboundConfig() error {
 		inb = hc.buildInboundLocked()
 		hc.inbound = inb
 	}
-	accessTags := cloneStringSlice(hc.accessTags)
+	groups := cloneStringSlice(hc.groups)
 	remark := hc.remark
 	hc.mu.Unlock()
 
@@ -953,7 +953,7 @@ func (hc *HysteriaContainer) saveInboundConfig() error {
 		CertSource:    "none",
 		NativeJSON:    nativeJSON,
 		InboundType:   string(contracts.InboundTypeDirect),
-		AccessTags:    accessTags,
+		Groups:        groups,
 		Remark:        remark,
 	}
 	return hc.storeMgr.InboundStore().Save(rec)
@@ -961,7 +961,7 @@ func (hc *HysteriaContainer) saveInboundConfig() error {
 
 // restoreInboundConfig restores the inbound config from store via FromNative().
 // Fails closed (disables the inbound and returns an error) whenever the
-// persisted record cannot be loaded, decoded, or its access_tags are invalid.
+// persisted record cannot be loaded, decoded, or its groups are invalid.
 func (hc *HysteriaContainer) restoreInboundConfig() error {
 	if hc.storeMgr == nil {
 		return nil
@@ -992,15 +992,15 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 		return fmt.Errorf("hysteria: unmarshal stored inbound config: %w", err)
 	}
 
-	accessTags, tagErr := contracts.NormalizeAccessTags(rec.AccessTags)
-	if tagErr != nil {
+	groups, groupErr := contracts.NormalizeGroups(rec.Groups)
+	if groupErr != nil {
 		hc.mu.Lock()
 		hc.inboundEnabled = false
 		if hc.inbound != nil {
 			hc.inbound.SetEnabled(false)
 		}
 		hc.mu.Unlock()
-		return fmt.Errorf("hysteria: normalize restored access_tags: %w", tagErr)
+		return fmt.Errorf("hysteria: normalize restored groups: %w", groupErr)
 	}
 
 	hc.mu.Lock()
@@ -1034,7 +1034,7 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 		hc.httpPort = restored.AuthCallbackPort()
 	}
 	hc.inboundEnabled = restored.Enabled()
-	hc.accessTags = accessTags
+	hc.groups = groups
 	hc.remark = rec.Remark
 	hc.inbound = hc.buildInboundLocked()
 	hc.mu.Unlock()
@@ -1054,7 +1054,7 @@ func (hc *HysteriaContainer) GetUserSubscriptions(req contracts.SubscriptionRequ
 	}
 	hc.mu.Lock()
 	enabled := hc.inboundEnabled
-	accessTags := cloneStringSlice(hc.accessTags)
+	groups := cloneStringSlice(hc.groups)
 	remark := hc.remark
 	targetPort := uint32(hc.cfg.Port)
 	certFile := hc.cfg.CertFile
@@ -1064,7 +1064,7 @@ func (hc *HysteriaContainer) GetUserSubscriptions(req contracts.SubscriptionRequ
 	if !enabled {
 		return nil, nil
 	}
-	if !hc.userMgr.CanUserAccessInboundByUsername(req.User.Username, accessTags) {
+	if !hc.userMgr.CanUserAccessInboundByUsername(req.User.Username, groups) {
 		return nil, nil
 	}
 	port, ok := hc.userMgr.GetUserPortByDst(req.User.Username, targetPort)
@@ -1139,10 +1139,10 @@ func (hc *HysteriaContainer) reconcileUsers() {
 
 	users := hc.userMgr.ListUsers()
 
-	// Snapshot tracked usernames, enabled flag, accessTags, and targetPort under the lock.
+	// Snapshot tracked usernames, enabled flag, groups, and targetPort under the lock.
 	hc.mu.Lock()
 	enabled := hc.inboundEnabled
-	accessTags := cloneStringSlice(hc.accessTags)
+	groups := cloneStringSlice(hc.groups)
 	targetPort := uint32(hc.cfg.Port)
 	tracked := make([]string, 0, len(hc.addedUsers))
 	for username := range hc.addedUsers {
@@ -1154,7 +1154,7 @@ func (hc *HysteriaContainer) reconcileUsers() {
 	allowedSet := make(map[string]struct{}, len(users))
 	if enabled {
 		for _, u := range users {
-			if hc.userMgr.CanUserAccessInbound(u, accessTags) {
+			if hc.userMgr.CanUserAccessInbound(u, groups) {
 				allowedSet[u.Username] = struct{}{}
 			}
 		}
@@ -1234,15 +1234,15 @@ func (hc *HysteriaContainer) reconcileUsers() {
 			hc.mu.Lock()
 			failedAfter := hc.startFailed.Load()
 			enabledAfter := hc.inboundEnabled
-			tagsAfter := cloneStringSlice(hc.accessTags)
-			if !failedAfter && enabledAfter && stringSlicesEqual(accessTags, tagsAfter) {
+			groupsAfter := cloneStringSlice(hc.groups)
+			if !failedAfter && enabledAfter && stringSlicesEqual(groups, groupsAfter) {
 				hc.addedUsers[user.Username] = struct{}{}
 				hc.mu.Unlock()
 				continue
 			}
 			hc.mu.Unlock()
 
-			if failedAfter || !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, tagsAfter) {
+			if failedAfter || !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, groupsAfter) {
 				if err := hc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
 					Username: user.Username,
 					BindPort: port,
@@ -1311,8 +1311,8 @@ func (hc *HysteriaContainer) stopReconcileLoop() {
 }
 
 type fastAddMetaParams struct {
-	accessTags []string
-	remark     string
+	groups []string
+	remark string
 }
 
 func parseFastAddMetaParams(params map[string]any, validateChain func(string) error) (fastAddMetaParams, error) {
@@ -1348,16 +1348,16 @@ func parseFastAddMetaParams(params map[string]any, validateChain func(string) er
 		return out, validateChain(chainURI)
 	}
 
-	if rawTags, ok := params["access_tags"]; ok && rawTags != nil {
-		tags, err := parseStringSliceParam(rawTags)
+	if rawGroups, ok := params["groups"]; ok && rawGroups != nil {
+		groups, err := parseStringSliceParam(rawGroups)
 		if err != nil {
-			return out, fmt.Errorf("hysteria: invalid access_tags: %w", err)
+			return out, fmt.Errorf("hysteria: invalid groups: %w", err)
 		}
-		normalized, err := contracts.NormalizeAccessTags(tags)
+		normalized, err := contracts.NormalizeGroups(groups)
 		if err != nil {
 			return out, err
 		}
-		out.accessTags = normalized
+		out.groups = normalized
 	}
 
 	if rawRemark, ok := params["remark"]; ok && rawRemark != nil {

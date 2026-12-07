@@ -510,97 +510,92 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		requireOK(t, "PUT /api/user", code, body, err)
 	})
 
-	t.Run("user_inbound_tags_cluster_propagation", func(t *testing.T) {
+	t.Run("user_group_cluster_propagation", func(t *testing.T) {
 		const (
-			tagUser = "e2e-inbound-tag-user"
-			tagPass = "e2e-inbound-tag-pass-1234"
+			grpUser = "e2e-group-user"
+			grpPass = "e2e-group-pass-1234"
 		)
 		t.Cleanup(func() {
 			_, _, _ = nodeA.apiDelete("/api/user", map[string]any{
 				"target": "all",
-				"user":   tagUser,
+				"user":   grpUser,
 			})
 		})
 
-		fetchUserInboundTags := func(s *e2eServer) ([]string, bool) {
+		fetchUserGroup := func(s *e2eServer) (string, bool) {
 			code, body, err := s.apiGet("/api/user", url.Values{"target": {s.name}})
 			if err != nil || code != 200 {
-				return nil, false
+				return "", false
 			}
 			var usersByNode map[string][]struct {
-				Name        string   `json:"name"`
-				InboundTags []string `json:"inbound_tags"`
+				Name  string `json:"name"`
+				Group string `json:"group"`
 			}
 			if err := json.Unmarshal(body, &usersByNode); err != nil {
-				return nil, false
+				return "", false
 			}
 			for _, u := range usersByNode[s.name] {
-				if u.Name == tagUser {
-					return u.InboundTags, true
+				if u.Name == grpUser {
+					return u.Group, true
 				}
 			}
-			return nil, false
+			return "", false
 		}
 
-		// POST /api/user with inbound_tags (whitespace & duplicates normalized).
+		// POST /api/user with group propagates across all 3 nodes.
 		code, body, err := nodeA.apiPost("/api/user", map[string]any{
-			"target":       "all",
-			"user":         tagUser,
-			"pwd":          tagPass,
-			"ttl":          86400,
-			"inbound_tags": []string{" vip ", "hk-home", "vip"},
+			"target": "all",
+			"user":   grpUser,
+			"pwd":    grpPass,
+			"ttl":    86400,
+			"group":  "vip",
 		})
-		requireOK(t, "POST /api/user with inbound_tags", code, body, err)
+		requireOK(t, "POST /api/user with group", code, body, err)
 
 		for _, s := range []*e2eServer{nodeA, nodeB, nodeC} {
 			s := s
-			eventually(t, fmt.Sprintf("%s sees %s initial inbound_tags", s.name, tagUser), 20*time.Second, func() bool {
-				tags, ok := fetchUserInboundTags(s)
-				return ok && reflect.DeepEqual(tags, []string{"hk-home", "vip"})
+			eventually(t, fmt.Sprintf("%s sees %s initial group", s.name, grpUser), 20*time.Second, func() bool {
+				grp, ok := fetchUserGroup(s)
+				return ok && grp == "vip"
 			})
 		}
 
-		// PUT /api/user omitting inbound_tags must preserve existing tags.
-		code, body, err = nodeA.apiPut("/api/user", map[string]any{
-			"target": "all",
-			"user":   tagUser,
-			"ttl":    172800,
-		})
-		requireOK(t, "PUT /api/user omit inbound_tags", code, body, err)
-		for _, s := range []*e2eServer{nodeA, nodeB, nodeC} {
-			tags, ok := fetchUserInboundTags(s)
-			if !ok || !reflect.DeepEqual(tags, []string{"hk-home", "vip"}) {
-				t.Errorf("%s did not preserve inbound_tags after omitted PUT: ok=%v tags=%v", s.name, ok, tags)
+		// PUT /api/user omitting group or passing "" must preserve existing group.
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+		}{
+			{
+				name: "omit group",
+				body: map[string]any{"target": "all", "user": grpUser, "ttl": 172800},
+			},
+			{
+				name: "empty group",
+				body: map[string]any{"target": "all", "user": grpUser, "group": ""},
+			},
+		} {
+			code, body, err = nodeA.apiPut("/api/user", tc.body)
+			requireOK(t, "PUT /api/user "+tc.name, code, body, err)
+			for _, s := range []*e2eServer{nodeA, nodeB, nodeC} {
+				grp, ok := fetchUserGroup(s)
+				if !ok || grp != "vip" {
+					t.Errorf("%s did not preserve group after %s PUT: ok=%v group=%q", s.name, tc.name, ok, grp)
+				}
 			}
 		}
 
-		// PUT /api/user updating inbound_tags fans out across all 3 nodes.
+		// PUT /api/user updating group fans out across all 3 nodes.
 		code, body, err = nodeB.apiPut("/api/user", map[string]any{
-			"target":       "all",
-			"user":         tagUser,
-			"inbound_tags": []string{"sh-home", "alpha"},
+			"target": "all",
+			"user":   grpUser,
+			"group":  "alpha",
 		})
-		requireOK(t, "PUT /api/user update inbound_tags", code, body, err)
+		requireOK(t, "PUT /api/user update group", code, body, err)
 		for _, s := range []*e2eServer{nodeA, nodeB, nodeC} {
 			s := s
-			eventually(t, fmt.Sprintf("%s sees updated inbound_tags", s.name), 20*time.Second, func() bool {
-				tags, ok := fetchUserInboundTags(s)
-				return ok && reflect.DeepEqual(tags, []string{"alpha", "sh-home"})
-			})
-		}
-
-		// PUT /api/user with explicit [] clears inbound_tags across the cluster.
-		code, body, err = nodeC.apiPut("/api/user", map[string]any{
-			"target":       "all",
-			"user":         tagUser,
-			"inbound_tags": []string{},
-		})
-		requireOK(t, "PUT /api/user clear inbound_tags", code, body, err)
-		for _, s := range []*e2eServer{nodeA, nodeB, nodeC} {
-			s := s
-			eventually(t, fmt.Sprintf("%s sees cleared inbound_tags", s.name), 20*time.Second, func() bool {
-				tags, ok := fetchUserInboundTags(s)
-				return ok && len(tags) == 0
+			eventually(t, fmt.Sprintf("%s sees updated group", s.name), 20*time.Second, func() bool {
+				grp, ok := fetchUserGroup(s)
+				return ok && grp == "alpha"
 			})
 		}
 	})
@@ -852,7 +847,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			"method":       "aes-256-gcm",
 			"inbound_type": "chain",
 			"chain_uri":    "socks5://chainuser:" + chainSecret + "@203.0.113.10:1080#HK-Home",
-			"access_tags":  []string{"vip", "hk"},
+			"groups":       []string{"vip", "hk"},
 			"remark":       "HK Home",
 		})
 		requireOK(t, "POST /api/inbound/fast shared chain", code, body, err)
@@ -864,7 +859,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			"protocol":     "ss",
 			"method":       "aes-256-gcm",
 			"inbound_type": "direct",
-			"access_tags":  []string{"tier-a"},
+			"groups":       []string{"tier-a"},
 			"remark":       "Direct Tier A",
 		})
 		requireOK(t, "POST /api/inbound/fast tagged direct", code, body, err)
@@ -893,7 +888,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			Container     string   `json:"container"`
 			Name          string   `json:"name"`
 			InboundType   string   `json:"inbound_type"`
-			AccessTags    []string `json:"access_tags"`
+			Groups        []string `json:"groups"`
 			Remark        string   `json:"remark"`
 			ChainProtocol string   `json:"chain_protocol"`
 			ChainTarget   string   `json:"chain_target"`
@@ -928,7 +923,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 				t.Fatalf("GET /api/inbounds[%s] missing %s: %+v", nodeName, sharedChainTag, allInbounds[nodeName])
 			}
 			if foundChain.InboundType != "chain" ||
-				!reflect.DeepEqual(foundChain.AccessTags, []string{"hk", "vip"}) ||
+				!reflect.DeepEqual(foundChain.Groups, []string{"hk", "vip"}) ||
 				foundChain.Remark != "HK Home" ||
 				foundChain.ChainProtocol != "socks5" ||
 				foundChain.ChainTarget != "203.0.113.10:1080" {
@@ -947,7 +942,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			t.Fatalf("GET /api/inbounds[%s] missing %s", nodeA.name, directTagged)
 		}
 		if foundDirect.InboundType != "direct" ||
-			!reflect.DeepEqual(foundDirect.AccessTags, []string{"tier-a"}) ||
+			!reflect.DeepEqual(foundDirect.Groups, []string{"tier-a"}) ||
 			foundDirect.Remark != "Direct Tier A" ||
 			foundDirect.ChainProtocol != "" ||
 			foundDirect.ChainTarget != "" {
@@ -965,7 +960,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 				Transport     string         `json:"transport"`
 				Security      string         `json:"security"`
 				InboundType   string         `json:"inbound_type"`
-				AccessTags    []string       `json:"access_tags"`
+				Groups        []string       `json:"groups"`
 				Remark        string         `json:"remark"`
 				ChainProtocol string         `json:"chain_protocol"`
 				ChainTarget   string         `json:"chain_target"`
@@ -1126,62 +1121,62 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			}
 		})
 
-		// 5. Dynamic PUT /api/inbounds/tags across cluster nodes.
-		code, body, err = nodeA.apiPut("/api/inbounds/tags", map[string]any{
-			"target":      "all",
-			"container":   "mihomo",
-			"name":        sharedChainTag,
-			"access_tags": []string{" gold ", "alpha", "gold"},
+		// 5. Dynamic PUT /api/inbounds/groups across cluster nodes.
+		code, body, err = nodeA.apiPut("/api/inbounds/groups", map[string]any{
+			"target":    "all",
+			"container": "mihomo",
+			"name":      sharedChainTag,
+			"groups":    []string{" gold ", "alpha", "gold"},
 		})
-		requireOK(t, "PUT /api/inbounds/tags target=all", code, body, err)
+		requireOK(t, "PUT /api/inbounds/groups target=all", code, body, err)
 
 		afterUpdate := fetchInbounds(nodeC, "all")
 		for _, nodeName := range c.nodeNames() {
-			var tags []string
+			var groups []string
 			for _, it := range afterUpdate[nodeName] {
 				if it.Container == "mihomo" && it.Name == sharedChainTag {
-					tags = it.AccessTags
+					groups = it.Groups
 				}
 			}
-			if !reflect.DeepEqual(tags, []string{"alpha", "gold"}) {
-				t.Errorf("%s after PUT /api/inbounds/tags: access_tags=%v, want [alpha gold]", nodeName, tags)
+			if !reflect.DeepEqual(groups, []string{"alpha", "gold"}) {
+				t.Errorf("%s after PUT /api/inbounds/groups: groups=%v, want [alpha gold]", nodeName, groups)
 			}
 		}
 
 		// Single-node clear on nodeC leaves nodeA/nodeB untouched.
-		code, body, err = nodeB.apiPut("/api/inbounds/tags", map[string]any{
-			"target":      nodeC.name,
-			"container":   "mihomo",
-			"name":        sharedChainTag,
-			"access_tags": []string{},
+		code, body, err = nodeB.apiPut("/api/inbounds/groups", map[string]any{
+			"target":    nodeC.name,
+			"container": "mihomo",
+			"name":      sharedChainTag,
+			"groups":    []string{},
 		})
-		requireOK(t, "PUT /api/inbounds/tags clear on nodeC", code, body, err)
+		requireOK(t, "PUT /api/inbounds/groups clear on nodeC", code, body, err)
 
 		afterClear := fetchInbounds(nodeA, "all")
 		for _, nodeName := range c.nodeNames() {
-			var tags []string
+			var groups []string
 			for _, it := range afterClear[nodeName] {
 				if it.Container == "mihomo" && it.Name == sharedChainTag {
-					tags = it.AccessTags
+					groups = it.Groups
 				}
 			}
 			if nodeName == nodeC.name {
-				if len(tags) != 0 {
-					t.Errorf("%s expected cleared access_tags, got %v", nodeName, tags)
+				if len(groups) != 0 {
+					t.Errorf("%s expected cleared groups, got %v", nodeName, groups)
 				}
-			} else if !reflect.DeepEqual(tags, []string{"alpha", "gold"}) {
-				t.Errorf("%s expected preserved access_tags [alpha gold], got %v", nodeName, tags)
+			} else if !reflect.DeepEqual(groups, []string{"alpha", "gold"}) {
+				t.Errorf("%s expected preserved groups [alpha gold], got %v", nodeName, groups)
 			}
 		}
 
-		// Restore uniform tags on nodeC before MCP_3node_full_e2e inspects list_inbounds.
-		code, body, err = nodeA.apiPut("/api/inbounds/tags", map[string]any{
-			"target":      nodeC.name,
-			"container":   "mihomo",
-			"name":        sharedChainTag,
-			"access_tags": []string{"alpha", "gold"},
+		// Restore uniform groups on nodeC before MCP_3node_full_e2e inspects list_inbounds.
+		code, body, err = nodeA.apiPut("/api/inbounds/groups", map[string]any{
+			"target":    nodeC.name,
+			"container": "mihomo",
+			"name":      sharedChainTag,
+			"groups":    []string{"alpha", "gold"},
 		})
-		requireOK(t, "PUT /api/inbounds/tags restore nodeC", code, body, err)
+		requireOK(t, "PUT /api/inbounds/groups restore nodeC", code, body, err)
 	})
 
 	t.Run("rotate_ports", func(t *testing.T) {
@@ -1309,12 +1304,12 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 
 		// Create a dedicated normal-role user and wait for cluster sync to all 3 nodes.
 		code, body, err := nodeA.apiPost("/api/user", map[string]any{
-			"target":       "all",
-			"user":         mcpNormalUser,
-			"pwd":          mcpNormalPass,
-			"role":         "normal",
-			"ttl":          86400,
-			"inbound_tags": []string{"mcp-vip"},
+			"target": "all",
+			"user":   mcpNormalUser,
+			"pwd":    mcpNormalPass,
+			"role":   "normal",
+			"ttl":    86400,
+			"group":  "default",
 		})
 		requireOK(t, "POST /api/user (mcpNormalUser)", code, body, err)
 		t.Cleanup(func() {
@@ -1513,9 +1508,13 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			t.Errorf("list_inbounds returned invalid JSON: %s", truncate(inboundsText, 400))
 		}
 		if !strings.Contains(inboundsText, sharedChainTag) ||
+			!strings.Contains(inboundsText, `"groups":["alpha","gold"]`) ||
 			!strings.Contains(inboundsText, `"chain_protocol":"socks5"`) ||
 			!strings.Contains(inboundsText, `"chain_target":"203.0.113.10:1080"`) {
 			t.Errorf("MCP list_inbounds missing chain inbound metadata: %s", truncate(inboundsText, 800))
+		}
+		if strings.Contains(inboundsText, `"access_tags"`) {
+			t.Errorf("MCP list_inbounds must not contain legacy access_tags field: %s", truncate(inboundsText, 800))
 		}
 		if strings.Contains(inboundsText, "super-secret-chain-pw-9988") || strings.Contains(inboundsText, "chainuser") {
 			t.Errorf("SECURITY: MCP list_inbounds leaked raw chain_uri credential: %s", truncate(inboundsText, 800))
@@ -1691,8 +1690,11 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		if !strings.Contains(adminUsersText, "[REDACTED]") {
 			t.Errorf("admin list_users missing [REDACTED] marker: %s", truncate(adminUsersText, 800))
 		}
-		if !strings.Contains(adminUsersText, `"inbound_tags"`) || !strings.Contains(adminUsersText, `"mcp-vip"`) {
-			t.Errorf("admin list_users missing inbound_tags field/value: %s", truncate(adminUsersText, 800))
+		if !strings.Contains(adminUsersText, `"group"`) || !strings.Contains(adminUsersText, `"default"`) {
+			t.Errorf("admin list_users missing group field/value: %s", truncate(adminUsersText, 800))
+		}
+		if strings.Contains(adminUsersText, `"inbound_tags"`) {
+			t.Errorf("admin list_users exposed deprecated inbound_tags field: %s", truncate(adminUsersText, 800))
 		}
 		if strings.Contains(adminUsersText, normalRealAuthToken) {
 			t.Errorf("SECURITY: admin MCP list_users leaked plaintext auth_token for %s", mcpNormalUser)

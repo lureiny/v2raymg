@@ -12,9 +12,9 @@ import (
 
 // InboundAccessChecker is an optional extension of UserLister (implemented by
 // *usermanager.UserManager) for evaluating two-layer access control against an
-// inbound's access tags.
+// inbound's allowed user groups.
 type InboundAccessChecker interface {
-	CanUserAccessInboundByUsername(username string, inboundAccessTags []string) bool
+	CanUserAccessInboundByUsername(username string, inboundGroups []string) bool
 }
 
 // UserLister provides user lookup for HTTP handlers.
@@ -59,7 +59,7 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 	var (
 		hasGate          bool
 		humanGateBlocked bool
-		accessTags       []string
+		inboundGroups    []string
 		checker          InboundAccessChecker
 	)
 	if cm := srv.getContainerMgr(); cm != nil {
@@ -85,8 +85,8 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 				if ac, ok := ul.(InboundAccessChecker); ok {
 					hasGate = true
 					checker = ac
-					accessTags = meta.AccessTags
-				} else if len(meta.AccessTags) > 0 {
+					inboundGroups = meta.Groups
+				} else if len(meta.Groups) > 0 {
 					// Restricted inbound cannot be verified without InboundAccessChecker -> Fail-Closed for human users,
 					// while still allowing chain relay auth token validation below.
 					humanGateBlocked = true
@@ -102,7 +102,7 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 		for name, passwd := range ul.ListUsersWithPasswd() {
 			if passwd == parasMap["auth"] ||
 				base64.RawStdEncoding.EncodeToString([]byte(passwd)) == parasMap["auth"] {
-				if hasGate && !checker.CanUserAccessInboundByUsername(name, accessTags) {
+				if hasGate && !checker.CanUserAccessInboundByUsername(name, inboundGroups) {
 					continue
 				}
 				c.JSON(200, map[string]interface{}{

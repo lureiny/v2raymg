@@ -197,8 +197,8 @@ func TestSnellInbound_CustomConfigsAndLoopbackListen(t *testing.T) {
 		sc, err := NewSnellContainer(SnellConfig{Listen: "127.0.0.1", Port: 16160, PSK: "p1", Version: "v5.0.0"})
 		require.NoError(t, err)
 		require.NoError(t, sc.FastAddInbound(defaultInboundTag, map[string]any{
-			"access_tags": []string{"vip"},
-			"remark":      "KeepMe",
+			"groups": []string{"vip"},
+			"remark": "KeepMe",
 		}))
 		sc.inbound.SetIPv6(true)
 
@@ -222,7 +222,7 @@ func TestSnellInbound_CustomConfigsAndLoopbackListen(t *testing.T) {
 		assert.Equal(t, "127.0.0.1", snellInb.ListenAddr())
 		assert.True(t, snellInb.IPv6())
 		assert.True(t, snellInb.Enabled())
-		assert.Equal(t, []string{"vip"}, snellInb.AccessTags())
+		assert.Equal(t, []string{"vip"}, snellInb.Groups())
 		assert.Equal(t, "KeepMe", snellInb.Remark())
 	})
 }
@@ -240,25 +240,25 @@ func TestSnellInbound_FastAddInbound_CombinationsAndRejections(t *testing.T) {
 	meta, ok := sc.GetInboundMeta(defaultInboundTag)
 	require.True(t, ok)
 	assert.Equal(t, contracts.InboundTypeDirect, meta.InboundType)
-	assert.Empty(t, meta.AccessTags)
+	assert.Empty(t, meta.Groups)
 	assert.Empty(t, meta.Remark)
 
 	require.NoError(t, sc.FastAddInbound(defaultInboundTag, map[string]any{}))
 
-	// With access_tags & remark.
+	// With groups & remark.
 	require.NoError(t, sc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []any{" vip ", "hk", "vip", ""},
-		"remark":      "  HK Edge  ",
+		"groups": []any{" vip ", "hk", "vip", ""},
+		"remark": "  HK Edge  ",
 	}))
 	meta, ok = sc.GetInboundMeta(defaultInboundTag)
 	require.True(t, ok)
-	assert.Equal(t, []string{"hk", "vip"}, meta.AccessTags)
+	assert.Equal(t, []string{"hk", "vip"}, meta.Groups)
 	assert.Equal(t, "HK Edge", meta.Remark)
 
 	inb, err := sc.GetInboundConfig(defaultInboundTag)
 	require.NoError(t, err)
 	snellInb := inb.(*SnellInbound)
-	assert.Equal(t, []string{"hk", "vip"}, snellInb.AccessTags())
+	assert.Equal(t, []string{"hk", "vip"}, snellInb.Groups())
 	assert.Equal(t, "HK Edge", snellInb.Remark())
 
 	rec, err := sm.InboundStore().Get(defaultInboundTag)
@@ -286,8 +286,8 @@ func TestSnellInbound_FastAddInbound_CombinationsAndRejections(t *testing.T) {
 		{name: "non-string inbound_type", tag: defaultInboundTag, params: map[string]any{"inbound_type": 123}},
 		{name: "non-string chain_uri", tag: defaultInboundTag, params: map[string]any{"chain_uri": 123}},
 		{name: "non-string remark", tag: defaultInboundTag, params: map[string]any{"remark": 123}},
-		{name: "invalid access_tags element", tag: defaultInboundTag, params: map[string]any{"access_tags": []any{"ok", 42}}},
-		{name: "invalid access_tags chars", tag: defaultInboundTag, params: map[string]any{"access_tags": []string{"bad tag"}}},
+		{name: "invalid groups element", tag: defaultInboundTag, params: map[string]any{"groups": []any{"ok", 42}}},
+		{name: "invalid groups chars", tag: defaultInboundTag, params: map[string]any{"groups": []string{"bad tag"}}},
 	}
 	for _, tc := range rejectCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -298,19 +298,19 @@ func TestSnellInbound_FastAddInbound_CombinationsAndRejections(t *testing.T) {
 	// FastAddInbound DB rollback preserves previous state on both container and SnellInbound.
 	require.NoError(t, sm.Close())
 	err = sc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"other"},
-		"remark":      "ShouldRollback",
+		"groups": []string{"other"},
+		"remark": "ShouldRollback",
 	})
 	require.Error(t, err)
 	metaAfterErr, ok := sc.GetInboundMeta(defaultInboundTag)
 	require.True(t, ok)
-	assert.Equal(t, []string{"hk", "vip"}, metaAfterErr.AccessTags)
+	assert.Equal(t, []string{"hk", "vip"}, metaAfterErr.Groups)
 	assert.Equal(t, "HK Edge", metaAfterErr.Remark)
-	assert.Equal(t, []string{"hk", "vip"}, snellInb.AccessTags())
+	assert.Equal(t, []string{"hk", "vip"}, snellInb.Groups())
 	assert.Equal(t, "HK Edge", snellInb.Remark())
 }
 
-func TestSnellInbound_SetInboundAccessTags_SyncsInboundAndRollsBack(t *testing.T) {
+func TestSnellInbound_SetInboundGroups_SyncsInboundAndRollsBack(t *testing.T) {
 	sm, _, _ := newIsolationTestDeps(t, nil)
 	sc, err := NewSnellContainer(
 		SnellConfig{Listen: "127.0.0.1", Port: 16160, PSK: "tag-psk", Version: "v5.0.1"},
@@ -318,29 +318,29 @@ func TestSnellInbound_SetInboundAccessTags_SyncsInboundAndRollsBack(t *testing.T
 	)
 	require.NoError(t, err)
 
-	require.NoError(t, sc.SetInboundAccessTags(defaultInboundTag, []string{" vip ", "alpha", "vip"}))
+	require.NoError(t, sc.SetInboundGroups(defaultInboundTag, []string{" vip ", "alpha", "vip"}))
 
 	inb, err := sc.GetInboundConfig(defaultInboundTag)
 	require.NoError(t, err)
 	snellInb := inb.(*SnellInbound)
-	assert.Equal(t, []string{"alpha", "vip"}, snellInb.AccessTags())
+	assert.Equal(t, []string{"alpha", "vip"}, snellInb.Groups())
 
 	meta, ok := sc.GetInboundMeta(defaultInboundTag)
 	require.True(t, ok)
-	assert.Equal(t, []string{"alpha", "vip"}, meta.AccessTags)
+	assert.Equal(t, []string{"alpha", "vip"}, meta.Groups)
 
 	rec, err := sm.InboundStore().Get(defaultInboundTag)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"alpha", "vip"}, rec.AccessTags)
+	assert.Equal(t, []string{"alpha", "vip"}, rec.Groups)
 
 	// Store failure must roll back both container and SnellInbound.
 	require.NoError(t, sm.Close())
-	err = sc.SetInboundAccessTags(defaultInboundTag, []string{"beta"})
+	err = sc.SetInboundGroups(defaultInboundTag, []string{"beta"})
 	require.Error(t, err)
-	assert.Equal(t, []string{"alpha", "vip"}, snellInb.AccessTags())
+	assert.Equal(t, []string{"alpha", "vip"}, snellInb.Groups())
 	metaAfter, ok := sc.GetInboundMeta(defaultInboundTag)
 	require.True(t, ok)
-	assert.Equal(t, []string{"alpha", "vip"}, metaAfter.AccessTags)
+	assert.Equal(t, []string{"alpha", "vip"}, metaAfter.Groups)
 }
 
 func TestSnellInbound_ToNativeFromNativeAndDefensiveCloning(t *testing.T) {
@@ -411,9 +411,9 @@ func TestSnellInbound_ToNativeFromNativeAndDefensiveCloning(t *testing.T) {
 		assert.Equal(t, "0.0.0.0", inb3.ConfiguredListen())
 	})
 
-	t.Run("Config Extra and AccessTags defensive cloning", func(t *testing.T) {
+	t.Run("Config Extra and Groups defensive cloning", func(t *testing.T) {
 		inb := NewSnellInbound(defaultInboundTag, 16160, "secret", "v5.0.1", "0.0.0.0")
-		inb.SetAccessTags([]string{"vip", "us"})
+		inb.SetGroups([]string{"vip", "us"})
 		inb.SetRemark("Original")
 
 		cfgSnap := inb.Config()
@@ -438,8 +438,8 @@ func TestSnellInbound_ToNativeFromNativeAndDefensiveCloning(t *testing.T) {
 		extSnap["configured_listen"] = "tampered"
 		delete(extSnap, "ipv6")
 
-		// Mutate returned AccessTags().
-		tagsSnap := inb.AccessTags()
+		// Mutate returned Groups().
+		tagsSnap := inb.Groups()
 		tagsSnap[0] = "tampered"
 
 		// Internal state must be completely untouched.
@@ -448,7 +448,7 @@ func TestSnellInbound_ToNativeFromNativeAndDefensiveCloning(t *testing.T) {
 		assert.Equal(t, "127.0.0.1", inb.ListenAddr())
 		assert.Equal(t, "v5.0.1", inb.Version())
 		assert.True(t, inb.Enabled())
-		assert.Equal(t, []string{"vip", "us"}, inb.AccessTags())
+		assert.Equal(t, []string{"vip", "us"}, inb.Groups())
 
 		freshExtra := inb.Extra()
 		assert.Equal(t, map[string]any{
@@ -476,7 +476,6 @@ func TestSnellInbound_RemoveAndReenablePersistence(t *testing.T) {
 		Username:    "carol",
 		Password:    "pw",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}))
 
 	sc, err := NewSnellContainer(
@@ -487,8 +486,8 @@ func TestSnellInbound_RemoveAndReenablePersistence(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, sc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
-		"remark":      "InitRemark",
+		"groups": []string{"vip"},
+		"remark": "InitRemark",
 	}))
 
 	// Wrong tag returns error without disabling snell-default.
@@ -531,8 +530,8 @@ func TestSnellInbound_RemoveAndReenablePersistence(t *testing.T) {
 
 	// Re-enable via FastAddInbound persists enabled=true and updated metadata.
 	require.NoError(t, sc2.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
-		"remark":      "ReEnabled",
+		"groups": []string{"vip"},
+		"remark": "ReEnabled",
 	}))
 	inb2, err := sc2.GetInboundConfig(defaultInboundTag)
 	require.NoError(t, err)
@@ -561,7 +560,7 @@ func TestSnellInbound_RemoveAndReenablePersistence(t *testing.T) {
 	assert.Equal(t, "persist-psk", inb3.(*SnellInbound).PSK())
 	meta3, ok := sc3.GetInboundMeta(defaultInboundTag)
 	require.True(t, ok)
-	assert.Equal(t, []string{"vip"}, meta3.AccessTags)
+	assert.Equal(t, []string{"vip"}, meta3.Groups)
 	assert.Equal(t, "ReEnabled", meta3.Remark)
 }
 
@@ -662,7 +661,6 @@ func TestSnellInbound_ValidateAndCorruptFailClosed(t *testing.T) {
 					Username:    "carol",
 					Password:    "pw",
 					TargetGroup: "vip",
-					InboundTags: []string{"vip"},
 				}))
 				sc, err := NewSnellContainer(
 					SnellConfig{Listen: "127.0.0.1", Port: 16160, PSK: "testpsk", Version: "v5.0.1"},
@@ -671,7 +669,7 @@ func TestSnellInbound_ValidateAndCorruptFailClosed(t *testing.T) {
 				)
 				require.NoError(t, err)
 				require.NoError(t, sc.FastAddInbound(defaultInboundTag, map[string]any{
-					"access_tags": []string{"vip"},
+					"groups": []string{"vip"},
 				}))
 				require.NoError(t, sc.Restore(context.Background()))
 				carolKey := string(contracts.ContainerSnell) + ":" + defaultInboundTag + ":carol"
@@ -729,8 +727,8 @@ func TestSnellInbound_BuildDetailHTTPvsMCPSanitization(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.NoError(t, sc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip", "hk"},
-		"remark":      "HK&Snell",
+		"groups": []string{"vip", "hk"},
+		"remark": "HK&Snell",
 	}))
 
 	inb, err := sc.GetInboundConfig(defaultInboundTag)
@@ -768,7 +766,7 @@ func TestSnellInbound_BuildDetailHTTPvsMCPSanitization(t *testing.T) {
 	assert.Equal(t, "none", mcpParsed["security"])
 	assert.Equal(t, "direct", mcpParsed["inbound_type"])
 	assert.Equal(t, "HK&Snell", mcpParsed["remark"])
-	assert.True(t, reflect.DeepEqual(mcpParsed["access_tags"], []any{"hk", "vip"}))
+	assert.True(t, reflect.DeepEqual(mcpParsed["groups"], []any{"hk", "vip"}))
 
 	mcpNative := mcpParsed["native"].(map[string]any)
 	assert.Equal(t, "[REDACTED]", mcpNative["psk"])

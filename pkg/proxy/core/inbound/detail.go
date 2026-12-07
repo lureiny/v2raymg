@@ -39,7 +39,7 @@ type Detail struct {
 	Transport     contracts.Transport     `json:"transport,omitempty"`
 	Security      contracts.Security      `json:"security,omitempty"`
 	InboundType   contracts.InboundType   `json:"inbound_type"`
-	AccessTags    []string                `json:"access_tags,omitempty"`
+	Groups        []string                `json:"groups,omitempty"`
 	Remark        string                  `json:"remark,omitempty"`
 	ChainProtocol string                  `json:"chain_protocol,omitempty"`
 	ChainTarget   string                  `json:"chain_target,omitempty"`
@@ -109,7 +109,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 	}
 
 	inboundType := contracts.InboundTypeDirect
-	var accessTags []string
+	var groups []string
 	var remark string
 	var chainProtocol, chainTarget string
 	var chainRef *contracts.ChainRef
@@ -119,8 +119,8 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 		} else if meta.InboundType != "" {
 			inboundType = meta.InboundType
 		}
-		if len(meta.AccessTags) > 0 {
-			accessTags = slices.Clone(meta.AccessTags)
+		if len(meta.Groups) > 0 {
+			groups = slices.Clone(meta.Groups)
 		}
 		remark = meta.Remark
 		if inboundType == contracts.InboundTypeChain {
@@ -142,7 +142,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 		Transport:     transport,
 		Security:      security,
 		InboundType:   inboundType,
-		AccessTags:    accessTags,
+		Groups:        groups,
 		Remark:        remark,
 		ChainProtocol: chainProtocol,
 		ChainTarget:   chainTarget,

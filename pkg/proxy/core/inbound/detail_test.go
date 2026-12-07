@@ -225,7 +225,7 @@ func TestBuildDetail_ChainMetaAndNoRawURILeak(t *testing.T) {
 	}
 	meta := &contracts.InboundMeta{
 		InboundType:      contracts.InboundTypeChain,
-		AccessTags:       []string{"vip", "hk"},
+		Groups:           []string{"vip", "hk"},
 		ChainOutboundURI: rawURI,
 		Remark:           "HK Exit",
 	}
@@ -251,8 +251,8 @@ func TestBuildDetail_ChainMetaAndNoRawURILeak(t *testing.T) {
 	if d.Remark != "HK Exit" {
 		t.Errorf("Remark = %q, want HK Exit", d.Remark)
 	}
-	if !reflect.DeepEqual(d.AccessTags, []string{"vip", "hk"}) {
-		t.Errorf("AccessTags = %v, want [vip hk]", d.AccessTags)
+	if !reflect.DeepEqual(d.Groups, []string{"vip", "hk"}) {
+		t.Errorf("Groups = %v, want [vip hk]", d.Groups)
 	}
 	if d.Extensions["shared"] != "from-extra" {
 		t.Errorf("Extensions[shared] = %v, want from-extra", d.Extensions["shared"])
@@ -323,7 +323,7 @@ func TestBuildDetail_DeepCloneMutationSafety(t *testing.T) {
 	origTypedSlice := []string{"x", "y"}
 	origInts := []int{1, 2, 3}
 	origNative := []byte(`{"tag":"clone-test","port":10020}`)
-	origTags := []string{"vip", "us"}
+	origGroups := []string{"vip", "us"}
 
 	inb := &stubInbound{
 		tag:        "clone-test",
@@ -345,7 +345,7 @@ func TestBuildDetail_DeepCloneMutationSafety(t *testing.T) {
 	}
 	meta := &contracts.InboundMeta{
 		InboundType: contracts.InboundTypeDirect,
-		AccessTags:  origTags,
+		Groups:      origGroups,
 	}
 
 	d, err := inbound.BuildDetail("singbox", inb, meta, nil)
@@ -360,7 +360,7 @@ func TestBuildDetail_DeepCloneMutationSafety(t *testing.T) {
 	origTypedSlice[0] = "mutated-input"
 	origInts[0] = 999
 	origNative[0] = 'X'
-	origTags[0] = "mutated-input"
+	origGroups[0] = "mutated-input"
 
 	if d.Extensions["nested"].(map[string]any)["k"] != "orig" {
 		t.Errorf("Detail.Extensions[nested] mutated via input")
@@ -380,14 +380,14 @@ func TestBuildDetail_DeepCloneMutationSafety(t *testing.T) {
 	if string(d.Native) != `{"tag":"clone-test","port":10020}` {
 		t.Errorf("Detail.Native mutated via input: %s", string(d.Native))
 	}
-	if d.AccessTags[0] != "vip" {
-		t.Errorf("Detail.AccessTags mutated via input: %v", d.AccessTags)
+	if d.Groups[0] != "vip" {
+		t.Errorf("Detail.Groups mutated via input: %v", d.Groups)
 	}
 
 	// Mutate returned Detail; verify source state is unaffected.
 	d.Extensions["nested"].(map[string]any)["k"] = "mutated-detail"
 	d.Extensions["typed_map"].(map[string]string)["a"] = "mutated-detail"
-	d.AccessTags[1] = "mutated-detail"
+	d.Groups[1] = "mutated-detail"
 	d.Native[1] = 'Z'
 
 	if origNested["k"] != "mutated-input" {
@@ -396,8 +396,8 @@ func TestBuildDetail_DeepCloneMutationSafety(t *testing.T) {
 	if origTypedMap["a"] != "mutated-input" {
 		t.Errorf("input typed map mutated via Detail")
 	}
-	if origTags[1] != "us" {
-		t.Errorf("input tags mutated via Detail")
+	if origGroups[1] != "us" {
+		t.Errorf("input groups mutated via Detail")
 	}
 }
 
@@ -416,7 +416,7 @@ func TestBuildDetail_JSONTagsSchema(t *testing.T) {
 	}
 	meta := &contracts.InboundMeta{
 		InboundType:      contracts.InboundTypeChain,
-		AccessTags:       []string{"vip"},
+		Groups:           []string{"vip"},
 		ChainOutboundURI: "ss://aes-256-gcm:pw@1.2.3.4:8388",
 		Remark:           "edge",
 	}
@@ -438,7 +438,7 @@ func TestBuildDetail_JSONTagsSchema(t *testing.T) {
 
 	wantKeys := []string{
 		"container", "tag", "protocol", "port", "listen_addr",
-		"transport", "security", "inbound_type", "access_tags",
+		"transport", "security", "inbound_type", "groups",
 		"remark", "chain_protocol", "chain_target", "extensions", "native",
 	}
 	for _, k := range wantKeys {
@@ -491,7 +491,7 @@ func TestSanitizeDetailJSONForMCP(t *testing.T) {
 			"transport": "ws",
 			"security": "reality",
 			"inbound_type": "chain",
-			"access_tags": ["vip"],
+			"groups": ["vip"],
 			"remark": "HK&SG",
 			"chain_protocol": "socks5",
 			"chain_target": "1.2.3.4:1080",

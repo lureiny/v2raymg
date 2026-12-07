@@ -1,16 +1,62 @@
 package usermanager
 
 import (
+	"bytes"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	pkglog "github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/forward"
+	usync "github.com/lureiny/v2raymg/pkg/proxy/usermanager/sync"
 )
 
-func TestCanUserAccessInbound_TwoLayerIsolationAndOrder(t *testing.T) {
-	ngs := &memNodeGroupsStore{groups: []string{"vip"}}
+type syncLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncLogBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncLogBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func (s *syncLogBuf) Reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.buf.Reset()
+}
+
+func captureLogsAtLevel(t *testing.T, level pkglog.Level) *syncLogBuf {
+	t.Helper()
+	buf := &syncLogBuf{}
+	prev := pkglog.Default()
+	pkglog.SetDefault(pkglog.New(pkglog.WithLevel(level), pkglog.WithOutput(buf)))
+	t.Cleanup(func() {
+		pkglog.SetDefault(prev)
+	})
+	return buf
+}
+
+func captureLogs(t *testing.T) *syncLogBuf {
+	t.Helper()
+	return captureLogsAtLevel(t, pkglog.LevelWarn)
+}
+
+func TestCanUserAccessInbound_UnifiedGroupAndFailClosedEmptyGroup(t *testing.T) {
+	logBuf := captureLogs(t)
+
+	ngs := &memNodeGroupsStore{groups: []string{"vip", "svip"}}
 	um := NewUserManager(newMockForwardManager(), "test-node")
 	um.EnableClusterSync("default", ngs)
 
@@ -26,7 +72,6 @@ func TestCanUserAccessInbound_TwoLayerIsolationAndOrder(t *testing.T) {
 	deletingUser := &contracts.User{
 		Username:      "del",
 		TargetGroup:   "vip",
-		InboundTags:   []string{"vip"},
 		DeletionState: contracts.DeletionStateDeleting,
 	}
 	if um.CanUserAccessInbound(deletingUser, []string{"vip"}) {
@@ -37,32 +82,73 @@ func TestCanUserAccessInbound_TwoLayerIsolationAndOrder(t *testing.T) {
 	expiredUser := &contracts.User{
 		Username:    "exp",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 		ExpiryTime:  time.Now().Add(-time.Hour),
 	}
 	if um.CanUserAccessInbound(expiredUser, []string{"vip"}) {
 		t.Error("expired user must not access inbound")
 	}
 
-	// Bob: group=basic (fails Layer 1), inbound_tags=["vip"] -> MUST BE DENIED even on inbound with access_tags=["vip"] or public []
+	// L1 nil user fails closed consistently without WARN spam.
+	logBuf.Reset()
+	if um.IsUserVisible(nil) {
+		t.Error("cluster mode must block nil user at L1")
+	}
+	if logs := logBuf.String(); logs != "" {
+		t.Errorf("expected no WARN log for nil user at L1, got: %s", logs)
+	}
+
+	// L1 empty TargetGroup fail-closed + WARN log in cluster mode (even when inbound is public).
+	logBuf.Reset()
+	emptyGroupUser := &contracts.User{Username: "empty-u", TargetGroup: ""}
+	if um.IsUserVisible(emptyGroupUser) {
+		t.Error("cluster mode must block user with empty TargetGroup at L1")
+	}
+	if um.CanUserAccessInbound(emptyGroupUser, nil) {
+		t.Error("cluster mode must block user with empty TargetGroup even on unrestricted inbound")
+	}
+	wsGroupUser := &contracts.User{Username: "ws-u", TargetGroup: "   "}
+	if um.IsUserVisible(wsGroupUser) {
+		t.Error("cluster mode must block user with whitespace TargetGroup at L1")
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "level=WARN") || !strings.Contains(logs, "empty target group") ||
+		!strings.Contains(logs, "empty-u") || !strings.Contains(logs, "ws-u") {
+		t.Errorf("expected WARN logs for both empty-u and ws-u at L1, got: %s", logs)
+	}
+
+	// Empty cachedNodeGroups still blocks empty TargetGroup at L1, while allowing non-empty TargetGroup.
+	umNoNodeGroups := NewUserManager(newMockForwardManager(), "empty-ng-node")
+	umNoNodeGroups.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{}})
+	logBuf.Reset()
+	if umNoNodeGroups.IsUserVisible(emptyGroupUser) {
+		t.Error("cluster mode with empty cachedNodeGroups must still block user with empty TargetGroup at L1")
+	}
+	if !strings.Contains(logBuf.String(), "empty target group") {
+		t.Errorf("expected WARN log when cachedNodeGroups is empty too, got: %s", logBuf.String())
+	}
+	if !umNoNodeGroups.IsUserVisible(&contracts.User{Username: "nonempty-u", TargetGroup: "any"}) {
+		t.Error("cluster mode with empty cachedNodeGroups must allow non-empty TargetGroup")
+	}
+
+	// Bob: group=basic (NOT in node groups [vip svip]) -> MUST BE DENIED even on inbound with groups=["basic"]
 	if err := um.AddUser(AddUserRequest{
 		Username:    "bob",
 		Password:    "pw",
 		TargetGroup: "basic",
-		InboundTags: []string{"vip"},
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
 	if um.CanUserAccessInboundByUsername("bob", nil) {
-		t.Error("bob failing Layer 1 must be denied even for untagged inbound")
+		t.Error("bob failing Layer 1 must be denied even for unrestricted inbound")
 	}
-	if um.CanUserAccessInboundByUsername("bob", []string{"vip"}) {
-		t.Error("bob failing Layer 1 must be denied even when Layer 2 tag matches")
+	if um.CanUserAccessInboundByUsername("bob", []string{"basic"}) {
+		t.Error("bob failing Layer 1 must be denied even when inbound.groups contains basic")
 	}
 
-	// Alice: group=vip (passes Layer 1), inbound_tags=[] -> MUST BE DENIED for inbound with access_tags=["vip"]
-	// (same-name "vip" must NOT cross between Node layer and Inbound layer),
-	// and ALLOWED for untagged public inbound.
+	// Alice: group=vip (in node groups [vip svip]):
+	// - allowed on public inbound (groups=nil/[])
+	// - allowed on inbound with groups=["other", "vip"]
+	// - denied on inbound with groups=["svip"]
 	if err := um.AddUser(AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
@@ -71,68 +157,111 @@ func TestCanUserAccessInbound_TwoLayerIsolationAndOrder(t *testing.T) {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 	if !um.CanUserAccessInboundByUsername("alice", nil) {
-		t.Error("alice passing Layer 1 should access untagged inbound")
+		t.Error("alice passing Layer 1 should access unrestricted inbound")
 	}
 	if !um.CanUserAccessInboundByUsername("alice", []string{}) {
-		t.Error("alice passing Layer 1 should access empty access_tags inbound")
+		t.Error("alice passing Layer 1 should access empty groups inbound")
 	}
-	if um.CanUserAccessInboundByUsername("alice", []string{"vip"}) {
-		t.Error("alice with empty inbound_tags must NOT access access_tags=[vip] inbound (same-name namespace isolation)")
+	if !um.CanUserAccessInboundByUsername("alice", []string{"other", "vip"}) {
+		t.Error("alice should access inbound when group matches both node and inbound")
+	}
+	if um.CanUserAccessInboundByUsername("alice", []string{"svip"}) {
+		t.Error("alice (group=vip) must be denied on inbound with groups=[svip]")
 	}
 
-	// Carol: group=vip, inbound_tags=["home-sh", "vip"] -> matches ["other", "vip"], denied on ["home-bj"]
+	// Carol: group=svip -> allowed on ["svip"] and public, denied on ["vip"]
 	if err := um.AddUser(AddUserRequest{
 		Username:    "carol",
 		Password:    "pw",
-		TargetGroup: "vip",
-		InboundTags: []string{"home-sh", "vip"},
+		TargetGroup: "svip",
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
-	if !um.CanUserAccessInboundByUsername("carol", []string{"other", "vip"}) {
-		t.Error("carol should access inbound when access_tags intersects inbound_tags")
+	if !um.CanUserAccessInboundByUsername("carol", []string{"svip"}) {
+		t.Error("carol should access inbound when group matches")
 	}
-	if um.CanUserAccessInboundByUsername("carol", []string{"home-bj"}) {
-		t.Error("carol should be denied when access_tags does not intersect inbound_tags")
+	if um.CanUserAccessInboundByUsername("carol", []string{"vip"}) {
+		t.Error("carol should be denied when group not in inbound.groups")
 	}
 }
 
-func TestAddUserRequest_AtomicRoleGroupInboundTags(t *testing.T) {
+func TestCanUserAccessInbound_SingleNodeEmptyVsNonEmptyInboundGroups(t *testing.T) {
+	logBuf := captureLogs(t)
+	um := NewUserManager(newMockForwardManager(), "single-node")
+
+	if err := um.AddUser(AddUserRequest{
+		Username: "local-empty",
+		Password: "pw",
+	}); err != nil {
+		t.Fatalf("AddUser local-empty: %v", err)
+	}
+	if err := um.AddUser(AddUserRequest{
+		Username:    "local-vip",
+		Password:    "pw",
+		TargetGroup: "vip",
+	}); err != nil {
+		t.Fatalf("AddUser local-vip: %v", err)
+	}
+
+	if um.IsUserVisible(nil) {
+		t.Error("single-node mode must still block nil user at L1")
+	}
+
+	// Single-node empty group passes public inbound (groups=[])
+	if !um.CanUserAccessInboundByUsername("local-empty", nil) {
+		t.Error("single-node empty-group user should pass unrestricted inbound")
+	}
+
+	// Single-node empty group is blocked without WARN spam when inbound specifies non-empty groups (Debug log only)
+	logBuf.Reset()
+	if um.CanUserAccessInboundByUsername("local-empty", []string{"vip"}) {
+		t.Error("single-node empty-group user must be denied on group-restricted inbound")
+	}
+	if warnLogs := logBuf.String(); warnLogs != "" {
+		t.Errorf("expected no WARN log spam at L2 in single-node mode, got: %s", warnLogs)
+	}
+	debugBuf := captureLogsAtLevel(t, pkglog.LevelDebug)
+	if um.CanUserAccessInboundByUsername("local-empty", []string{"vip"}) {
+		t.Error("single-node empty-group user must be denied on group-restricted inbound")
+	}
+	if debugLogs := debugBuf.String(); !strings.Contains(debugLogs, "level=DEBUG") ||
+		!strings.Contains(debugLogs, "empty target group") ||
+		!strings.Contains(debugLogs, "local-empty") {
+		t.Errorf("expected DEBUG log at L2 for single-node empty group, got: %s", debugLogs)
+	}
+
+	// Matching group passes in single-node mode
+	if !um.CanUserAccessInboundByUsername("local-vip", []string{"vip"}) {
+		t.Error("single-node matching user.TargetGroup should pass restricted inbound")
+	}
+	if um.CanUserAccessInboundByUsername("local-vip", []string{"other"}) {
+		t.Error("single-node mismatched user.TargetGroup should be denied")
+	}
+}
+
+func TestAddUserRequest_AtomicRoleAndGroupValidation(t *testing.T) {
 	storeMgr := openTestStoreManager(t)
 	um, err := NewUserManagerWithStore(nil, storeMgr, "test-node")
 	if err != nil {
 		t.Fatalf("NewUserManagerWithStore: %v", err)
 	}
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"default", "vip"}})
 
 	sub := um.Subscribe()
 	defer um.Unsubscribe(sub)
 
-	// Invalid inbound tag should fail cleanly without adding user
-	err = um.AddUser(AddUserRequest{
-		Username:    "bad",
-		Password:    "pw",
-		InboundTags: []string{"bad,tag"},
-	})
-	if err == nil {
-		t.Fatal("expected error for invalid inbound_tags in AddUser")
-	}
-	if _, getErr := um.GetUser("bad"); getErr == nil {
-		t.Fatal("user should not exist after failed AddUser")
-	}
-
-	// Valid atomic creation
+	// Valid atomic creation with explicit group
 	err = um.AddUser(AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
 		Role:        "admin",
-		TargetGroup: "vip",
-		InboundTags: []string{" vip ", "home-sh", "vip", ""},
+		TargetGroup: " vip ",
 	})
 	if err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 
-	// Expect exactly one UserEventAdd with normalized tags
+	// Expect exactly one UserEventAdd with trimmed TargetGroup
 	select {
 	case ev := <-sub:
 		if ev.Type != UserEventAdd {
@@ -140,9 +269,6 @@ func TestAddUserRequest_AtomicRoleGroupInboundTags(t *testing.T) {
 		}
 		if ev.User.Role != "admin" || ev.User.TargetGroup != "vip" {
 			t.Errorf("unexpected event user fields: role=%q group=%q", ev.User.Role, ev.User.TargetGroup)
-		}
-		if !reflect.DeepEqual(ev.User.InboundTags, []string{"home-sh", "vip"}) {
-			t.Errorf("event InboundTags = %v, want [home-sh vip]", ev.User.InboundTags)
 		}
 	default:
 		t.Fatal("expected UserEventAdd")
@@ -153,76 +279,215 @@ func TestAddUserRequest_AtomicRoleGroupInboundTags(t *testing.T) {
 	default:
 	}
 
+	// Omitted TargetGroup inherits defaultGroup
+	if err := um.AddUser(AddUserRequest{Username: "def-u", Password: "pw"}); err != nil {
+		t.Fatalf("AddUser def-u: %v", err)
+	}
+	if got, _ := um.GetUser("def-u"); got.TargetGroup != "default" {
+		t.Errorf("def-u TargetGroup = %q, want default", got.TargetGroup)
+	}
+
 	// Verify persisted to SQLite
 	persisted, err := storeMgr.UserStore().Get("alice")
 	if err != nil {
 		t.Fatalf("UserStore.Get: %v", err)
 	}
-	if persisted.Role != "admin" || persisted.TargetGroup != "vip" || !reflect.DeepEqual(persisted.InboundTags, []string{"home-sh", "vip"}) {
+	if persisted.Role != "admin" || persisted.TargetGroup != "vip" {
 		t.Errorf("persisted user mismatch: %+v", persisted)
+	}
+
+	// Cluster mode with empty defaultGroup rejects empty TargetGroup and does not insert user
+	umNoDefault := NewUserManager(nil, "no-default-node")
+	umNoDefault.EnableClusterSync("", &memNodeGroupsStore{groups: []string{"default"}})
+	if err := umNoDefault.AddUser(AddUserRequest{Username: "bad", Password: "pw", TargetGroup: "   "}); err == nil {
+		t.Fatal("expected error when clusterEnabled and resolved TargetGroup is empty")
+	}
+	if _, err := umNoDefault.GetUser("bad"); err == nil {
+		t.Fatal("rejected AddUser must not insert user into map")
+	}
+
+	// Cluster mode with whitespace-only defaultGroup also rejects empty/whitespace TargetGroup
+	umWsDefault := NewUserManager(nil, "ws-default-node")
+	umWsDefault.EnableClusterSync("   ", &memNodeGroupsStore{groups: []string{"default"}})
+	if err := umWsDefault.AddUser(AddUserRequest{Username: "bad-ws", Password: "pw", TargetGroup: ""}); err == nil {
+		t.Fatal("expected error when defaultGroup is whitespace-only")
+	}
+	if _, err := umWsDefault.GetUser("bad-ws"); err == nil {
+		t.Fatal("rejected whitespace-defaultGroup AddUser must not insert user into map")
+	}
+
+	// Untrimmed defaultGroup is trimmed when assigned
+	umTrimDefault := NewUserManager(nil, "trim-default-node")
+	umTrimDefault.EnableClusterSync("  default  ", &memNodeGroupsStore{groups: []string{"default"}})
+	if err := umTrimDefault.AddUser(AddUserRequest{Username: "trim-u", Password: "pw"}); err != nil {
+		t.Fatalf("AddUser trim-u: %v", err)
+	}
+	if got, _ := umTrimDefault.GetUser("trim-u"); got.TargetGroup != "default" {
+		t.Errorf("trim-u TargetGroup = %q, want trimmed default", got.TargetGroup)
 	}
 }
 
-func TestSetUserInboundTags(t *testing.T) {
+func TestSetUserGroup_RejectsEmptyAndWhitespace(t *testing.T) {
 	storeMgr := openTestStoreManager(t)
 	um, err := NewUserManagerWithStore(nil, storeMgr, "test-node")
 	if err != nil {
 		t.Fatalf("NewUserManagerWithStore: %v", err)
 	}
-	if err := um.AddUser(AddUserRequest{Username: "alice", Password: "pw"}); err != nil {
-		t.Fatalf("AddUser: %v", err)
-	}
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"default", "vip"}})
 
 	sub := um.Subscribe()
 	defer um.Unsubscribe(sub)
 
-	if err := um.SetUserInboundTags("alice", []string{" b ", "a", "b"}); err != nil {
-		t.Fatalf("SetUserInboundTags: %v", err)
+	if err := um.AddUser(AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "default"}); err != nil {
+		t.Fatalf("AddUser: %v", err)
 	}
-	u, err := um.GetUser("alice")
-	if err != nil {
-		t.Fatalf("GetUser: %v", err)
-	}
-	if !reflect.DeepEqual(u.InboundTags, []string{"a", "b"}) {
-		t.Errorf("InboundTags = %v, want [a b]", u.InboundTags)
+	// Drain initial UserEventAdd.
+	select {
+	case <-sub:
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for UserEventAdd")
 	}
 
+	for _, bad := range []string{"", "   ", "\t\n"} {
+		if err := um.SetUserGroup("alice", bad); err == nil {
+			t.Errorf("SetUserGroup(%q) expected error, got nil", bad)
+		}
+		select {
+		case ev := <-sub:
+			t.Fatalf("rejected SetUserGroup(%q) must not emit event, got %+v", bad, ev)
+		default:
+		}
+	}
+	got, _ := um.GetUser("alice")
+	if got.TargetGroup != "default" {
+		t.Fatalf("TargetGroup mutated after rejected SetUserGroup: got %q", got.TargetGroup)
+	}
+
+	if err := um.SetUserGroup("alice", " vip "); err != nil {
+		t.Fatalf("SetUserGroup valid: %v", err)
+	}
 	select {
 	case ev := <-sub:
-		if ev.Type != UserEventUpdate || !reflect.DeepEqual(ev.User.InboundTags, []string{"a", "b"}) {
-			t.Errorf("unexpected event: %+v", ev)
+		if ev.Type != UserEventUpdate || ev.User == nil || ev.User.TargetGroup != "vip" {
+			t.Fatalf("expected UserEventUpdate with TargetGroup=vip, got %+v", ev)
 		}
-	default:
-		t.Fatal("expected UserEventUpdate")
+	case <-time.After(time.Second):
+		t.Fatal("expected UserEventUpdate after valid SetUserGroup")
 	}
 
-	// Invalid tag does not overwrite
-	if err := um.SetUserInboundTags("alice", []string{"bad:tag"}); err == nil {
-		t.Fatal("expected error for invalid tag")
+	got, _ = um.GetUser("alice")
+	if got.TargetGroup != "vip" {
+		t.Fatalf("TargetGroup = %q, want vip", got.TargetGroup)
 	}
-	u, _ = um.GetUser("alice")
-	if !reflect.DeepEqual(u.InboundTags, []string{"a", "b"}) {
-		t.Errorf("InboundTags mutated on failed update: %v", u.InboundTags)
+	persisted, err := storeMgr.UserStore().Get("alice")
+	if err != nil {
+		t.Fatalf("UserStore.Get: %v", err)
 	}
-
-	// Clear tags
-	if err := um.SetUserInboundTags("alice", []string{}); err != nil {
-		t.Fatalf("SetUserInboundTags clear: %v", err)
-	}
-	persisted, _ := storeMgr.UserStore().Get("alice")
-	if len(persisted.InboundTags) != 0 {
-		t.Errorf("expected empty persisted InboundTags, got %v", persisted.InboundTags)
+	if persisted.TargetGroup != "vip" {
+		t.Fatalf("persisted TargetGroup = %q, want vip", persisted.TargetGroup)
 	}
 }
 
-func TestSyncUpsertUser_SyncsAndDeepCopiesInboundTags(t *testing.T) {
+func TestBackfillClusterFields_EmptyTargetGroup(t *testing.T) {
+	storeMgr := openTestStoreManager(t)
+	futureTs := time.Now().Add(time.Hour).UnixMicro()
+	seedUsers := []*contracts.User{
+		{
+			Username:    "active-empty",
+			AuthToken:   "11111111-1111-4111-8111-111111111111",
+			TargetGroup: "",
+			UpdatedAtUs: 1000,
+			OriginNode:  "node-old",
+		},
+		{
+			Username:    "ws-empty",
+			AuthToken:   "33333333-3333-4333-8333-333333333333",
+			TargetGroup: "   ",
+			UpdatedAtUs: 1000,
+			OriginNode:  "node-old",
+		},
+		{
+			Username:    "skew-empty",
+			AuthToken:   "44444444-4444-4444-8444-444444444444",
+			TargetGroup: "",
+			UpdatedAtUs: futureTs,
+			OriginNode:  "node-ahead",
+		},
+		{
+			Username:      "tombstone-empty",
+			AuthToken:     "22222222-2222-4222-8222-222222222222",
+			TargetGroup:   "",
+			UpdatedAtUs:   1000,
+			OriginNode:    "node-old",
+			DeletionState: contracts.DeletionStateDeleting,
+		},
+	}
+	for _, u := range seedUsers {
+		if err := storeMgr.UserStore().Save(u); err != nil {
+			t.Fatalf("Save %s: %v", u.Username, err)
+		}
+	}
+
+	um, err := NewUserManagerWithStore(nil, storeMgr, "test-node")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore: %v", err)
+	}
+	um.EnableClusterSync("  default  ", &memNodeGroupsStore{groups: []string{"default"}})
+	um.BackfillClusterFields()
+
+	for _, name := range []string{"active-empty", "ws-empty"} {
+		got := um.GetUserForSync(name)
+		if got == nil || got.TargetGroup != "default" {
+			t.Fatalf("expected %s backfilled to default, got %+v", name, got)
+		}
+		if got.OriginNode != "test-node" || got.UpdatedAtUs <= 1000 {
+			t.Errorf("expected stamped version on backfilled %s, got %+v", name, got)
+		}
+		persisted, err := storeMgr.UserStore().Get(name)
+		if err != nil || persisted.TargetGroup != "default" || persisted.UpdatedAtUs != got.UpdatedAtUs {
+			t.Errorf("SQLite %s mismatch: persisted=%+v err=%v", name, persisted, err)
+		}
+	}
+
+	gotSkew := um.GetUserForSync("skew-empty")
+	if gotSkew == nil || gotSkew.TargetGroup != "default" {
+		t.Fatalf("expected skew-empty backfilled to default, got %+v", gotSkew)
+	}
+	if gotSkew.UpdatedAtUs != futureTs+1 {
+		t.Errorf("expected monotonic UpdatedAtUs=%d, got %d", futureTs+1, gotSkew.UpdatedAtUs)
+	}
+	if wantHash := usync.ComputeHash(gotSkew); gotSkew.Hash != wantHash {
+		t.Errorf("expected recomputed hash %q, got %q", wantHash, gotSkew.Hash)
+	}
+	persistedSkew, err := storeMgr.UserStore().Get("skew-empty")
+	if err != nil || persistedSkew.TargetGroup != "default" || persistedSkew.UpdatedAtUs != futureTs+1 || persistedSkew.Hash != gotSkew.Hash {
+		t.Errorf("SQLite skew-empty mismatch: persisted=%+v err=%v", persistedSkew, err)
+	}
+
+	gotTombstone := um.GetUserForSync("tombstone-empty")
+	if gotTombstone == nil || gotTombstone.TargetGroup != "" || gotTombstone.UpdatedAtUs != 1000 {
+		t.Fatalf("expected deleting tombstone with UpdatedAtUs!=0 unchanged, got %+v", gotTombstone)
+	}
+
+	// Whitespace-only defaultGroup must NOT write whitespace into empty TargetGroup users.
+	umWs := NewUserManager(nil, "ws-node")
+	umWs.mu.Lock()
+	umWs.users["stale-u"] = &contracts.User{Username: "stale-u", TargetGroup: "", UpdatedAtUs: 500}
+	umWs.mu.Unlock()
+	umWs.EnableClusterSync("   ", &memNodeGroupsStore{groups: []string{"default"}})
+	umWs.BackfillClusterFields()
+	if got := umWs.GetUserForSync("stale-u"); got.TargetGroup != "" || got.UpdatedAtUs != 500 {
+		t.Errorf("whitespace defaultGroup must not mutate empty TargetGroup user, got %+v", got)
+	}
+}
+
+func TestSyncUpsertUser_SyncsTargetGroup(t *testing.T) {
 	um := NewUserManager(newMockForwardManager(), "test-node")
 
-	inTags := []string{"home-sh", "vip"}
 	incoming := &contracts.User{
 		Username:    "alice",
 		AuthToken:   "11111111-1111-4111-8111-111111111111",
-		InboundTags: inTags,
+		TargetGroup: "vip",
 		UpdatedAtUs: 100,
 		OriginNode:  "node-b",
 	}
@@ -230,19 +495,15 @@ func TestSyncUpsertUser_SyncsAndDeepCopiesInboundTags(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("SyncUpsertUser new: applied=%v err=%v", applied, err)
 	}
-	// Mutate caller slice after sync; stored user must remain isolated.
-	inTags[0] = "tampered"
 	got, _ := um.GetUser("alice")
-	if !reflect.DeepEqual(got.InboundTags, []string{"home-sh", "vip"}) {
-		t.Fatalf("new user InboundTags aliased caller slice: got %v", got.InboundTags)
+	if got.TargetGroup != "vip" {
+		t.Fatalf("new user TargetGroup = %q, want vip", got.TargetGroup)
 	}
 
-	// Update existing user with new InboundTags
-	updTags := []string{"home-bj"}
 	updated := &contracts.User{
 		Username:    "alice",
 		AuthToken:   "11111111-1111-4111-8111-111111111111",
-		InboundTags: updTags,
+		TargetGroup: "basic",
 		UpdatedAtUs: 200,
 		OriginNode:  "node-b",
 	}
@@ -250,27 +511,9 @@ func TestSyncUpsertUser_SyncsAndDeepCopiesInboundTags(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("SyncUpsertUser update: applied=%v err=%v", applied, err)
 	}
-	updTags[0] = "tampered-update"
 	got, _ = um.GetUser("alice")
-	if !reflect.DeepEqual(got.InboundTags, []string{"home-bj"}) {
-		t.Fatalf("updated user InboundTags aliased caller slice: got %v", got.InboundTags)
-	}
-
-	// Clear InboundTags via sync
-	cleared := &contracts.User{
-		Username:    "alice",
-		AuthToken:   "11111111-1111-4111-8111-111111111111",
-		InboundTags: nil,
-		UpdatedAtUs: 300,
-		OriginNode:  "node-b",
-	}
-	applied, err = um.SyncUpsertUser(cleared)
-	if err != nil || !applied {
-		t.Fatalf("SyncUpsertUser clear: applied=%v err=%v", applied, err)
-	}
-	got, _ = um.GetUser("alice")
-	if len(got.InboundTags) != 0 {
-		t.Fatalf("expected empty InboundTags after sync clear, got %v", got.InboundTags)
+	if got.TargetGroup != "basic" {
+		t.Fatalf("updated user TargetGroup = %q, want basic", got.TargetGroup)
 	}
 }
 
@@ -519,13 +762,12 @@ func TestReleaseInboundPorts_ClearsPersistedPortMappingsWithoutActiveRule(t *tes
 	}
 }
 
-func TestSyncUpsertUser_TombstoneSyncsInboundTags(t *testing.T) {
+func TestSyncUpsertUser_TombstoneSyncsTargetGroup(t *testing.T) {
 	um := NewUserManager(nil, "node-b")
 	if err := um.AddUser(AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
 		TargetGroup: "vip",
-		InboundTags: []string{"old-tag"},
 	}); err != nil {
 		t.Fatalf("AddUser: %v", err)
 	}
@@ -533,7 +775,7 @@ func TestSyncUpsertUser_TombstoneSyncsInboundTags(t *testing.T) {
 
 	tombstone := u.Clone()
 	tombstone.MarkDeleting()
-	tombstone.InboundTags = []string{"tombstone-tag"}
+	tombstone.TargetGroup = "basic"
 	tombstone.UpdatedAtUs = u.UpdatedAtUs + 1000
 	tombstone.OriginNode = "node-a"
 	tombstone.Hash = "remote-hash"
@@ -542,8 +784,6 @@ func TestSyncUpsertUser_TombstoneSyncsInboundTags(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("SyncUpsertUser tombstone: applied=%v err=%v", applied, err)
 	}
-	// Mutating incoming slice afterwards must not alias stored tombstone
-	tombstone.InboundTags[0] = "mutated"
 
 	got := um.GetUserIncludingDeleting("alice")
 	if got == nil {
@@ -552,15 +792,15 @@ func TestSyncUpsertUser_TombstoneSyncsInboundTags(t *testing.T) {
 	if !got.IsDeleting() {
 		t.Fatal("expected user marked deleting")
 	}
-	if !reflect.DeepEqual(got.InboundTags, []string{"tombstone-tag"}) {
-		t.Errorf("tombstone InboundTags = %v, want [tombstone-tag]", got.InboundTags)
+	if got.TargetGroup != "basic" {
+		t.Errorf("tombstone TargetGroup = %q, want basic", got.TargetGroup)
 	}
 
-	// Also verify inserting a brand-new tombstone preserves deep-copied InboundTags.
+	// Also verify inserting a brand-new tombstone preserves TargetGroup.
 	newTombstone := u.Clone()
 	newTombstone.Username = "bob"
 	newTombstone.MarkDeleting()
-	newTombstone.InboundTags = []string{"new-tomb-tag"}
+	newTombstone.TargetGroup = "svip"
 	newTombstone.UpdatedAtUs = u.UpdatedAtUs + 2000
 	newTombstone.OriginNode = "node-a"
 	newTombstone.Hash = "remote-hash-bob"
@@ -569,12 +809,11 @@ func TestSyncUpsertUser_TombstoneSyncsInboundTags(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("SyncUpsertUser new tombstone: applied=%v err=%v", applied, err)
 	}
-	newTombstone.InboundTags[0] = "mutated"
 	gotBob := um.GetUserIncludingDeleting("bob")
 	if gotBob == nil || !gotBob.IsDeleting() {
 		t.Fatalf("expected bob tombstone stored, got %+v", gotBob)
 	}
-	if !reflect.DeepEqual(gotBob.InboundTags, []string{"new-tomb-tag"}) {
-		t.Errorf("bob tombstone InboundTags = %v, want [new-tomb-tag]", gotBob.InboundTags)
+	if gotBob.TargetGroup != "svip" {
+		t.Errorf("bob tombstone TargetGroup = %q, want svip", gotBob.TargetGroup)
 	}
 }

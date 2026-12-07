@@ -344,8 +344,8 @@ func TestMihomoContainer_ChainRefPersistenceAndRestore(t *testing.T) {
 	require.NotNil(t, detail.ChainRef)
 	assert.Equal(t, "relay-1", detail.ChainRef.RelayID)
 
-	// SetInboundAccessTags preserves ChainRef in memory and SQLite.
-	require.NoError(t, c1.SetInboundAccessTags("chain-ptr", []string{"vip"}))
+	// SetInboundGroups preserves ChainRef in memory and SQLite.
+	require.NoError(t, c1.SetInboundGroups("chain-ptr", []string{"vip"}))
 	metaAfterTag, ok := c1.GetInboundMeta("chain-ptr")
 	require.True(t, ok)
 	require.NotNil(t, metaAfterTag.ChainRef)
@@ -387,7 +387,7 @@ func TestMihomoContainer_ChainRefPersistenceAndRestore(t *testing.T) {
 	require.NotNil(t, restoredPtr.ChainRef)
 	assert.Equal(t, "relay-1", restoredPtr.ChainRef.RelayID)
 	assert.Equal(t, "hk-exit", restoredPtr.ChainRef.ExitNodeName)
-	assert.Equal(t, []string{"vip"}, restoredPtr.AccessTags)
+	assert.Equal(t, []string{"vip"}, restoredPtr.Groups)
 
 	restoredVal, ok := c2.GetInboundMeta("chain-val")
 	require.True(t, ok)

@@ -109,7 +109,7 @@ type MihomoContainer struct {
 
 var (
 	_ container.ChainCapable        = (*MihomoContainer)(nil)
-	_ container.InboundTagUpdater   = (*MihomoContainer)(nil)
+	_ container.InboundGroupUpdater = (*MihomoContainer)(nil)
 	_ container.InboundMetaProvider = (*MihomoContainer)(nil)
 )
 
@@ -415,7 +415,7 @@ func (c *MihomoContainer) ValidateChainURI(rawURI string) error {
 }
 
 // GetInboundMeta returns the chain and two-layer visibility metadata for tag,
-// with a cloned AccessTags slice.
+// with a cloned Groups slice.
 func (c *MihomoContainer) GetInboundMeta(tag string) (contracts.InboundMeta, bool) {
 	c.inboundsMu.Lock()
 	inb, exists := c.inbounds[tag]
@@ -426,14 +426,14 @@ func (c *MihomoContainer) GetInboundMeta(tag string) (contracts.InboundMeta, boo
 	return inb.Meta(), true
 }
 
-// SetInboundAccessTags updates an inbound's Layer 2 access_tags in memory and
+// SetInboundGroups updates an inbound's Layer 2 visibility groups in memory and
 // InboundStore without reloading the mihomo process, then runs bidirectional
 // user reconciliation so ports are allocated or revoked immediately.
-func (c *MihomoContainer) SetInboundAccessTags(tag string, accessTags []string) error {
+func (c *MihomoContainer) SetInboundGroups(tag string, groups []string) error {
 	if c.isClosed() {
 		return fmt.Errorf("mihomo: container is closed")
 	}
-	normalized, err := contracts.NormalizeAccessTags(accessTags)
+	normalized, err := contracts.NormalizeGroups(groups)
 	if err != nil {
 		return fmt.Errorf("mihomo: %w", err)
 	}
@@ -445,12 +445,12 @@ func (c *MihomoContainer) SetInboundAccessTags(tag string, accessTags []string) 
 		return fmt.Errorf("mihomo: inbound %q not found", tag)
 	}
 
-	prevTags := inb.GetAccessTags()
-	inb.SetAccessTags(normalized)
+	prevGroups := inb.GetGroups()
+	inb.SetGroups(normalized)
 	if err := c.persistInbound(inb); err != nil {
-		inb.SetAccessTags(prevTags)
+		inb.SetGroups(prevGroups)
 		c.inboundsMu.Unlock()
-		return fmt.Errorf("mihomo: persist access tags for inbound %q: %w", tag, err)
+		return fmt.Errorf("mihomo: persist groups for inbound %q: %w", tag, err)
 	}
 	c.inboundsMu.Unlock()
 
@@ -723,11 +723,11 @@ func (c *MihomoContainer) parseFastAddMetadata(tag string, params map[string]any
 	}
 	listenAddr = strings.TrimSpace(listenAddr)
 
-	rawTags, err := parseAccessTagsParam(params["access_tags"])
+	rawGroups, err := parseGroupsParam(params["groups"])
 	if err != nil {
 		return contracts.InboundMeta{}, "", "", err
 	}
-	accessTags, err := contracts.NormalizeAccessTags(rawTags)
+	inboundGroups, err := contracts.NormalizeGroups(rawGroups)
 	if err != nil {
 		return contracts.InboundMeta{}, "", "", fmt.Errorf("mihomo: %w", err)
 	}
@@ -777,7 +777,7 @@ func (c *MihomoContainer) parseFastAddMetadata(tag string, params map[string]any
 
 	return contracts.InboundMeta{
 		InboundType:      inboundType,
-		AccessTags:       accessTags,
+		Groups:           inboundGroups,
 		ChainOutboundURI: chainURI,
 		Remark:           remark,
 		ChainRef:         chainRef,
@@ -796,7 +796,7 @@ func optionalParamString(params map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-func parseAccessTagsParam(raw any) ([]string, error) {
+func parseGroupsParam(raw any) ([]string, error) {
 	if raw == nil {
 		return nil, nil
 	}
@@ -808,13 +808,13 @@ func parseAccessTagsParam(raw any) ([]string, error) {
 		for i, elem := range v {
 			s, ok := elem.(string)
 			if !ok {
-				return nil, fmt.Errorf("mihomo: param \"access_tags\"[%d] must be string, got %T", i, elem)
+				return nil, fmt.Errorf("mihomo: param \"groups\"[%d] must be string, got %T", i, elem)
 			}
 			out = append(out, s)
 		}
 		return out, nil
 	default:
-		return nil, fmt.Errorf("mihomo: param \"access_tags\" must be []string, got %T", raw)
+		return nil, fmt.Errorf("mihomo: param \"groups\" must be []string, got %T", raw)
 	}
 }
 
@@ -1039,7 +1039,7 @@ func (c *MihomoContainer) persistInbound(inb *MihomoInbound) error {
 		ContainerType:    string(contracts.ContainerMihomo),
 		NativeJSON:       native,
 		InboundType:      inboundType,
-		AccessTags:       meta.AccessTags,
+		Groups:           meta.Groups,
 		ChainOutboundURI: meta.ChainOutboundURI,
 		Remark:           meta.Remark,
 		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
@@ -1180,9 +1180,9 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 					}
 				}
 			}
-			accessTags, err := contracts.NormalizeAccessTags(rec.AccessTags)
+			inboundGroups, err := contracts.NormalizeGroups(rec.Groups)
 			if err != nil {
-				log.Warnf("mihomo: skip inbound record %q with invalid access_tags: %v", rec.Tag, err)
+				log.Warnf("mihomo: skip inbound record %q with invalid groups: %v", rec.Tag, err)
 				continue
 			}
 			var chainRef *contracts.ChainRef
@@ -1195,7 +1195,7 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 			}
 			inb.SetMeta(contracts.InboundMeta{
 				InboundType:      inboundType,
-				AccessTags:       accessTags,
+				Groups:           inboundGroups,
 				ChainOutboundURI: rec.ChainOutboundURI,
 				Remark:           rec.Remark,
 				ChainRef:         chainRef,
@@ -1362,7 +1362,7 @@ func (c *MihomoContainer) startUserEventHandlerWithSession(s *mihomoSession) {
 // handleUserEvent routes a single user event to every inbound.
 //
 //   - Add/Update: evaluate CanUserAccessInbound per inbound (Layer 1 node group
-//   - Layer 2 access_tags); add forward rule if allowed, remove if denied.
+//   - Layer 2 inbound groups); add forward rule if allowed, remove if denied.
 //   - Remove: release forward rule on every inbound for this user.
 //
 // Per-inbound failures are logged (inside syncUserToInbound /
@@ -1392,13 +1392,13 @@ func (c *MihomoContainer) syncUserToInbound(username string, user *contracts.Use
 		return
 	}
 	for _, inb := range c.snapshotInbounds() {
-		if c.userMgr.CanUserAccessInbound(user, inb.GetAccessTags()) {
+		if c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 			if _, err := inb.AddUser(username, user); err != nil {
 				log.Warn("mihomo: add user to inbound failed",
 					"user", username, "inbound", inb.Tag(), "err", err)
 				continue
 			}
-			if !c.userMgr.CanUserAccessInbound(user, inb.GetAccessTags()) {
+			if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 				_ = inb.RemoveUser(username)
 			}
 		} else {
@@ -1440,7 +1440,7 @@ func (c *MihomoContainer) snapshotInbounds() []*MihomoInbound {
 
 // reconcileUsers is the "full sweep" path: bring every inbound's forward
 // rules in line with UserManager's current visible users and each inbound's
-// Layer 2 access_tags.
+// Layer 2 groups.
 //
 // Called on Start after the initial restore, and on every reconcile tick.
 // Best-effort: per-user failures are logged and skipped.
@@ -1459,7 +1459,7 @@ func (c *MihomoContainer) reconcileUsers() {
 // reconcileUsersForInbound performs bidirectional reconciliation for a single
 // inbound: removing tracked users who are no longer authorized (Layer 1 + Layer 2)
 // and adding visible users who pass CanUserAccessInbound and are not yet tracked.
-// Called by FastAddInbound and SetInboundAccessTags outside inboundsMu.
+// Called by FastAddInbound and SetInboundGroups outside inboundsMu.
 func (c *MihomoContainer) reconcileUsersForInbound(tag string) {
 	if c.userMgr == nil {
 		return
@@ -1483,10 +1483,10 @@ func indexUsersByName(users []*contracts.User) map[string]*contracts.User {
 }
 
 func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*contracts.User, visible map[string]*contracts.User) {
-	accessTags := inb.GetAccessTags()
+	inboundGroups := inb.GetGroups()
 	for _, username := range inb.listAddedUsers() {
 		user, ok := visible[username]
-		if ok && c.userMgr.CanUserAccessInbound(user, accessTags) {
+		if ok && c.userMgr.CanUserAccessInbound(user, inboundGroups) {
 			continue
 		}
 		if err := inb.RemoveUser(username); err != nil {
@@ -1495,7 +1495,7 @@ func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*con
 		}
 	}
 	for _, user := range users {
-		if !c.userMgr.CanUserAccessInbound(user, accessTags) {
+		if !c.userMgr.CanUserAccessInbound(user, inboundGroups) {
 			continue
 		}
 		if inb.hasAddedUser(user.Username) {
@@ -1506,7 +1506,7 @@ func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*con
 				"user", user.Username, "inbound", inb.Tag(), "err", err)
 			continue
 		}
-		if !c.userMgr.CanUserAccessInbound(user, inb.GetAccessTags()) {
+		if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 			_ = inb.RemoveUser(user.Username)
 		}
 	}

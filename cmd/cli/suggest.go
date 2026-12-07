@@ -354,9 +354,9 @@ var (
 		Default:     false,
 	}
 
-	accessTagsSuggest = prompt.Suggest{
-		Text:        "access_tags",
-		Description: "comma-separated Layer 2 access tags (empty = unrestricted)",
+	inboundGroupsSuggest = prompt.Suggest{
+		Text:        "groups",
+		Description: "comma-separated Layer 2 allowed user groups (empty = inherit node groups)",
 		Default:     "",
 	}
 

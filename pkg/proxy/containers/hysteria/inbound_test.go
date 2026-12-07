@@ -332,7 +332,7 @@ func TestHysteriaInbound_FastAdd_MetaAndRollback(t *testing.T) {
 		{"chain inbound_type", defaultInboundTag, map[string]any{"inbound_type": "chain", "chain_uri": "socks5://1.2.3.4:1080"}},
 		{"chain_uri with direct", defaultInboundTag, map[string]any{"inbound_type": "direct", "chain_uri": "hy2://pw@1.2.3.4:443"}},
 		{"chain_uri alone", defaultInboundTag, map[string]any{"chain_uri": "socks5://1.2.3.4:1080"}},
-		{"invalid access_tags", defaultInboundTag, map[string]any{"access_tags": []string{"bad tag"}}},
+		{"invalid groups", defaultInboundTag, map[string]any{"groups": []string{"bad tag"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := hc.FastAddInbound(tc.tag, tc.params); err == nil {
@@ -341,14 +341,14 @@ func TestHysteriaInbound_FastAdd_MetaAndRollback(t *testing.T) {
 		})
 	}
 
-	// Valid FastAddInbound with access_tags, remark, and legacy ignored protocol params.
+	// Valid FastAddInbound with groups, remark, and legacy ignored protocol params.
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{" vip ", "jp", "vip"},
-		"remark":      "  JP Edge  ",
-		"protocol":    "vless",
-		"port":        uint32(443),
-		"password":    "ignored-legacy",
-		"obfs":        "salamander",
+		"groups":   []string{" vip ", "jp", "vip"},
+		"remark":   "  JP Edge  ",
+		"protocol": "vless",
+		"port":     uint32(443),
+		"password": "ignored-legacy",
+		"obfs":     "salamander",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
@@ -361,12 +361,12 @@ func TestHysteriaInbound_FastAdd_MetaAndRollback(t *testing.T) {
 	if inb.Port() != 9443 || inb.Protocol() != contracts.ProtocolHysteria2 {
 		t.Errorf("legacy ignored params mutated inbound: port=%d protocol=%q", inb.Port(), inb.Protocol())
 	}
-	if !reflect.DeepEqual(inb.AccessTags(), []string{"jp", "vip"}) || inb.Remark() != "JP Edge" {
-		t.Errorf("inbound meta = (%v, %q), want ([jp vip], JP Edge)", inb.AccessTags(), inb.Remark())
+	if !reflect.DeepEqual(inb.Groups(), []string{"jp", "vip"}) || inb.Remark() != "JP Edge" {
+		t.Errorf("inbound meta = (%v, %q), want ([jp vip], JP Edge)", inb.Groups(), inb.Remark())
 	}
 
 	meta, ok := hc.GetInboundMeta(defaultInboundTag)
-	if !ok || !reflect.DeepEqual(meta.AccessTags, []string{"jp", "vip"}) || meta.Remark != "JP Edge" {
+	if !ok || !reflect.DeepEqual(meta.Groups, []string{"jp", "vip"}) || meta.Remark != "JP Edge" {
 		t.Fatalf("GetInboundMeta = (%+v, %v)", meta, ok)
 	}
 
@@ -374,39 +374,39 @@ func TestHysteriaInbound_FastAdd_MetaAndRollback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildDetail: %v", err)
 	}
-	if !reflect.DeepEqual(detail.AccessTags, []string{"jp", "vip"}) || detail.Remark != "JP Edge" {
-		t.Errorf("detail meta = (%v, %q)", detail.AccessTags, detail.Remark)
+	if !reflect.DeepEqual(detail.Groups, []string{"jp", "vip"}) || detail.Remark != "JP Edge" {
+		t.Errorf("detail meta = (%v, %q)", detail.Groups, detail.Remark)
 	}
 
-	// Runtime SetInboundAccessTags update + DB persistence.
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{" pro ", "jp"}); err != nil {
-		t.Fatalf("SetInboundAccessTags: %v", err)
+	// Runtime SetInboundGroups update + DB persistence.
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{" pro ", "jp"}); err != nil {
+		t.Fatalf("SetInboundGroups: %v", err)
 	}
-	if !reflect.DeepEqual(inb.AccessTags(), []string{"jp", "pro"}) {
-		t.Errorf("inb.AccessTags() = %v, want [jp pro]", inb.AccessTags())
+	if !reflect.DeepEqual(inb.Groups(), []string{"jp", "pro"}) {
+		t.Errorf("inb.Groups() = %v, want [jp pro]", inb.Groups())
 	}
 
-	// Rollback on DB error for both SetInboundAccessTags and FastAddInbound.
+	// Rollback on DB error for both SetInboundGroups and FastAddInbound.
 	_ = sm.Close()
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{"broken"}); err == nil {
-		t.Fatal("expected SetInboundAccessTags error when DB closed")
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"broken"}); err == nil {
+		t.Fatal("expected SetInboundGroups error when DB closed")
 	}
-	if !reflect.DeepEqual(inb.AccessTags(), []string{"jp", "pro"}) {
-		t.Errorf("inb.AccessTags() did not roll back: %v", inb.AccessTags())
+	if !reflect.DeepEqual(inb.Groups(), []string{"jp", "pro"}) {
+		t.Errorf("inb.Groups() did not roll back: %v", inb.Groups())
 	}
 	metaAfterTagFail, _ := hc.GetInboundMeta(defaultInboundTag)
-	if !reflect.DeepEqual(metaAfterTagFail.AccessTags, []string{"jp", "pro"}) {
-		t.Errorf("GetInboundMeta did not roll back: %v", metaAfterTagFail.AccessTags)
+	if !reflect.DeepEqual(metaAfterTagFail.Groups, []string{"jp", "pro"}) {
+		t.Errorf("GetInboundMeta did not roll back: %v", metaAfterTagFail.Groups)
 	}
 
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"broken"},
-		"remark":      "ShouldRollback",
+		"groups": []string{"broken"},
+		"remark": "ShouldRollback",
 	}); err == nil {
 		t.Fatal("expected FastAddInbound error when DB closed")
 	}
-	if !reflect.DeepEqual(inb.AccessTags(), []string{"jp", "pro"}) || inb.Remark() != "JP Edge" {
-		t.Errorf("FastAddInbound did not roll back inbound state: tags=%v remark=%q", inb.AccessTags(), inb.Remark())
+	if !reflect.DeepEqual(inb.Groups(), []string{"jp", "pro"}) || inb.Remark() != "JP Edge" {
+		t.Errorf("FastAddInbound did not roll back inbound state: groups=%v remark=%q", inb.Groups(), inb.Remark())
 	}
 }
 
@@ -514,7 +514,7 @@ func TestHysteriaInbound_ToNativeFromNative_AndExplicitConfigWins(t *testing.T) 
 			CertSource:    "none",
 			NativeJSON:    native,
 			InboundType:   string(contracts.InboundTypeDirect),
-			AccessTags:    []string{"vip"},
+			Groups:        []string{"vip"},
 			Remark:        "StoredRemark",
 		}); err != nil {
 			t.Fatalf("InboundStore.Save: %v", err)
@@ -535,7 +535,7 @@ func TestHysteriaInbound_ToNativeFromNative_AndExplicitConfigWins(t *testing.T) 
 			t.Fatalf("restored fields mismatch: %+v", inb.Extra())
 		}
 		meta, ok := hc.GetInboundMeta(defaultInboundTag)
-		if !ok || !reflect.DeepEqual(meta.AccessTags, []string{"vip"}) || meta.Remark != "StoredRemark" {
+		if !ok || !reflect.DeepEqual(meta.Groups, []string{"vip"}) || meta.Remark != "StoredRemark" {
 			t.Fatalf("restored meta mismatch: %+v (ok=%v)", meta, ok)
 		}
 	})
@@ -560,7 +560,7 @@ func TestHysteriaInbound_ToNativeFromNative_AndExplicitConfigWins(t *testing.T) 
 			CertSource:    "none",
 			NativeJSON:    native,
 			InboundType:   string(contracts.InboundTypeDirect),
-			AccessTags:    []string{"vip"},
+			Groups:        []string{"vip"},
 			Remark:        "StoredRemark",
 		}); err != nil {
 			t.Fatalf("InboundStore.Save: %v", err)
@@ -603,7 +603,7 @@ func TestHysteriaInbound_ConfigAndExtra_DefensiveCloning(t *testing.T) {
 		WithInboundHost("hy.example.com"),
 		WithInboundAuthCallbackPort(8080),
 		WithInboundVersion("app/v2.7.1"),
-		WithInboundAccessTags([]string{"vip"}),
+		WithInboundGroups([]string{"vip"}),
 		WithInboundRemark("Main"),
 	)
 
@@ -620,7 +620,7 @@ func TestHysteriaInbound_ConfigAndExtra_DefensiveCloning(t *testing.T) {
 	extra["transport"] = "tcp"
 	extra["injected2"] = "boom2"
 
-	tags := inb.AccessTags()
+	tags := inb.Groups()
 	tags[0] = "tampered-tag"
 
 	if inb.Tag() != defaultInboundTag || inb.Port() != 9443 || inb.ListenAddr() != "127.0.0.1" {
@@ -629,8 +629,8 @@ func TestHysteriaInbound_ConfigAndExtra_DefensiveCloning(t *testing.T) {
 	if inb.Domain() != "hy.example.com" || !inb.Enabled() {
 		t.Errorf("Config/Extra mutation affected domain/enabled: domain=%q enabled=%v", inb.Domain(), inb.Enabled())
 	}
-	if !reflect.DeepEqual(inb.AccessTags(), []string{"vip"}) {
-		t.Errorf("AccessTags mutation affected internal slice: %v", inb.AccessTags())
+	if !reflect.DeepEqual(inb.Groups(), []string{"vip"}) {
+		t.Errorf("Groups mutation affected internal slice: %v", inb.Groups())
 	}
 
 	freshExtra := inb.Extra()
@@ -657,8 +657,8 @@ func TestHysteriaInbound_RemoveAndReEnable(t *testing.T) {
 	}
 
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
-		"remark":      "Initial",
+		"groups": []string{"vip"},
+		"remark": "Initial",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
@@ -708,8 +708,8 @@ func TestHysteriaInbound_RemoveAndReEnable(t *testing.T) {
 
 	// Re-enable via FastAddInbound persists enabled=true.
 	if err := hc2.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"pro"},
-		"remark":      "ReEnabled",
+		"groups": []string{"pro"},
+		"remark": "ReEnabled",
 	}); err != nil {
 		t.Fatalf("re-enable FastAddInbound: %v", err)
 	}
@@ -896,8 +896,8 @@ func TestHysteriaInbound_SecurityInvariant_NoTrafficStatsLeak(t *testing.T) {
 		t.Fatalf("NewHysteriaContainer: %v", err)
 	}
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
-		"remark":      "SecCheck",
+		"groups": []string{"vip"},
+		"remark": "SecCheck",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}

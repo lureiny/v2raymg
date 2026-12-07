@@ -49,7 +49,7 @@ v2raymg server --conf config.yaml
 v2raymg cli --conf .v2raymg-tools.yaml
 ```
 
-The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `SetInboundTags`, chain/access-tag options), certificate, and statistics management with auto-completion.
+The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `SetInboundGroups`, chain/group options), certificate, and statistics management with auto-completion.
 
 ## HTTP API
 
@@ -97,10 +97,10 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 |--------|------|-------------|
 | GET | `/api/inbound` | Get unified inbound detail (`Detail` / `[]Detail`) across containers (supports `src_tag` & `container` filters) |
 | POST | `/api/inbound` | Add inbound (raw JSON, `xray` only) |
-| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `access_tags`, `chain_ref`, redacted chain summary) |
-| PUT | `/api/inbounds/tags` | Dynamically update inbound Layer 2 `access_tags` without restart |
+| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `groups`, `chain_ref`, redacted chain summary) |
+| PUT | `/api/inbounds/groups` | Dynamically update inbound allowed user `groups` without restart |
 | DELETE | `/api/inbounds` | Delete inbound by `container` + `name` (supports `force` flag & relay cascade revoke) |
-| POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain`, cluster-internal `chain_target`, & Layer 2 `access_tags`) |
+| POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain`, cluster-internal `chain_target`, & inbound `groups`) |
 
 ### Admin — Node & Cluster
 

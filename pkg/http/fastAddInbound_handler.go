@@ -19,7 +19,7 @@ import (
 
 const fastAddInboundHelp = `POST /api/inbound/fast
 	快速添加指定配置的inbound
-	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "chain_target":{"node":"","container":"","inbound":"","host_override":""}, "access_tags":[], "remark":"", ...}
+	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "chain_target":{"node":"","container":"","inbound":"","host_override":""}, "groups":[], "remark":"", ...}
 	protocol: vless, vmess, trojan, shadowsocks, hysteria2, tuic, anytls (hysteria2/tuic/anytls 仅 container=mihomo)
 	transport: tcp, ws, h2(http), grpc, httpupgrade, xhttp, splithttp (也可用 stream 字段, 向后兼容)
 	security: tls(默认), reality
@@ -27,7 +27,7 @@ const fastAddInboundHelp = `POST /api/inbound/fast
 	inbound_type: direct(默认) 或 chain (仅 127.0.0.1 本地链式代理入口; container 需支持 chain outbound)
 	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, snell://, vless://, trojan://); direct 时禁止填写, 与 chain_target 互斥
 	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定, 与 chain_uri 互斥, 禁止自环与链式嵌套
-	access_tags: Layer 2 访问控制标签数组 (空数组表示所有可见用户均可使用)
+	groups: Layer 2 允许访问的用户分组数组 (必须与 user.group 匹配；空数组表示继承节点 group 限制)
 	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment 或出口节点-入站名)
 	reality_target, reality_server_names, reality_short_ids: Reality 参数
 	flow: VLESS flow, 一般为 "xtls-rprx-vision" (配合 reality 使用)
@@ -119,7 +119,7 @@ type FastAddInboundReq struct {
 	InboundType string           `json:"inbound_type,omitempty" jsonschema:"Inbound exposure mode: 'direct' (default) or 'chain' (loopback-only local relay bound to 127.0.0.1)"`
 	ChainURI    string           `json:"chain_uri,omitempty" jsonschema:"Upstream proxy URI for 'chain' inbounds (mutually exclusive with chain_target; forbidden when 'direct')"`
 	ChainTarget *ChainTargetSpec `json:"chain_target,omitempty" jsonschema:"Cluster-internal exit node inbound target for 'chain' inbounds; automatically provisions a relay on the exit node (mutually exclusive with chain_uri; forbidden when 'direct')"`
-	AccessTags  []string         `json:"access_tags,omitempty" jsonschema:"Layer 2 access tags restricting which users may use this inbound (empty means unrestricted)"`
+	Groups      []string         `json:"groups,omitempty" jsonschema:"Layer 2 allowed user groups matching user.group (empty inherits node group visibility)"`
 	Remark      string           `json:"remark,omitempty" jsonschema:"Optional human-readable remark (chain inbounds default to the URI fragment if omitted)"`
 }
 
@@ -184,7 +184,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 		Scope:          ScopeAdmin,
 		Help:           fastAddInboundHelp,
 		MCPName:        "fast_add_inbound",
-		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and Layer 2 access_tags options. Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
+		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and Layer 2 groups options. Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
 		Execute: func(ctx context.Context, caller Caller, req FastAddInboundReq) (map[string]any, error) {
@@ -252,9 +252,9 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 				}
 			}
 
-			accessTags, err := contracts.NormalizeAccessTags(req.AccessTags)
+			inboundGroups, err := contracts.NormalizeGroups(req.Groups)
 			if err != nil {
-				return nil, NewEndpointErr(400, fmt.Sprintf("invalid access_tags: %v", err))
+				return nil, NewEndpointErr(400, fmt.Sprintf("invalid groups: %v", err))
 			}
 
 			req.Target = resolveTarget(req.Target, s.Name)
@@ -423,7 +423,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 			}
 
 			if hasChainTarget {
-				return s.executeFastAddWithChainTarget(ctx, req, inboundType, transport, accessTags, extra, nodes, exitNode, exitCT, exitInbound, hostOverride)
+				return s.executeFastAddWithChainTarget(ctx, req, inboundType, transport, inboundGroups, extra, nodes, exitNode, exitCT, exitInbound, hostOverride)
 			}
 
 			rpcClient := client.NewEndNodeClient(nodes, s.GetLocalNode())
@@ -446,7 +446,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 				ExtraParams:        extra,
 				InboundType:        string(inboundType),
 				ChainUri:           chainURI,
-				AccessTags:         accessTags,
+				Groups:             inboundGroups,
 				Remark:             strings.TrimSpace(req.Remark),
 			}, s.GetClusterToken())
 			if len(failedList) != 0 {
@@ -464,7 +464,7 @@ func (s *HttpServer) executeFastAddWithChainTarget(
 	req FastAddInboundReq,
 	inboundType contracts.InboundType,
 	transport string,
-	accessTags []string,
+	inboundGroups []string,
 	extra map[string]string,
 	nodes []*cluster.Node,
 	exitNode *cluster.Node,
@@ -571,7 +571,7 @@ func (s *HttpServer) executeFastAddWithChainTarget(
 				ExtraParams:        extra,
 				InboundType:        string(inboundType),
 				ChainUri:           provRsp.GetOutboundUri(),
-				AccessTags:         accessTags,
+				Groups:             inboundGroups,
 				Remark:             strings.TrimSpace(req.Remark),
 				ChainRef:           chainRefProto,
 			},

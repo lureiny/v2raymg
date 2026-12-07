@@ -44,7 +44,7 @@ func (s *EndNodeServer) GetProfile(ctx context.Context, req *proto.GetProfileReq
 				if s.containerMgr != nil {
 					if c, ok := s.containerMgr.Get(r.ContainerType); ok {
 						if mp, ok := c.(container.InboundMetaProvider); ok {
-							if meta, found := mp.GetInboundMeta(r.InboundTag); found && !s.userMgr.CanUserAccessInbound(user, meta.AccessTags) {
+							if meta, found := mp.GetInboundMeta(r.InboundTag); found && !s.userMgr.CanUserAccessInbound(user, meta.Groups) {
 								continue
 							}
 						}
@@ -85,19 +85,12 @@ func (s *EndNodeServer) AddUsers(ctx context.Context, addUsersReq *proto.UserOpR
 		if user.ExpireTime > 0 {
 			ttl = time.Until(time.Unix(user.ExpireTime, 0))
 		}
-		inboundTags, tagErr := contracts.NormalizeAccessTags(user.GetInboundTags())
-		if tagErr != nil {
-			log.Error("add user failed: invalid inbound_tags", "err", tagErr, "user", user.Name)
-			addUsersRsp.Msg += fmt.Sprintf("user: %s add failed: %s|", user.Name, tagErr.Error())
-			continue
-		}
 		err := s.userMgr.AddUser(usermanager.AddUserRequest{
 			Username:    user.Name,
 			Password:    user.Passwd,
 			TTL:         ttl,
 			Role:        user.Role,
 			TargetGroup: user.Group,
-			InboundTags: inboundTags,
 		})
 		if err != nil {
 			log.Error("add user failed", "err", err.Error(), "user", user.Name)
@@ -205,11 +198,6 @@ func (s *EndNodeServer) UpdateUsers(ctx context.Context, updateUsersReq *proto.U
 			}
 			if err := s.userMgr.SetUserClientLimit(user.Name, mc, int(user.ClientRecycleDelaySec), int(user.ClientDrainSec)); err != nil {
 				errMsgs = append(errMsgs, fmt.Sprintf("set client limit for %s: %s", user.Name, err.Error()))
-			}
-		}
-		if user.GetUpdateInboundTags() {
-			if err := s.userMgr.SetUserInboundTags(user.Name, user.GetInboundTags()); err != nil {
-				errMsgs = append(errMsgs, fmt.Sprintf("set inbound tags for %s: %s", user.Name, err.Error()))
 			}
 		}
 	}

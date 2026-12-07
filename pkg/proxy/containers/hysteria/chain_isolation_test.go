@@ -145,9 +145,9 @@ func TestHysteria_FastAddInbound_RejectsChainAndPersistsMeta(t *testing.T) {
 			params: map[string]any{"inbound_type": "unknown"},
 		},
 		{
-			name:   "invalid access_tags",
+			name:   "invalid groups",
 			tag:    defaultInboundTag,
-			params: map[string]any{"access_tags": []string{"bad tag!"}},
+			params: map[string]any{"groups": []string{"bad tag!"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -157,10 +157,10 @@ func TestHysteria_FastAddInbound_RejectsChainAndPersistsMeta(t *testing.T) {
 		})
 	}
 
-	// Valid direct FastAddInbound with access_tags and remark.
+	// Valid direct FastAddInbound with groups and remark.
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
 		"inbound_type": "direct",
-		"access_tags":  []string{" vip ", "home-sh", "vip", ""},
+		"groups":       []string{" vip ", "home-sh", "vip", ""},
 		"remark":       "  HK Hy2  ",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
@@ -174,18 +174,18 @@ func TestHysteria_FastAddInbound_RejectsChainAndPersistsMeta(t *testing.T) {
 	if meta.InboundType != contracts.InboundTypeDirect {
 		t.Errorf("InboundType = %q, want direct", meta.InboundType)
 	}
-	if !reflect.DeepEqual(meta.AccessTags, []string{"home-sh", "vip"}) {
-		t.Errorf("AccessTags = %v, want [home-sh vip]", meta.AccessTags)
+	if !reflect.DeepEqual(meta.Groups, []string{"home-sh", "vip"}) {
+		t.Errorf("Groups = %v, want [home-sh vip]", meta.Groups)
 	}
 	if meta.Remark != "HK Hy2" {
 		t.Errorf("Remark = %q, want HK Hy2", meta.Remark)
 	}
 
 	// Mutating returned slice must not affect internal state.
-	meta.AccessTags[0] = "tampered"
+	meta.Groups[0] = "tampered"
 	meta2, _ := mp.GetInboundMeta(defaultInboundTag)
-	if !reflect.DeepEqual(meta2.AccessTags, []string{"home-sh", "vip"}) {
-		t.Errorf("internal AccessTags mutated: %v", meta2.AccessTags)
+	if !reflect.DeepEqual(meta2.Groups, []string{"home-sh", "vip"}) {
+		t.Errorf("internal Groups mutated: %v", meta2.Groups)
 	}
 
 	// Verify DB persistence.
@@ -196,7 +196,7 @@ func TestHysteria_FastAddInbound_RejectsChainAndPersistsMeta(t *testing.T) {
 	if rec == nil {
 		t.Fatal("expected persisted record")
 	}
-	if rec.InboundType != "direct" || rec.Remark != "HK Hy2" || !reflect.DeepEqual(rec.AccessTags, []string{"home-sh", "vip"}) {
+	if rec.InboundType != "direct" || rec.Remark != "HK Hy2" || !reflect.DeepEqual(rec.Groups, []string{"home-sh", "vip"}) {
 		t.Errorf("unexpected persisted record: %+v", rec)
 	}
 
@@ -205,22 +205,22 @@ func TestHysteria_FastAddInbound_RejectsChainAndPersistsMeta(t *testing.T) {
 		t.Error("GetInboundMeta(other) should return false")
 	}
 
-	// Disabled inbound hides meta and rejects SetInboundAccessTags.
+	// Disabled inbound hides meta and rejects SetInboundGroups.
 	if err := hc.RemoveInboundConfig(defaultInboundTag); err != nil {
 		t.Fatalf("RemoveInboundConfig: %v", err)
 	}
 	if _, ok := mp.GetInboundMeta(defaultInboundTag); ok {
 		t.Error("GetInboundMeta should return false when disabled")
 	}
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{"vip"}); err == nil {
-		t.Error("SetInboundAccessTags should fail when disabled")
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"vip"}); err == nil {
+		t.Error("SetInboundGroups should fail when disabled")
 	}
 }
 
 func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 	dir := t.TempDir()
 	bin, pidFile := writeFakeHysteriaBinary(t, dir)
-	sm, fm, um := newIsolationTestDeps(t, []string{"vip"})
+	sm, fm, um := newIsolationTestDeps(t, []string{"vip", "basic"})
 
 	cfg := newLifecycleTestConfig(dir, bin)
 	cfg.CertFile = filepath.Join(dir, "cert.pem")
@@ -231,7 +231,7 @@ func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 		t.Fatalf("NewHysteriaContainer: %v", err)
 	}
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
+		"groups": []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
@@ -242,31 +242,29 @@ func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 	defer func() { _ = hc.Stop() }()
 	waitPidAlive(t, pidFile, 5*time.Second)
 
-	// 1. Bob: group="basic" (fails Layer 1), inbound_tags=["vip"] -> MUST BE REJECTED on UserEventAdd!
+	// 1. Bob: group="other" (fails Layer 1) -> MUST BE REJECTED on UserEventAdd!
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "bob",
 		Password:    "pw",
-		TargetGroup: "basic",
-		InboundTags: []string{"vip"},
+		TargetGroup: "other",
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
 
-	// 2. Alice: group="vip" (passes Layer 1), inbound_tags=[] -> MUST BE REJECTED (same-name "vip" isolation)!
+	// 2. Alice: group="basic" (passes Layer 1, fails Layer 2 inbound groups=["vip"]) -> MUST BE REJECTED!
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
-		TargetGroup: "vip",
+		TargetGroup: "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 
-	// 3. Carol: group="vip", inbound_tags=["vip"] -> MUST BE ALLOCATED on UserEventAdd!
+	// 3. Carol: group="vip" (passes Layer 1 & Layer 2) -> MUST BE ALLOCATED on UserEventAdd!
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "carol",
 		Password:    "pw",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
@@ -282,31 +280,31 @@ func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 		t.Fatalf("bob (Layer 1 denied) leaked forward rule on UserEventAdd")
 	}
 	if fm.GetRule(aliceKey) != nil {
-		t.Fatalf("alice (Layer 2 denied despite same-name vip group) leaked forward rule on UserEventAdd")
+		t.Fatalf("alice (Layer 2 denied) leaked forward rule on UserEventAdd")
 	}
 
-	// Dynamic UserEventUpdate: grant alice ["vip"] -> rule allocated; revoke carol -> rule released.
-	if err := um.SetUserInboundTags("alice", []string{"vip"}); err != nil {
-		t.Fatalf("SetUserInboundTags alice: %v", err)
+	// Dynamic UserEventUpdate: move alice to "vip" -> rule allocated; move carol to "basic" -> rule released.
+	if err := um.SetUserGroup("alice", "vip"); err != nil {
+		t.Fatalf("SetUserGroup alice: %v", err)
 	}
 	waitRuleState(t, fm, aliceKey, true)
 
-	if err := um.SetUserInboundTags("carol", nil); err != nil {
-		t.Fatalf("SetUserInboundTags carol: %v", err)
+	if err := um.SetUserGroup("carol", "basic"); err != nil {
+		t.Fatalf("SetUserGroup carol: %v", err)
 	}
 	waitRuleState(t, fm, carolKey, false)
 
-	// Dynamic UserEventUpdate: move alice to group="basic" -> fails Layer 1 -> rule released.
-	if err := um.SetUserGroup("alice", "basic"); err != nil {
-		t.Fatalf("SetUserGroup alice: %v", err)
+	// Dynamic UserEventUpdate: move alice to group="other" -> fails Layer 1 -> rule released.
+	if err := um.SetUserGroup("alice", "other"); err != nil {
+		t.Fatalf("SetUserGroup alice other: %v", err)
 	}
 	waitRuleState(t, fm, aliceKey, false)
 }
 
-func TestHysteria_SetInboundAccessTags_DynamicNoRestartAndRollback(t *testing.T) {
+func TestHysteria_SetInboundGroups_DynamicNoRestartAndRollback(t *testing.T) {
 	dir := t.TempDir()
 	bin, pidFile := writeFakeHysteriaBinary(t, dir)
-	sm, fm, um := newIsolationTestDeps(t, []string{"vip"})
+	sm, fm, um := newIsolationTestDeps(t, []string{"vip", "basic"})
 
 	cfg := newLifecycleTestConfig(dir, bin)
 	cfg.CertFile = filepath.Join(dir, "cert.pem")
@@ -320,15 +318,14 @@ func TestHysteria_SetInboundAccessTags_DynamicNoRestartAndRollback(t *testing.T)
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
-		TargetGroup: "vip",
+		TargetGroup: "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "bob",
 		Password:    "pw",
-		TargetGroup: "basic",
-		InboundTags: []string{"vip"},
+		TargetGroup: "other",
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
@@ -336,7 +333,6 @@ func TestHysteria_SetInboundAccessTags_DynamicNoRestartAndRollback(t *testing.T)
 		Username:    "carol",
 		Password:    "pw",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
@@ -355,7 +351,7 @@ func TestHysteria_SetInboundAccessTags_DynamicNoRestartAndRollback(t *testing.T)
 	bobKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":bob"
 	carolKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":carol"
 
-	// Initially untagged: alice & carol allocated, bob denied.
+	// Initially empty inbound groups (inherits L1): alice & carol allocated, bob denied.
 	if fm.GetRule(aliceKey) == nil || fm.GetRule(carolKey) == nil {
 		t.Fatalf("expected alice and carol rules initially")
 	}
@@ -365,11 +361,11 @@ func TestHysteria_SetInboundAccessTags_DynamicNoRestartAndRollback(t *testing.T)
 	carolPort := fm.GetRule(carolKey).ListenPort
 
 	// Narrow to ["vip"]: alice immediately revoked, carol preserved, NO process restart.
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{" vip ", "home", "vip"}); err != nil {
-		t.Fatalf("SetInboundAccessTags narrow: %v", err)
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{" vip ", "home", "vip"}); err != nil {
+		t.Fatalf("SetInboundGroups narrow: %v", err)
 	}
 	if fm.GetRule(aliceKey) != nil {
-		t.Fatal("alice rule should be revoked immediately after SetInboundAccessTags")
+		t.Fatal("alice rule should be revoked immediately after SetInboundGroups")
 	}
 	if fm.GetRule(bobKey) != nil {
 		t.Fatal("bob rule must remain absent")
@@ -379,39 +375,39 @@ func TestHysteria_SetInboundAccessTags_DynamicNoRestartAndRollback(t *testing.T)
 	}
 	pidAfter, ok := readPidFile(pidFile)
 	if !ok || pidAfter != pid1 || !processAlive(pid1) {
-		t.Fatalf("process restarted across SetInboundAccessTags: pid1=%d pidAfter=%d alive=%v", pid1, pidAfter, processAlive(pid1))
+		t.Fatalf("process restarted across SetInboundGroups: pid1=%d pidAfter=%d alive=%v", pid1, pidAfter, processAlive(pid1))
 	}
 
-	// Clear tags back to public: alice immediately gets a port again.
-	if err := hc.SetInboundAccessTags(defaultInboundTag, nil); err != nil {
-		t.Fatalf("SetInboundAccessTags clear: %v", err)
+	// Clear groups back to inherit L1: alice immediately gets a port again.
+	if err := hc.SetInboundGroups(defaultInboundTag, nil); err != nil {
+		t.Fatalf("SetInboundGroups clear: %v", err)
 	}
 	if fm.GetRule(aliceKey) == nil {
-		t.Fatal("alice rule should be re-allocated immediately after clearing tags")
+		t.Fatal("alice rule should be re-allocated immediately after clearing groups")
 	}
 	if fm.GetRule(bobKey) != nil {
 		t.Fatal("bob rule must remain absent (fails Layer 1)")
 	}
 
 	// Validation errors.
-	if err := hc.SetInboundAccessTags("wrong-tag", []string{"vip"}); err == nil {
+	if err := hc.SetInboundGroups("wrong-tag", []string{"vip"}); err == nil {
 		t.Error("expected error for wrong tag")
 	}
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{"bad/tag"}); err == nil {
-		t.Error("expected error for invalid tag")
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"bad/tag"}); err == nil {
+		t.Error("expected error for invalid group")
 	}
 
 	// Store failure rollback: set ["vip"], close DB, attempt update -> error & rollback to ["vip"].
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{"vip"}); err != nil {
-		t.Fatalf("SetInboundAccessTags [vip]: %v", err)
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"vip"}); err != nil {
+		t.Fatalf("SetInboundGroups [vip]: %v", err)
 	}
 	_ = sm.Close()
-	if err := hc.SetInboundAccessTags(defaultInboundTag, []string{"other"}); err == nil {
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"other"}); err == nil {
 		t.Fatal("expected error when store Save fails")
 	}
 	meta, ok := hc.GetInboundMeta(defaultInboundTag)
-	if !ok || !reflect.DeepEqual(meta.AccessTags, []string{"vip"}) {
-		t.Fatalf("AccessTags did not roll back on store error: %+v (ok=%v)", meta, ok)
+	if !ok || !reflect.DeepEqual(meta.Groups, []string{"vip"}) {
+		t.Fatalf("Groups did not roll back on store error: %+v (ok=%v)", meta, ok)
 	}
 }
 
@@ -428,7 +424,7 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 		t.Fatalf("nil userMgr GetUserSubscriptions = (%v, %v), want (nil, nil)", subs, err)
 	}
 
-	sm, _, um := newIsolationTestDeps(t, []string{"vip"})
+	sm, _, um := newIsolationTestDeps(t, []string{"vip", "basic"})
 	hc, err := NewHysteriaContainer(
 		HysteriaConfig{Listen: "127.0.0.1", Port: 9443},
 		WithStoreMgr(sm),
@@ -440,15 +436,14 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
-		TargetGroup: "vip",
+		TargetGroup: "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "bob",
 		Password:    "pw",
-		TargetGroup: "basic",
-		InboundTags: []string{"vip"},
+		TargetGroup: "other",
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
@@ -456,19 +451,18 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 		Username:    "carol",
 		Password:    "pw",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
 
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
-		"remark":      "SH-Home",
+		"groups": []string{"vip"},
+		"remark": "SH-Home",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
 
-	// Even if a port mapping existed and caller forged req.User tags,
+	// Even if a port mapping existed and caller forged req.User TargetGroup,
 	// CanUserAccessInboundByUsername must reject alice and bob.
 	um.SetPortMappingForTest("alice", 9443, 24111)
 	um.SetPortMappingForTest("bob", 9443, 24112)
@@ -479,7 +473,6 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 				Username:    uname,
 				AuthToken:   "tok",
 				TargetGroup: "vip",
-				InboundTags: []string{"vip"},
 			},
 			Host:     "example.com",
 			NodeName: "Tokyo",
@@ -513,7 +506,7 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 
 	// Empty remark keeps req.NodeName unchanged.
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"vip"},
+		"groups": []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound empty remark: %v", err)
 	}
@@ -531,8 +524,8 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 
 	// Remark with spaces must use %20 (RFC 3986 fragment encoding) and round-trip via url.Parse.
 	if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-		"remark":      "Tokyo VIP 01",
-		"access_tags": []string{"vip"},
+		"remark": "Tokyo VIP 01",
+		"groups": []string{"vip"},
 	}); err != nil {
 		t.Fatalf("FastAddInbound spaced remark: %v", err)
 	}
@@ -557,11 +550,11 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 }
 
 func TestHysteria_StorePersistenceAndRestore(t *testing.T) {
-	sm, fm, um := newIsolationTestDeps(t, []string{"vip"})
+	sm, fm, um := newIsolationTestDeps(t, []string{"vip", "basic"})
 	if err := um.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "pw",
-		TargetGroup: "vip",
+		TargetGroup: "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
@@ -569,12 +562,11 @@ func TestHysteria_StorePersistenceAndRestore(t *testing.T) {
 		Username:    "carol",
 		Password:    "pw",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
 
-	// Container 1 saves metadata via FastAddInbound + SetInboundAccessTags.
+	// Container 1 saves metadata via FastAddInbound + SetInboundGroups.
 	hc1, err := NewHysteriaContainer(
 		HysteriaConfig{Listen: "127.0.0.1", Port: 9443},
 		WithStoreMgr(sm),
@@ -583,13 +575,13 @@ func TestHysteria_StorePersistenceAndRestore(t *testing.T) {
 		t.Fatalf("NewHysteriaContainer 1: %v", err)
 	}
 	if err := hc1.FastAddInbound(defaultInboundTag, map[string]any{
-		"access_tags": []string{"alpha", "vip"},
-		"remark":      "Edge-HY",
+		"groups": []string{"alpha", "vip"},
+		"remark": "Edge-HY",
 	}); err != nil {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
-	if err := hc1.SetInboundAccessTags(defaultInboundTag, []string{"vip"}); err != nil {
-		t.Fatalf("SetInboundAccessTags: %v", err)
+	if err := hc1.SetInboundGroups(defaultInboundTag, []string{"vip"}); err != nil {
+		t.Fatalf("SetInboundGroups: %v", err)
 	}
 
 	// Container 2 simulates restart reading from same StoreManager.
@@ -609,7 +601,7 @@ func TestHysteria_StorePersistenceAndRestore(t *testing.T) {
 	if !ok {
 		t.Fatal("GetInboundMeta on restored container returned false")
 	}
-	if meta.InboundType != contracts.InboundTypeDirect || !reflect.DeepEqual(meta.AccessTags, []string{"vip"}) || meta.Remark != "Edge-HY" {
+	if meta.InboundType != contracts.InboundTypeDirect || !reflect.DeepEqual(meta.Groups, []string{"vip"}) || meta.Remark != "Edge-HY" {
 		t.Fatalf("restored meta mismatch: %+v", meta)
 	}
 
@@ -678,7 +670,6 @@ func TestHysteria_CorruptStoreFailClosed(t *testing.T) {
 				Username:    "carol",
 				Password:    "pw",
 				TargetGroup: "vip",
-				InboundTags: []string{"vip"},
 			}); err != nil {
 				t.Fatalf("AddUser: %v", err)
 			}
@@ -692,7 +683,7 @@ func TestHysteria_CorruptStoreFailClosed(t *testing.T) {
 				t.Fatalf("NewHysteriaContainer: %v", err)
 			}
 			if err := hc.FastAddInbound(defaultInboundTag, map[string]any{
-				"access_tags": []string{"vip"},
+				"groups": []string{"vip"},
 			}); err != nil {
 				t.Fatalf("FastAddInbound: %v", err)
 			}

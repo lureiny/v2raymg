@@ -88,8 +88,8 @@ func init() {
 	// containers
 	registerReqToEndNodeFunc(GetContainersReqType, ReqGetContainers)
 	registerReqToEndNodeFunc(SetContainerEnabledReqType, ReqSetContainerEnabled)
-	// set inbound access tags
-	registerReqToEndNodeFunc(SetInboundAccessTagsReqType, ReqSetInboundAccessTags)
+	// set inbound groups
+	registerReqToEndNodeFunc(SetInboundGroupsReqType, ReqSetInboundGroups)
 	// chain relay
 	registerReqToEndNodeFunc(ProvisionChainRelayReqType, ReqProvisionChainRelay)
 	registerReqToEndNodeFunc(RevokeChainRelayReqType, ReqRevokeChainRelay)
@@ -725,13 +725,13 @@ func ReqSetContainerEnabled(ctx context.Context, reqData []byte, endNodeAccessCl
 	return rsp, nil
 }
 
-func ReqSetInboundAccessTags(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
-	req := &proto.SetInboundAccessTagsReq{}
+func ReqSetInboundGroups(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.SetInboundGroupsReq{}
 	if err := pb.Unmarshal(reqData, req); err != nil {
-		return nil, fmt.Errorf("can't unmarshal req to SetInboundAccessTagsReq > %v", err)
+		return nil, fmt.Errorf("can't unmarshal req to SetInboundGroupsReq > %v", err)
 	}
 	req.NodeAuthInfo = nodeAuthInfo
-	rsp, err := endNodeAccessClient.SetInboundAccessTags(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	rsp, err := endNodeAccessClient.SetInboundGroups(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
 	if err != nil {
 		return nil, err
 	}

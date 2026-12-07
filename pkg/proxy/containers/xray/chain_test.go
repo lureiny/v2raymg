@@ -351,7 +351,7 @@ func TestChainCapable_InterfaceAndValidation(t *testing.T) {
 	exec := h.newExecutor(t, "", "")
 
 	var cc container.ChainCapable = exec
-	var tagUpdater container.InboundTagUpdater = exec
+	var tagUpdater container.InboundGroupUpdater = exec
 	var metaProvider container.InboundMetaProvider = exec
 	assert.True(t, cc.SupportsChainOutbound())
 	_ = tagUpdater
@@ -476,11 +476,11 @@ func TestFastAddInbound_ListenDefaultAndChainValidation(t *testing.T) {
 		})
 		require.Error(t, err)
 
-		// Reject invalid access_tags.
+		// Reject invalid groups.
 		err = exec.FastAddInbound("bad-tags", map[string]any{
 			"protocol":     "vmess",
 			"security":     "none",
-			"access_tags":  []string{"bad:tag"},
+			"groups":       []string{"bad:tag"},
 			"inbound_type": "direct",
 		})
 		require.Error(t, err)
@@ -498,7 +498,7 @@ func TestFastAddInbound_ListenDefaultAndChainValidation(t *testing.T) {
 			"security":         "none",
 			"inbound_type":     "chain",
 			"chain_uri":        testChainVLESSURI,
-			"access_tags":      []string{"vip", "hk", "vip"},
+			"groups":           []string{"vip", "hk", "vip"},
 			"sniffing_enabled": true,
 		}))
 
@@ -506,7 +506,7 @@ func TestFastAddInbound_ListenDefaultAndChainValidation(t *testing.T) {
 		assert.Equal(t, "127.0.0.1", xi.ListenAddr())
 		assert.Equal(t, contracts.InboundTypeChain, xi.GetInboundType())
 		assert.Equal(t, "HK-Node", xi.GetRemark())
-		assert.Equal(t, []string{"hk", "vip"}, xi.GetAccessTags())
+		assert.Equal(t, []string{"hk", "vip"}, xi.GetGroups())
 
 		var native map[string]any
 		require.NoError(t, json.Unmarshal(xi.nativeJSON, &native))
@@ -540,7 +540,7 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 			"port":         36501,
 			"inbound_type": "chain",
 			"chain_uri":    testChainVLESSURI,
-			"access_tags":  []string{"vip", "asia"},
+			"groups":       []string{"vip", "asia"},
 			"remark":       "CustomRemark",
 		})
 		require.NoError(t, err)
@@ -557,7 +557,7 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 		require.NoError(t, err)
 		require.NotNil(t, rec)
 		assert.Equal(t, "chain", rec.InboundType)
-		assert.Equal(t, []string{"asia", "vip"}, rec.AccessTags)
+		assert.Equal(t, []string{"asia", "vip"}, rec.Groups)
 		assert.Equal(t, testChainVLESSURI, rec.ChainOutboundURI)
 		assert.Equal(t, "CustomRemark", rec.Remark)
 	})
@@ -675,7 +675,6 @@ func TestRemoveInboundConfig_ChainCleanupOrder(t *testing.T) {
 		Password:    "pass123",
 		Role:        "user",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}))
 
 	require.NoError(t, exec.FastAddInbound("ch-del", map[string]any{
@@ -685,7 +684,7 @@ func TestRemoveInboundConfig_ChainCleanupOrder(t *testing.T) {
 		"port":         36505,
 		"inbound_type": "chain",
 		"chain_uri":    testChainVLESSURI,
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}))
 
 	xi := mustXrayInbound(t, exec, "ch-del")
@@ -734,14 +733,14 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 			"port":         36506,
 			"inbound_type": "chain",
 			"chain_uri":    testChainVLESSURI,
-			"access_tags":  []string{"vip"},
+			"groups":       []string{"vip"},
 			"remark":       "SG",
 		}))
 		require.NoError(t, exec1.FastAddInbound("b-direct", map[string]any{
-			"protocol":    "vmess",
-			"security":    "none",
-			"port":        36507,
-			"access_tags": []string{"basic"},
+			"protocol": "vmess",
+			"security": "none",
+			"port":     36507,
+			"groups":   []string{"basic"},
 		}))
 
 		// Simulate AddInboundNative called against existing tag in store (preserving chain meta).
@@ -753,7 +752,7 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		metaAfterNative, ok := exec1.GetInboundMeta("a-chain")
 		require.True(t, ok)
 		assert.Equal(t, contracts.InboundTypeChain, metaAfterNative.InboundType)
-		assert.Equal(t, []string{"vip"}, metaAfterNative.AccessTags)
+		assert.Equal(t, []string{"vip"}, metaAfterNative.Groups)
 		assert.Equal(t, testChainVLESSURI, metaAfterNative.ChainOutboundURI)
 		assert.Equal(t, "SG", metaAfterNative.Remark)
 
@@ -783,13 +782,13 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		meta, ok := exec2.GetInboundMeta("a-chain")
 		require.True(t, ok)
 		assert.Equal(t, contracts.InboundTypeChain, meta.InboundType)
-		assert.Equal(t, []string{"vip"}, meta.AccessTags)
+		assert.Equal(t, []string{"vip"}, meta.Groups)
 		assert.Equal(t, testChainVLESSURI, meta.ChainOutboundURI)
 		assert.Equal(t, "SG", meta.Remark)
-		// Returned AccessTags slice must be a clone.
-		meta.AccessTags[0] = "mutated"
+		// Returned Groups slice must be a clone.
+		meta.Groups[0] = "mutated"
 		metaCheck, _ := exec2.GetInboundMeta("a-chain")
-		assert.Equal(t, []string{"vip"}, metaCheck.AccessTags)
+		assert.Equal(t, []string{"vip"}, metaCheck.Groups)
 
 		// Calling Restore again replaces existing temp cert files cleanly without port conflict.
 		oldCertFiles := slices.Clone(mustXrayInbound(t, exec2, "a-chain").tempCertFiles)
@@ -850,23 +849,22 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 	})
 }
 
-func TestSetInboundAccessTags_NoRestartImmediateReconcileAndRollback(t *testing.T) {
+func TestSetInboundGroups_NoRestartImmediateReconcileAndRollback(t *testing.T) {
 	h := newChainTestHarness(t, true)
 	exec := h.newExecutor(t, "", "")
+	require.NoError(t, h.userMgr.SetNodeGroups([]string{"vip", "basic"}))
 
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "pass123",
 		Role:        "user",
-		TargetGroup: "vip",
-		InboundTags: nil, // public-only initially
+		TargetGroup: "basic", // L1 OK, blocked on groups=["vip"]
 	}))
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
 		Username:    "bob",
 		Password:    "pass123",
 		Role:        "user",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}))
 
 	require.NoError(t, exec.FastAddInbound("ch-tag", map[string]any{
@@ -875,7 +873,7 @@ func TestSetInboundAccessTags_NoRestartImmediateReconcileAndRollback(t *testing.
 		"port":         36509,
 		"inbound_type": "chain",
 		"chain_uri":    testChainVLESSURI,
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}))
 	exec.reconcileUsers()
 
@@ -884,48 +882,49 @@ func TestSetInboundAccessTags_NoRestartImmediateReconcileAndRollback(t *testing.
 	assert.True(t, xi.hasAddedUser("bob"))
 	require.Len(t, h.fm.GetAllRules(), 1)
 
-	// Clear events so we can assert zero gRPC/CLI calls during tag update.
+	// Clear events so we can assert zero gRPC/CLI calls during group update.
 	h.clearEvents()
 
-	// Clear access_tags -> open to all visible users; alice immediately gets bound.
-	require.NoError(t, exec.SetInboundAccessTags("ch-tag", nil))
-	assert.Empty(t, h.snapshotEvents(), "SetInboundAccessTags must not restart or mutate xray runtime")
-	assert.Empty(t, xi.GetAccessTags())
+	// Clear groups -> inherits L1 (open to all visible users); alice immediately gets bound.
+	require.NoError(t, exec.SetInboundGroups("ch-tag", nil))
+	assert.Empty(t, h.snapshotEvents(), "SetInboundGroups must not restart or mutate xray runtime")
+	assert.Empty(t, xi.GetGroups())
 	assert.True(t, xi.hasAddedUser("alice"))
 	assert.True(t, xi.hasAddedUser("bob"))
 	assert.Len(t, h.fm.GetAllRules(), 2)
 
 	// Re-apply ["vip"] -> alice immediately revoked, bob remains.
-	require.NoError(t, exec.SetInboundAccessTags("ch-tag", []string{"vip", "vip"}))
+	require.NoError(t, exec.SetInboundGroups("ch-tag", []string{"vip", "vip"}))
 	assert.Empty(t, h.snapshotEvents())
-	assert.Equal(t, []string{"vip"}, xi.GetAccessTags())
+	assert.Equal(t, []string{"vip"}, xi.GetGroups())
 	assert.False(t, xi.hasAddedUser("alice"))
 	assert.True(t, xi.hasAddedUser("bob"))
 	assert.Len(t, h.fm.GetAllRules(), 1)
 
-	// Store Save (INSERT OR REPLACE) error rollback preserves previous tags in memory.
+	// Store Save (INSERT OR REPLACE) error rollback preserves previous groups in memory.
 	_, sqlErr := h.storeMgr.DB().DB().Exec(`CREATE TRIGGER fail_inbound_save BEFORE INSERT ON inbounds BEGIN SELECT RAISE(ABORT, 'disk full'); END;`)
 	require.NoError(t, sqlErr)
-	err := exec.SetInboundAccessTags("ch-tag", []string{"other"})
+	err := exec.SetInboundGroups("ch-tag", []string{"other"})
 	require.Error(t, err)
-	assert.Equal(t, []string{"vip"}, xi.GetAccessTags())
+	assert.Equal(t, []string{"vip"}, xi.GetGroups())
 }
 
 func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 	h := newChainTestHarness(t, true)
 	exec := h.newExecutor(t, "", "")
+	require.NoError(t, h.userMgr.SetNodeGroups([]string{"vip", "basic"}))
 
 	// Three inbounds:
-	// - ch-vip: chain, access_tags=["vip"], remark="Tokyo"
-	// - ch-noremark: chain, access_tags=["vip"], remark=""
-	// - direct-open: direct, access_tags=[]
+	// - ch-vip: chain, groups=["vip"], remark="Tokyo"
+	// - ch-noremark: chain, groups=["vip"], remark=""
+	// - direct-open: direct, groups=[] (inherits L1)
 	require.NoError(t, exec.FastAddInbound("ch-vip", map[string]any{
 		"protocol":     "vmess",
 		"security":     "none",
 		"port":         36510,
 		"inbound_type": "chain",
 		"chain_uri":    testChainVLESSURI,
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 		"remark":       "Tokyo",
 	}))
 	require.NoError(t, exec.FastAddInbound("ch-noremark", map[string]any{
@@ -934,7 +933,7 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 		"port":         36511,
 		"inbound_type": "chain",
 		"chain_uri":    "vless://11111111-1111-4111-8111-111111111111@jp.example.com:443?security=tls",
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}))
 	require.NoError(t, exec.FastAddInbound("direct-open", map[string]any{
 		"protocol": "vmess",
@@ -942,29 +941,26 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 		"port":     36512,
 	}))
 
-	// 1. User in node group "vip" with empty InboundTags -> allowed ONLY on direct-open (same-name trap).
+	// 1. User in node group "basic" -> passes L1 (allowed on direct-open), denied L2 on ch-vip/ch-noremark.
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
 		Username:    "u_vip_notags",
 		Password:    "pass1",
 		Role:        "user",
-		TargetGroup: "vip",
-		InboundTags: nil,
+		TargetGroup: "basic",
 	}))
-	// 2. User in wrong group "basic" WITH matching InboundTags=["vip"] -> denied by Layer 1 everywhere.
+	// 2. User in group "other" -> denied by Layer 1 everywhere.
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
 		Username:    "u_basic_viptag",
 		Password:    "pass2",
 		Role:        "user",
-		TargetGroup: "basic",
-		InboundTags: []string{"vip"},
+		TargetGroup: "other",
 	}))
-	// 3. User with BOTH group "vip" AND InboundTags=["vip"] -> allowed everywhere.
+	// 3. User in group "vip" -> passes both L1 & L2 everywhere.
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
 		Username:    "u_both",
 		Password:    "pass3",
 		Role:        "user",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}))
 
 	for _, uname := range []string{"u_vip_notags", "u_basic_viptag", "u_both"} {
@@ -981,12 +977,12 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 	chNoRem := mustXrayInbound(t, exec, "ch-noremark")
 	directOpen := mustXrayInbound(t, exec, "direct-open")
 
-	// Same-name tag isolation on UserEventAdd:
+	// L1 basic allowed on direct-open, blocked on L2 groups=["vip"]:
 	assert.False(t, chVIP.hasAddedUser("u_vip_notags"))
 	assert.False(t, chNoRem.hasAddedUser("u_vip_notags"))
 	assert.True(t, directOpen.hasAddedUser("u_vip_notags"))
 
-	// Layer 1 group mismatch denies all inbounds even with matching InboundTags:
+	// Layer 1 group mismatch denies all inbounds:
 	assert.False(t, chVIP.hasAddedUser("u_basic_viptag"))
 	assert.False(t, chNoRem.hasAddedUser("u_basic_viptag"))
 	assert.False(t, directOpen.hasAddedUser("u_basic_viptag"))
@@ -1043,9 +1039,9 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 	_, err = chVIP.GetSub(contracts.SubscriptionRequest{User: uNoTagsSpec, Host: "edge.example.com", NodeName: "NodeA"})
 	require.Error(t, err)
 
-	// UserEventUpdate: remove "vip" tag from u_both and grant "vip" tag to u_vip_notags.
-	require.NoError(t, h.userMgr.SetUserInboundTags("u_both", nil))
-	require.NoError(t, h.userMgr.SetUserInboundTags("u_vip_notags", []string{"vip"}))
+	// UserEventUpdate: move u_both to "basic" and move u_vip_notags to "vip".
+	require.NoError(t, h.userMgr.SetUserGroup("u_both", "basic"))
+	require.NoError(t, h.userMgr.SetUserGroup("u_vip_notags", "vip"))
 	require.NoError(t, exec.handleUserEvent(usermanager.UserEvent{
 		Type:     usermanager.UserEventUpdate,
 		Username: "u_both",
@@ -1119,7 +1115,6 @@ func TestRestore_EvictsStaleInboundsAndClampsChainListen(t *testing.T) {
 		Password:    "pass123",
 		Role:        "user",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}))
 
 	require.NoError(t, exec.FastAddInbound("a-chain", map[string]any{
@@ -1128,7 +1123,7 @@ func TestRestore_EvictsStaleInboundsAndClampsChainListen(t *testing.T) {
 		"port":         36520,
 		"inbound_type": "chain",
 		"chain_uri":    testChainVLESSURI,
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}))
 	require.NoError(t, exec.FastAddInbound("b-stale", map[string]any{
 		"protocol":    "vless",
@@ -1247,7 +1242,7 @@ func TestConcurrency_FastAddSameTagChainAndLifecycleOps(t *testing.T) {
 		assert.Equal(t, "__chain_out__:race-chain", outTag)
 	})
 
-	t.Run("concurrent FastAddInbound, SetInboundAccessTags, RemoveInboundConfig, and handleUserEvent", func(t *testing.T) {
+	t.Run("concurrent FastAddInbound, SetInboundGroups, RemoveInboundConfig, and handleUserEvent", func(t *testing.T) {
 		h := newChainTestHarness(t, true)
 		exec := h.newExecutor(t, "", "")
 
@@ -1256,7 +1251,6 @@ func TestConcurrency_FastAddSameTagChainAndLifecycleOps(t *testing.T) {
 			Password:    "pass123",
 			Role:        "user",
 			TargetGroup: "vip",
-			InboundTags: []string{"vip"},
 		}))
 		require.NoError(t, exec.FastAddInbound("shared-chain", map[string]any{
 			"protocol":     "vmess",
@@ -1264,19 +1258,19 @@ func TestConcurrency_FastAddSameTagChainAndLifecycleOps(t *testing.T) {
 			"port":         36620,
 			"inbound_type": "chain",
 			"chain_uri":    testChainVLESSURI,
-			"access_tags":  []string{"vip"},
+			"groups":       []string{"vip"},
 		}))
 
 		var wg sync.WaitGroup
 		tagSets := [][]string{{"vip"}, {"other"}, {"vip", "other"}, nil}
 
-		// Goroutines mutating tags on shared-chain
+		// Goroutines mutating groups on shared-chain
 		for g := 0; g < 3; g++ {
 			wg.Add(1)
 			go func(id int) {
 				defer wg.Done()
 				for i := 0; i < 10; i++ {
-					_ = exec.SetInboundAccessTags("shared-chain", tagSets[(id+i)%len(tagSets)])
+					_ = exec.SetInboundGroups("shared-chain", tagSets[(id+i)%len(tagSets)])
 					_, _ = exec.GetInboundMeta("shared-chain")
 				}
 			}(g)

@@ -47,9 +47,9 @@ type SnellContainer struct {
 	// storeMgr provides unified access to persistence stores.
 	storeMgr *store.StoreManager
 
-	// mu guards addedUsers, inboundEnabled, accessTags, and remark against
+	// mu guards addedUsers, inboundEnabled, groups, and remark against
 	// concurrent access between the user-event handler goroutine, reconcile loop,
-	// and runtime metadata/tag updates. Held only around map/field reads/writes —
+	// and runtime metadata/group updates. Held only around map/field reads/writes —
 	// never while calling userMgr or store methods.
 	mu sync.Mutex
 	// addedUsers tracks users that have been successfully wired up.
@@ -57,15 +57,15 @@ type SnellContainer struct {
 	// inboundEnabled controls whether per-user forward rules are active.
 	// FastAddInbound sets it true; RemoveInboundConfig sets it false.
 	inboundEnabled bool
-	// accessTags restricts Layer 2 user visibility on the default inbound.
-	accessTags []string
+	// groups restricts Layer 2 user visibility on the default inbound.
+	groups []string
 	// remark is an optional human-readable suffix for subscription node names.
 	remark string
 	// persistMu serializes inbound state + store mutations (FastAddInbound,
-	// RemoveInboundConfig, SetInboundAccessTags, startup restore/save).
+	// RemoveInboundConfig, SetInboundGroups, startup restore/save).
 	persistMu sync.Mutex
-	// reconcileMu serializes reconcileUsers sweeps so concurrent tag updates
-	// converge deterministically to the latest accessTags.
+	// reconcileMu serializes reconcileUsers sweeps so concurrent group updates
+	// converge deterministically to the latest groups.
 	reconcileMu sync.Mutex
 
 	// Reconcile loop for periodic user sync
@@ -85,7 +85,7 @@ type SnellContainer struct {
 var (
 	_ container.Container           = (*SnellContainer)(nil)
 	_ container.ChainCapable        = (*SnellContainer)(nil)
-	_ container.InboundTagUpdater   = (*SnellContainer)(nil)
+	_ container.InboundGroupUpdater = (*SnellContainer)(nil)
 	_ container.InboundMetaProvider = (*SnellContainer)(nil)
 )
 
@@ -256,7 +256,7 @@ func (sc *SnellContainer) Init(config any) error {
 
 	sc.mu.Lock()
 	inb.SetEnabled(sc.inboundEnabled)
-	inb.SetMeta(sc.accessTags, sc.remark)
+	inb.SetMeta(sc.groups, sc.remark)
 	if sc.inbound != nil {
 		inb.SetIPv6(sc.inbound.IPv6())
 	}
@@ -507,7 +507,7 @@ func (sc *SnellContainer) GetInboundMeta(tag string) (contracts.InboundMeta, boo
 	}
 	sc.mu.Lock()
 	enabled := sc.inboundEnabled
-	tags := cloneStringSlice(sc.accessTags)
+	groups := cloneStringSlice(sc.groups)
 	remark := sc.remark
 	sc.mu.Unlock()
 	if !enabled {
@@ -515,19 +515,19 @@ func (sc *SnellContainer) GetInboundMeta(tag string) (contracts.InboundMeta, boo
 	}
 	return contracts.InboundMeta{
 		InboundType: contracts.InboundTypeDirect,
-		AccessTags:  tags,
+		Groups:      groups,
 		Remark:      remark,
 	}, true
 }
 
-// SetInboundAccessTags updates the default inbound's visibility tags at runtime
+// SetInboundGroups updates the default inbound's visibility groups at runtime
 // without restarting the snell process, persists the change (rolling back on
 // store error), and immediately reconciles user forward rules.
-func (sc *SnellContainer) SetInboundAccessTags(tag string, accessTags []string) error {
+func (sc *SnellContainer) SetInboundGroups(tag string, groups []string) error {
 	if tag != defaultInboundTag {
 		return fmt.Errorf("snell: inbound %q not found", tag)
 	}
-	normalized, err := contracts.NormalizeAccessTags(accessTags)
+	normalized, err := contracts.NormalizeGroups(groups)
 	if err != nil {
 		return err
 	}
@@ -539,22 +539,22 @@ func (sc *SnellContainer) SetInboundAccessTags(tag string, accessTags []string) 
 		sc.persistMu.Unlock()
 		return fmt.Errorf("snell: inbound %q is disabled", tag)
 	}
-	prevTags := cloneStringSlice(sc.accessTags)
-	sc.accessTags = cloneStringSlice(normalized)
+	prevGroups := cloneStringSlice(sc.groups)
+	sc.groups = cloneStringSlice(normalized)
 	if sc.inbound != nil {
-		sc.inbound.SetAccessTags(normalized)
+		sc.inbound.SetGroups(normalized)
 	}
 	sc.mu.Unlock()
 
 	if err := sc.saveInboundConfig(); err != nil {
 		sc.mu.Lock()
-		sc.accessTags = prevTags
+		sc.groups = prevGroups
 		if sc.inbound != nil {
-			sc.inbound.SetAccessTags(prevTags)
+			sc.inbound.SetGroups(prevGroups)
 		}
 		sc.mu.Unlock()
 		sc.persistMu.Unlock()
-		return fmt.Errorf("snell: persist access tags for %q: %w", tag, err)
+		return fmt.Errorf("snell: persist groups for %q: %w", tag, err)
 	}
 	sc.persistMu.Unlock()
 
@@ -563,7 +563,7 @@ func (sc *SnellContainer) SetInboundAccessTags(tag string, accessTags []string) 
 }
 
 // FastAddInbound enables the default inbound: validates that chain mode is not
-// requested, normalizes optional access_tags and remark, persists the state
+// requested, normalizes optional groups and remark, persists the state
 // (rolling back on store error), and reconciles forward rules for all current users.
 func (sc *SnellContainer) FastAddInbound(tag string, params map[string]any) error {
 	meta, err := parseFastAddMetaParams(params, sc.ValidateChainURI)
@@ -577,25 +577,25 @@ func (sc *SnellContainer) FastAddInbound(tag string, params map[string]any) erro
 	sc.persistMu.Lock()
 	sc.mu.Lock()
 	prevEnabled := sc.inboundEnabled
-	prevTags := cloneStringSlice(sc.accessTags)
+	prevGroups := cloneStringSlice(sc.groups)
 	prevRemark := sc.remark
 	sc.inboundEnabled = true
-	sc.accessTags = cloneStringSlice(meta.accessTags)
+	sc.groups = cloneStringSlice(meta.groups)
 	sc.remark = meta.remark
 	if sc.inbound != nil {
 		sc.inbound.SetEnabled(true)
-		sc.inbound.SetMeta(meta.accessTags, meta.remark)
+		sc.inbound.SetMeta(meta.groups, meta.remark)
 	}
 	sc.mu.Unlock()
 
 	if err := sc.saveInboundConfig(); err != nil {
 		sc.mu.Lock()
 		sc.inboundEnabled = prevEnabled
-		sc.accessTags = prevTags
+		sc.groups = prevGroups
 		sc.remark = prevRemark
 		if sc.inbound != nil {
 			sc.inbound.SetEnabled(prevEnabled)
-			sc.inbound.SetMeta(prevTags, prevRemark)
+			sc.inbound.SetMeta(prevGroups, prevRemark)
 		}
 		sc.mu.Unlock()
 		sc.persistMu.Unlock()
@@ -670,21 +670,21 @@ func (sc *SnellContainer) handleUserEvent(event usermanager.UserEvent) {
 	case usermanager.UserEventAdd, usermanager.UserEventUpdate:
 		sc.mu.Lock()
 		enabled := sc.inboundEnabled
-		accessTags := cloneStringSlice(sc.accessTags)
+		groups := cloneStringSlice(sc.groups)
 		sc.mu.Unlock()
 
-		if !enabled || !sc.userMgr.CanUserAccessInbound(event.User, accessTags) {
+		if !enabled || !sc.userMgr.CanUserAccessInbound(event.User, groups) {
 			sc.revokeUserForwardRule(event.Username, "access denied")
 			return
 		}
-		sc.ensureUserForwardRule(event.Username, event.User, accessTags)
+		sc.ensureUserForwardRule(event.Username, event.User, groups)
 
 	case usermanager.UserEventRemove, usermanager.UserEventExpire:
 		sc.revokeUserForwardRule(event.Username, "remove")
 	}
 }
 
-func (sc *SnellContainer) ensureUserForwardRule(username string, user *contracts.User, checkedTags []string) {
+func (sc *SnellContainer) ensureUserForwardRule(username string, user *contracts.User, checkedGroups []string) {
 	sc.mu.Lock()
 	enabled := sc.inboundEnabled
 	_, exists := sc.addedUsers[username]
@@ -705,19 +705,19 @@ func (sc *SnellContainer) ensureUserForwardRule(username string, user *contracts
 		return
 	}
 
-	// Re-check under mu in case RemoveInboundConfig or SetInboundAccessTags
+	// Re-check under mu in case RemoveInboundConfig or SetInboundGroups
 	// narrowed access while GetBindPort was running unlocked.
 	sc.mu.Lock()
 	enabledAfter := sc.inboundEnabled
-	tagsAfter := cloneStringSlice(sc.accessTags)
-	if enabledAfter && stringSlicesEqual(checkedTags, tagsAfter) {
+	groupsAfter := cloneStringSlice(sc.groups)
+	if enabledAfter && stringSlicesEqual(checkedGroups, groupsAfter) {
 		sc.addedUsers[username] = struct{}{}
 		sc.mu.Unlock()
 		return
 	}
 	sc.mu.Unlock()
 
-	if !enabledAfter || !sc.userMgr.CanUserAccessInbound(user, tagsAfter) {
+	if !enabledAfter || !sc.userMgr.CanUserAccessInbound(user, groupsAfter) {
 		if err := sc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
 			Username: username,
 			BindPort: port,
@@ -763,10 +763,10 @@ func (sc *SnellContainer) saveInboundConfig() error {
 		inb = NewSnellInboundFromConfig(sc.cfg)
 		inb.SetPSK(sc.psk)
 		inb.SetEnabled(sc.inboundEnabled)
-		inb.SetMeta(sc.accessTags, sc.remark)
+		inb.SetMeta(sc.groups, sc.remark)
 		sc.inbound = inb
 	}
-	accessTags := cloneStringSlice(sc.accessTags)
+	groups := cloneStringSlice(sc.groups)
 	remark := sc.remark
 	sc.mu.Unlock()
 
@@ -781,7 +781,7 @@ func (sc *SnellContainer) saveInboundConfig() error {
 		CertSource:    "none",
 		NativeJSON:    nativeJSON,
 		InboundType:   string(contracts.InboundTypeDirect),
-		AccessTags:    accessTags,
+		Groups:        groups,
 		Remark:        remark,
 	}
 	return sc.storeMgr.InboundStore().Save(rec)
@@ -798,7 +798,7 @@ func (sc *SnellContainer) setInboundDisabledLocked() {
 
 // restoreInboundConfig restores the inbound config from store via FromNative.
 // Fails closed (disables the inbound and returns an error) whenever the
-// persisted record cannot be loaded, decoded, or its access_tags are invalid.
+// persisted record cannot be loaded, decoded, or its groups are invalid.
 func (sc *SnellContainer) restoreInboundConfig() error {
 	if sc.storeMgr == nil {
 		return nil
@@ -823,10 +823,10 @@ func (sc *SnellContainer) restoreInboundConfig() error {
 		return fmt.Errorf("snell: stored inbound tag %q does not match %q", restored.Tag(), defaultInboundTag)
 	}
 
-	accessTags, tagErr := contracts.NormalizeAccessTags(rec.AccessTags)
-	if tagErr != nil {
+	groups, groupErr := contracts.NormalizeGroups(rec.Groups)
+	if groupErr != nil {
 		sc.setInboundDisabledLocked()
-		return fmt.Errorf("snell: normalize restored access_tags: %w", tagErr)
+		return fmt.Errorf("snell: normalize restored groups: %w", groupErr)
 	}
 
 	sc.mu.Lock()
@@ -861,9 +861,9 @@ func (sc *SnellContainer) restoreInboundConfig() error {
 		restored.SetConfiguredListen(sc.cfg.Listen)
 	}
 	sc.inboundEnabled = restored.Enabled()
-	sc.accessTags = accessTags
+	sc.groups = groups
 	sc.remark = rec.Remark
-	restored.SetMeta(accessTags, rec.Remark)
+	restored.SetMeta(groups, rec.Remark)
 	sc.inbound = restored
 	sc.mu.Unlock()
 	return nil
@@ -877,7 +877,7 @@ func (sc *SnellContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 	}
 	sc.mu.Lock()
 	enabled := sc.inboundEnabled
-	accessTags := cloneStringSlice(sc.accessTags)
+	groups := cloneStringSlice(sc.groups)
 	remark := sc.remark
 	targetPort := uint32(sc.cfg.Port)
 	psk := sc.psk
@@ -885,7 +885,7 @@ func (sc *SnellContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 	if !enabled {
 		return nil, nil
 	}
-	if !sc.userMgr.CanUserAccessInboundByUsername(req.User.Username, accessTags) {
+	if !sc.userMgr.CanUserAccessInboundByUsername(req.User.Username, groups) {
 		return nil, nil
 	}
 	port, ok := sc.userMgr.GetUserPortByDst(req.User.Username, targetPort)
@@ -946,10 +946,10 @@ func (sc *SnellContainer) reconcileUsers() {
 
 	users := sc.userMgr.ListUsers()
 
-	// Snapshot tracked usernames, enabled flag, accessTags, and targetPort under the lock.
+	// Snapshot tracked usernames, enabled flag, groups, and targetPort under the lock.
 	sc.mu.Lock()
 	enabled := sc.inboundEnabled
-	accessTags := cloneStringSlice(sc.accessTags)
+	groups := cloneStringSlice(sc.groups)
 	targetPort := uint32(sc.cfg.Port)
 	tracked := make([]string, 0, len(sc.addedUsers))
 	for username := range sc.addedUsers {
@@ -961,7 +961,7 @@ func (sc *SnellContainer) reconcileUsers() {
 	allowedSet := make(map[string]struct{}, len(users))
 	if enabled {
 		for _, u := range users {
-			if sc.userMgr.CanUserAccessInbound(u, accessTags) {
+			if sc.userMgr.CanUserAccessInbound(u, groups) {
 				allowedSet[u.Username] = struct{}{}
 			}
 		}
@@ -1036,15 +1036,15 @@ func (sc *SnellContainer) reconcileUsers() {
 			}
 			sc.mu.Lock()
 			enabledAfter := sc.inboundEnabled
-			tagsAfter := cloneStringSlice(sc.accessTags)
-			if enabledAfter && stringSlicesEqual(accessTags, tagsAfter) {
+			groupsAfter := cloneStringSlice(sc.groups)
+			if enabledAfter && stringSlicesEqual(groups, groupsAfter) {
 				sc.addedUsers[user.Username] = struct{}{}
 				sc.mu.Unlock()
 				continue
 			}
 			sc.mu.Unlock()
 
-			if !enabledAfter || !sc.userMgr.CanUserAccessInbound(user, tagsAfter) {
+			if !enabledAfter || !sc.userMgr.CanUserAccessInbound(user, groupsAfter) {
 				if err := sc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
 					Username: user.Username,
 					BindPort: port,
@@ -1098,8 +1098,8 @@ func (sc *SnellContainer) stopReconcileLoop() {
 }
 
 type fastAddMetaParams struct {
-	accessTags []string
-	remark     string
+	groups []string
+	remark string
 }
 
 func parseFastAddMetaParams(params map[string]any, validateChain func(string) error) (fastAddMetaParams, error) {
@@ -1135,16 +1135,16 @@ func parseFastAddMetaParams(params map[string]any, validateChain func(string) er
 		return out, validateChain(chainURI)
 	}
 
-	if rawTags, ok := params["access_tags"]; ok && rawTags != nil {
-		tags, err := parseStringSliceParam(rawTags)
+	if rawGroups, ok := params["groups"]; ok && rawGroups != nil {
+		groups, err := parseStringSliceParam(rawGroups)
 		if err != nil {
-			return out, fmt.Errorf("snell: invalid access_tags: %w", err)
+			return out, fmt.Errorf("snell: invalid groups: %w", err)
 		}
-		normalized, err := contracts.NormalizeAccessTags(tags)
+		normalized, err := contracts.NormalizeGroups(groups)
 		if err != nil {
 			return out, err
 		}
-		out.accessTags = normalized
+		out.groups = normalized
 	}
 
 	if rawRemark, ok := params["remark"]; ok && rawRemark != nil {

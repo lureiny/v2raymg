@@ -256,7 +256,7 @@ func TestFastAddInbound_ChainTargetOrchestrationRollbackAndNoSecretLeak(t *testi
 		nodeB := startChainRelayHTTPNode(t, "node-b", "id-b", clusterToken, rpcB)
 		s, ts := setupChainHTTPServer(t, clusterToken, nodeA, nodeB)
 
-		body := `{"target":"node-a","container":"mihomo","protocol":"vless","security":"reality","reality_target":"www.microsoft.com:443","chain_target":{"node":"node-b","container":"hysteria2","inbound":"hysteria-default","host_override":"203.0.113.20"},"access_tags":["vip"]}`
+		body := `{"target":"node-a","container":"mihomo","protocol":"vless","security":"reality","reality_target":"www.microsoft.com:443","chain_target":{"node":"node-b","container":"hysteria2","inbound":"hysteria-default","host_override":"203.0.113.20"},"groups":["vip"]}`
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/inbound/fast", strings.NewReader(body))
 		req.Header.Set("X-Token", s.token)
 		req.Header.Set("Content-Type", "application/json")

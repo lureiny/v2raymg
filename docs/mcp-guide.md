@@ -249,11 +249,11 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | MCP 工具名 | 对应 HTTP 路由 | 权限 | 参数说明 | 功能与注意事项 |
 |---|---|---|---|---|
 | `get_node_status` | `GET /api/status` | `ScopeUser` | `target?`（默认 `"all"`） | 查询节点内存、CPU、网络收发/速率、TCP 连接数、Goroutine 与版本 |
-| `list_users` | `GET /api/user` | `ScopeUser` | `target?`（默认 `"all"`） | Admin 返回全量用户（含 `group` 与 Layer 2 `inbound_tags`，`auth_token` 已脱敏为 `"[REDACTED]"`）；普通用户仅返回自身（`inbounds` 仅含通过两层标签校验并分配端口的入站，`auth_token` 已脱敏） |
-| `get_profile` | `GET /api/profile` | `ScopeUser`（需 JWT） | `target?`（默认 `"all"`） | 返回当前登录用户的完整 profile 与已授权 inbound 端口（受 Layer 1/Layer 2 过滤，`auth_token` 已脱敏） |
+| `list_users` | `GET /api/user` | `ScopeUser` | `target?`（默认 `"all"`） | Admin 返回全量用户（含 `group`，`auth_token` 已脱敏为 `"[REDACTED]"`）；普通用户仅返回自身（`inbounds` 仅含通过 node `groups` + inbound `groups` 校验并分配端口的入站，`auth_token` 已脱敏） |
+| `get_profile` | `GET /api/profile` | `ScopeUser`（需 JWT） | `target?`（默认 `"all"`） | 返回当前登录用户的完整 profile 与已授权 inbound 端口（受 node `groups` + inbound `groups` 过滤，`auth_token` 已脱敏） |
 | `list_nodes` | `GET /api/node` | `ScopeAdmin` | 无 | 获取集群节点目录（含 `node_id`、`duplicate_name`、`groups`） |
 | `list_containers` | `GET /api/containers` | `ScopeAdmin` | `target?`（默认 `"all"`）、`include_disabled?`（默认 `false`） | 获取目标节点已启用的 container 类型（`nodes`，始终仅含已启用项）及能力/状态详情（`details.<node>[]` 含 `type`、`supports_chain`、`enabled`、`state`、`version`、`source`；`include_disabled=true` 时包含已禁用/未加载容器） |
-| `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户标签过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`access_tags`、`remark`、`chain_ref?`（集群内联动出口拓扑与 `relay_id`）及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
+| `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户分组过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`groups`、`remark`、`chain_ref?`（集群内联动出口拓扑与 `relay_id`）及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
 | `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（`""` 或 `"all"` 查全部；支持 `"hysteria2"`→`"hysteria"` 归一化） | 跨全部容器（`xray`/`mihomo`/`snell`/`hysteria` 等）获取统一 `Detail` / `[]Detail` 详细配置（含 `chain_ref?`）；省略 `src_tag` 返回全量数组；传 `src_tag` + `container` 时校验归属并拒绝跨容器误匹配（兼容无 `"container"` 的旧版单对象与数组响应；混合集群部分节点失败含旧版 Code `901` 仅记日志并返回其余节点数据）；MCP 返回自动脱敏所有凭据为 `"[REDACTED]"` |
 | `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息 |
 | `get_node_groups` | `GET /api/node/:name/groups` | `ScopeAdmin`（集群启用） | `name`（必填） | 获取指定节点所属 group 列表 |
@@ -264,8 +264,8 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 
 | MCP 工具名 | 对应 HTTP 路由 | 权限 | Destructive | 关键参数与说明 |
 |---|---|---|---|---|
-| `add_user` | `POST /api/user` | `ScopeAdmin` | 否 | `user`（必填）、`pwd?`、`ttl?`/`expire?`（`ttl` 优先）、`role?`、`group?`、`inbound_tags?`（`[]string`，Layer 2 入站访问标签，匹配带 `access_tags` 的受限入站；留空仅可访问未设标签的公开入站）、`upload_bps?`、`download_bps?`、`max_clients?`、`client_recycle_delay_sec?`、`client_drain_sec?`、`target?` |
-| `update_user` | `PUT /api/user` | `ScopeAdmin` | 否 | `user`（必填），其余同 `add_user`；配额字段 `0` 表示保持不变，`-1` 表示取消限制；`inbound_tags?`（`*[]string`：省略或 `null` 保持不变，显式传 `[]` 清空全部标签） |
+| `add_user` | `POST /api/user` | `ScopeAdmin` | 否 | `user`（必填）、`pwd?`、`ttl?`/`expire?`（`ttl` 优先）、`role?`、`group?`（同时用于 node `groups` 与 inbound `groups` 权限判定；留空在集群模式下回填节点 `default_group` 默认 `"default"`，未配置则拒绝；单机模式可保持为空）、`upload_bps?`、`download_bps?`、`max_clients?`、`client_recycle_delay_sec?`、`client_drain_sec?`、`target?` |
+| `update_user` | `PUT /api/user` | `ScopeAdmin` | 否 | `user`（必填），其余同 `add_user`；`group?` 省略或传 `""` 保持不变，不可传纯空白（会被拒绝），传非空值全量更新并即时重算各容器 Forward 端口分配/回收；配额字段 `0` 表示保持不变，`-1` 表示取消限制 |
 | `delete_user` | `DELETE /api/user` | `ScopeAdmin` | **是** | `user`（必填）、`target?`；标记删除用户并回收端口规则 |
 | `reset_user` | `POST /api/user/reset` | `ScopeAdmin` | **是** | `user`（必填）、`target?`；重置用户代理凭据并重建端口规则 |
 | `reset_user_traffic` | `POST /api/user/reset-traffic` | `ScopeAdmin` | **是** | `user`（必填）、`target?`；清零用户累计持久化流量计数 |
@@ -283,8 +283,8 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 |---|---|---|---|---|
 | `add_inbound` | `POST /api/inbound` | `ScopeAdmin` | 否 | `bound_raw_string`（必填，Base64 编码的 xray 原生 inbound JSON）、`container?`（仅 `"xray"`）、`target?` |
 | `delete_inbound` | `DELETE /api/inbounds` | `ScopeAdmin` | **是** | `container`（必填：`xray`/`snell`/`hysteria`/`mihomo`）、`name`（必填，inbound tag）、`force?`（默认 `false`；被活跃上游链式入站引用时需 `force=true` 否则报 409 冲突）、`target?`；删除上游链式入站时同步 best-effort 级联吊销出口 relay |
-| `set_inbound_tags` | `PUT /api/inbounds/tags` | `ScopeAdmin` | 否 | `container`（必填：`xray`/`snell`/`hysteria`/`mihomo`）、`name`（必填，inbound tag）、`access_tags?`（`[]string`，全量替换 Layer 2 `access_tags`；传 `[]` 或省略清空并恢复对节点可见用户公开）、`target?`；免重启即时持久化并双向重算 Forward 端口分配/回收 |
-| `fast_add_inbound` | `POST /api/inbound/fast` | `ScopeAdmin` | 否 | 支持 `container`（`xray`/`mihomo`/`hysteria`/`snell`）、`protocol`（`vless`/`vmess`/`trojan`/`ss`/`shadowsocks`/`hysteria2`/`tuic`/`anytls`）、`transport`、`security`（`tls`/`reality`/`xtls`/`none`）、`port`、`domain`、`self_signed`、`tag`、`target`；链式与隔离字段：`inbound_type?`（`"direct"` 默认 \| `"chain"` 仅 `127.0.0.1` 本地链式入口，需 `ChainCapable` 容器如 `xray`/`mihomo`）、`chain_uri?`（外部上游代理 URI，与 `chain_target` 互斥）、`chain_target?`（集群内出口直连入站 `{node, container, inbound, host_override?}`，禁止 `"all"`/自环/嵌套，支持 `snell://` 连入 `mihomo`；自动签发隔离凭据且绝不暴露 `outbound_uri`/`auth_token`，仅返回 `tag` 与 `chain_ref`）、`access_tags?`（Layer 2 `[]string`）、`remark?`；以及各类 Reality / SS 插件 / Hysteria2 / TUIC / AnyTLS 专用参数 |
+| `set_inbound_groups` | `PUT /api/inbounds/groups` | `ScopeAdmin` | 否 | `container`（必填：`xray`/`snell`/`hysteria`/`mihomo`）、`name`（必填，inbound tag）、`groups?`（`[]string`，全量替换 Layer 2 inbound `groups`；传 `[]` 或省略清空并继承 Layer 1 节点组，对节点可见用户全部放行）、`target?`；免重启即时持久化并双向重算 Forward 端口分配/回收 |
+| `fast_add_inbound` | `POST /api/inbound/fast` | `ScopeAdmin` | 否 | 支持 `container`（`xray`/`mihomo`/`hysteria`/`snell`）、`protocol`（`vless`/`vmess`/`trojan`/`ss`/`shadowsocks`/`hysteria2`/`tuic`/`anytls`）、`transport`、`security`（`tls`/`reality`/`xtls`/`none`）、`port`、`domain`、`self_signed`、`tag`、`target`；链式与隔离字段：`inbound_type?`（`"direct"` 默认 \| `"chain"` 仅 `127.0.0.1` 本地链式入口，需 `ChainCapable` 容器如 `xray`/`mihomo`）、`chain_uri?`（外部上游代理 URI，与 `chain_target` 互斥）、`chain_target?`（集群内出口直连入站 `{node, container, inbound, host_override?}`，禁止 `"all"`/自环/嵌套，支持 `snell://` 连入 `mihomo`；自动签发隔离凭据且绝不暴露 `outbound_uri`/`auth_token`，仅返回 `tag` 与 `chain_ref`）、`groups?`（Layer 2 允许的用户组 `[]string`，空表示继承 node `groups`）、`remark?`；以及各类 Reality / SS 插件 / Hysteria2 / TUIC / AnyTLS 专用参数 |
 
 #### 证书与集群节点控制（9 个）
 

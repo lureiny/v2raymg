@@ -686,7 +686,7 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 		"port":         chainPort,
 		"inbound_type": string(contracts.InboundTypeChain),
 		"chain_uri":    chainURI,
-		"access_tags":  []string{"vip"},
+		"groups":       []string{"vip"},
 	}
 	for k, v := range extraDirect {
 		chainParams[k] = v
@@ -696,15 +696,14 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	require.NoError(t, waitPort(fmt.Sprintf("127.0.0.1:%d", directPort), 10*time.Second))
 	require.NoError(t, waitPort(fmt.Sprintf("127.0.0.1:%d", chainPort), 10*time.Second))
 
-	// Create 3 users testing Layer 1 + Layer 2 two-layer same-name tag isolation:
-	// - carol: group="vip", inbound_tags=["vip"] -> sees BOTH direct and chain
-	// - alice: group="vip", inbound_tags=[]      -> passes Layer 1, sees direct ONLY (no cross-layer leak from "vip" group!)
-	// - bob:   group="other", inbound_tags=["vip"] -> fails Layer 1, sees NEITHER
+	// Create 3 users testing unified user.group L1 + L2 isolation:
+	// - carol: group="vip"   -> passes L1 and chain L2 groups=["vip"] (sees BOTH direct and chain)
+	// - alice: group="basic" -> passes L1, fails L2 groups=["vip"] (sees direct ONLY)
+	// - bob:   group="other" -> fails L1 (sees NEITHER)
 	require.NoError(t, fx.um.AddUser(usermanager.AddUserRequest{
 		Username:    "carol",
 		Password:    "carol-pass",
 		TargetGroup: "vip",
-		InboundTags: []string{"vip"},
 	}))
 	carol, err := fx.um.GetUser("carol")
 	require.NoError(t, err)
@@ -712,8 +711,7 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	require.NoError(t, fx.um.AddUser(usermanager.AddUserRequest{
 		Username:    "alice",
 		Password:    "alice-pass",
-		TargetGroup: "vip",
-		InboundTags: []string{},
+		TargetGroup: "basic",
 	}))
 	alice, err := fx.um.GetUser("alice")
 	require.NoError(t, err)
@@ -722,12 +720,11 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 		Username:    "bob",
 		Password:    "bob-pass",
 		TargetGroup: "other",
-		InboundTags: []string{"vip"},
 	}))
 	bob, err := fx.um.GetUser("bob")
 	require.NoError(t, err)
 
-	// === Property 3: Two-layer same-name tag isolation (Data Plane + User View + Admin View) ===
+	// === Property 3: Unified L1+L2 group isolation (Data Plane + User View + Admin View) ===
 	var carolDirectFwd, carolChainFwd, aliceDirectFwd uint32
 	eventually(t, "carol and alice initial forward ports allocated", 5*time.Second, func() bool {
 		var ok1, ok2, ok3 bool
@@ -742,13 +739,13 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	time.Sleep(150 * time.Millisecond)
 
 	_, ok := fx.um.GetUserPortByDst("alice", uint32(chainPort))
-	require.False(t, ok, "alice (group=vip, inbound_tags=[]) MUST NOT get chain forward port (same-name Layer1->Layer2 leak check)")
+	require.False(t, ok, "alice (group=basic) MUST NOT get chain forward port for groups=[vip]")
 	require.Nil(t, fx.fm.GetRule(fmt.Sprintf("%s:%s:alice", fx.ctype, chainTag)))
 
 	_, ok = fx.um.GetUserPortByDst("bob", uint32(directPort))
 	require.False(t, ok, "bob (group=other) must fail Layer 1 for direct inbound")
 	_, ok = fx.um.GetUserPortByDst("bob", uint32(chainPort))
-	require.False(t, ok, "bob (group=other, inbound_tags=[vip]) must fail Layer 1 for chain inbound")
+	require.False(t, ok, "bob (group=other) must fail Layer 1 for chain inbound")
 	require.Empty(t, fx.fm.GetRulesByUser("bob"))
 
 	// User View (/sub via SubscriptionManager)
@@ -799,12 +796,12 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	directMeta, ok := metaProv.GetInboundMeta(directTag)
 	require.True(t, ok)
 	require.Equal(t, contracts.InboundTypeDirect, directMeta.InboundType)
-	require.Empty(t, directMeta.AccessTags)
+	require.Empty(t, directMeta.Groups)
 
 	chainMeta, ok := metaProv.GetInboundMeta(chainTag)
 	require.True(t, ok)
 	require.Equal(t, contracts.InboundTypeChain, chainMeta.InboundType)
-	require.Equal(t, []string{"vip"}, chainMeta.AccessTags)
+	require.Equal(t, []string{"vip"}, chainMeta.Groups)
 	require.Equal(t, "Home-SH", chainMeta.Remark)
 
 	// === Property 1: Real 2-hop data path ===
@@ -838,8 +835,8 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 		return socksBackend.HasDomainRecord(unresolvableDomain, 12345)
 	})
 
-	// === Property 4: Dynamic SetInboundAccessTags + dynamic tag grant/revoke (zero restart) ===
-	// Keep a persistent connection for carol open across tag mutations to prove zero restart & zero disruption.
+	// === Property 4: Dynamic SetInboundGroups + dynamic group grant/revoke (zero restart) ===
+	// Keep a persistent connection for carol open across group mutations to prove zero restart & zero disruption.
 	persistConn, err := dialSocks5Target(carolChainSocks, "127.0.0.1", echoSrv.Port())
 	require.NoError(t, err)
 	defer persistConn.Close()
@@ -851,16 +848,16 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	require.NoError(t, err)
 	require.Equal(t, "before-tag-update\n", string(buf))
 
-	tagUpdater, ok := fx.cont.(container.InboundTagUpdater)
-	require.True(t, ok, "%T must implement InboundTagUpdater", fx.cont)
-	require.NoError(t, tagUpdater.SetInboundAccessTags(chainTag, []string{"vip", "vip-plus"}))
+	groupUpdater, ok := fx.cont.(container.InboundGroupUpdater)
+	require.True(t, ok, "%T must implement InboundGroupUpdater", fx.cont)
+	require.NoError(t, groupUpdater.SetInboundGroups(chainTag, []string{"vip", "vip-plus"}))
 
 	updatedMeta, ok := metaProv.GetInboundMeta(chainTag)
 	require.True(t, ok)
-	require.Equal(t, []string{"vip", "vip-plus"}, updatedMeta.AccessTags)
+	require.Equal(t, []string{"vip", "vip-plus"}, updatedMeta.Groups)
 
-	// Grant alice "vip-plus" dynamically -> alice immediately gets Forward port, /sub entry, and passes 2-hop traffic.
-	require.NoError(t, fx.um.SetUserInboundTags("alice", []string{"vip-plus"}))
+	// Move alice to "vip-plus" dynamically -> alice immediately gets Forward port, /sub entry, and passes 2-hop traffic.
+	require.NoError(t, fx.um.SetUserGroup("alice", "vip-plus"))
 	var aliceChainFwd uint32
 	eventually(t, "alice gets dynamic chain forward port", 5*time.Second, func() bool {
 		var found bool
@@ -878,7 +875,7 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	})
 	require.NoError(t, err)
 	aliceChainSub, aliceNowHasChain := findSubByName(aliceSubsGranted, "Home-SH")
-	require.True(t, aliceNowHasChain, "alice subscription must now include Home-SH after tag grant")
+	require.True(t, aliceNowHasChain, "alice subscription must now include Home-SH after group update")
 
 	aliceChainSocks := fx.socksClientFrom(t, aliceChainSub.URI)
 	alicePayload := fmt.Sprintf("alice-dynamic-grant-%s\n", fx.ctype)
@@ -888,8 +885,8 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	require.Equal(t, alicePayload, gotAlice)
 	require.Greater(t, socksBackend.DialCount(), dialsBeforeAlice)
 
-	// Revoke alice's tags -> Forward port must immediately release & stop accepting connections; carol unaffected!
-	require.NoError(t, fx.um.SetUserInboundTags("alice", []string{}))
+	// Move alice back to "basic" -> Forward port must immediately release & stop accepting connections; carol unaffected!
+	require.NoError(t, fx.um.SetUserGroup("alice", "basic"))
 	eventually(t, "alice chain forward port revoked", 5*time.Second, func() bool {
 		_, stillHas := fx.um.GetUserPortByDst("alice", uint32(chainPort))
 		return !stillHas && fx.fm.GetRule(fmt.Sprintf("%s:%s:alice", fx.ctype, chainTag)) == nil
@@ -908,8 +905,8 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	_, aliceStillHasChain := findSubByName(aliceSubsRevoked, "Home-SH")
 	require.False(t, aliceStillHasChain)
 
-	// Shrink chainTag access_tags back to ["vip"] while keeping carol's persistent connection intact.
-	require.NoError(t, tagUpdater.SetInboundAccessTags(chainTag, []string{"vip"}))
+	// Shrink chainTag groups back to ["vip"] while keeping carol's persistent connection intact.
+	require.NoError(t, groupUpdater.SetInboundGroups(chainTag, []string{"vip"}))
 
 	// Persistent connection opened before tag updates MUST still work cleanly (proving zero container restart).
 	_, err = persistConn.Write([]byte("after-tag-update\n"))
@@ -951,7 +948,7 @@ func TestChainProxy_Xray_RealTwoHop(t *testing.T) {
 
 	um, err := usermanager.NewUserManagerWithStore(fm, sm, "xray-front")
 	require.NoError(t, err)
-	um.EnableClusterSync("default", &chainMemNodeGroupsStore{groups: []string{"vip"}})
+	um.EnableClusterSync("default", &chainMemNodeGroupsStore{groups: []string{"vip", "basic", "vip-plus"}})
 
 	grpcPort, err := freeTCPPort()
 	require.NoError(t, err)
@@ -1015,7 +1012,7 @@ func TestChainProxy_Mihomo_RealTwoHop(t *testing.T) {
 
 	um, err := usermanager.NewUserManagerWithStore(fm, sm, "mihomo-front")
 	require.NoError(t, err)
-	um.EnableClusterSync("default", &chainMemNodeGroupsStore{groups: []string{"vip"}})
+	um.EnableClusterSync("default", &chainMemNodeGroupsStore{groups: []string{"vip", "basic", "vip-plus"}})
 
 	apiPort, err := freeTCPPort()
 	require.NoError(t, err)

@@ -102,7 +102,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			// Chain & Layer 2 isolation
 			inboundTypeSuggest,
 			chainURISuggest,
-			accessTagsSuggest,
+			inboundGroupsSuggest,
 			remarkSuggest,
 			chainNodeSuggest,
 			chainContainerSuggest,
@@ -150,12 +150,12 @@ func InitPromptAndRegister() *prompt.Prompt {
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 
-	m.RegisterHandler(setInboundTags, "SetInboundTags",
+	m.RegisterHandler(setInboundGroups, "SetInboundGroups",
 		prompt.WithSuggests([]prompt.Suggest{
 			targetSuggest,
 			containerSuggest,
 			inboundNameSuggest,
-			getSuggestWithTemplate(accessTagsSuggest, WihtDescription("comma-separated Layer 2 access tags (empty clears tags)")),
+			getSuggestWithTemplate(inboundGroupsSuggest, WihtDescription("comma-separated Layer 2 allowed user groups (empty clears restrictions)")),
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -214,13 +214,12 @@ func InitPromptAndRegister() *prompt.Prompt {
 			expireSuggest,
 			ttlSuggest,
 			{Text: "role", Description: "role: admin or normal", Default: ""},
-			{Text: "group", Description: "cluster group", Default: ""},
+			{Text: "group", Description: "user group for node and inbound visibility", Default: ""},
 			{Text: "upload_bps", Description: "upload limit bytes/sec (0=unlimited)", Default: int64(0)},
 			{Text: "download_bps", Description: "download limit bytes/sec (0=unlimited)", Default: int64(0)},
 			{Text: "max_clients", Description: "max client IPs (0=unlimited)", Default: int(0)},
 			{Text: "recycle_delay_sec", Description: "client recycle delay sec", Default: int(0)},
 			{Text: "drain_sec", Description: "client drain sec", Default: int(0)},
-			{Text: "inbound_tags", Description: "comma-separated Layer 2 inbound access tags", Default: ""},
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -238,8 +237,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			{Text: "max_clients", Description: "max client IPs (0=no change)", Default: int(0)},
 			{Text: "recycle_delay_sec", Description: "client recycle delay sec (0=no change)", Default: int(0)},
 			{Text: "drain_sec", Description: "client drain sec (0=no change)", Default: int(0)},
-			{Text: "group", Description: "cluster group (empty=no change)", Default: ""},
-			{Text: "inbound_tags", Description: "comma-separated Layer 2 inbound access tags (empty=no change, '[]' recommended to clear; 'clear' legacy alias)", Default: ""},
+			{Text: "group", Description: "user group for node and inbound visibility (empty=no change)", Default: ""},
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -444,7 +442,7 @@ func fastAddInbound(
 	paddingScheme string,
 	idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession int,
 	// Chain & Layer 2 isolation
-	inboundType, chainURI, accessTags, remark,
+	inboundType, chainURI, inboundGroups, remark,
 	chainNode, chainContainer, chainInbound, chainHostOverride string,
 ) error {
 	hasChainTarget := strings.TrimSpace(chainNode) != "" ||
@@ -478,10 +476,10 @@ func fastAddInbound(
 		port = 10000 + rand.Intn(40000)
 	}
 
-	// Parse comma-separated Reality params & access_tags
+	// Parse comma-separated Reality params & groups
 	serverNames := parseCSVStrings(realityServerNames)
 	shortIDs := parseCSVStrings(realityShortIDs)
-	parsedAccessTags := parseCSVStrings(accessTags)
+	parsedGroups := parseCSVStrings(inboundGroups)
 
 	result, err := client.FastAddInbound(getHost(), getAuthToken(), &client.FastAddInboundRequest{
 		Target:                          target,
@@ -524,7 +522,7 @@ func fastAddInbound(
 		InboundType:                     inboundType,
 		ChainURI:                        chainURI,
 		ChainTarget:                     chainTarget,
-		AccessTags:                      parsedAccessTags,
+		Groups:                          parsedGroups,
 		Remark:                          remark,
 	})
 	if err != nil {
@@ -567,8 +565,8 @@ func listInbounds(target string) error {
 			if inb.GetChainProtocol() != "" || inb.GetChainTarget() != "" {
 				line += fmt.Sprintf(" chain=%s://%s", inb.GetChainProtocol(), inb.GetChainTarget())
 			}
-			if len(inb.GetAccessTags()) > 0 {
-				line += fmt.Sprintf(" tags=%v", inb.GetAccessTags())
+			if len(inb.GetGroups()) > 0 {
+				line += fmt.Sprintf(" groups=%v", inb.GetGroups())
 			}
 			if inb.GetRemark() != "" {
 				line += fmt.Sprintf(" remark=%q", inb.GetRemark())
@@ -591,12 +589,12 @@ func deleteInboundByName(target, containerType, name string, force bool) error {
 	return nil
 }
 
-func setInboundTags(target, containerType, name, accessTags string) error {
-	tags := parseCSVStrings(accessTags)
-	if tags == nil {
-		tags = []string{}
+func setInboundGroups(target, containerType, name, inboundGroups string) error {
+	groups := parseCSVStrings(inboundGroups)
+	if groups == nil {
+		groups = []string{}
 	}
-	result, err := client.SetInboundTags(getHost(), getAuthToken(), target, containerType, name, tags)
+	result, err := client.SetInboundGroups(getHost(), getAuthToken(), target, containerType, name, groups)
 	if err != nil {
 		return err
 	}
@@ -739,9 +737,9 @@ func copyUserBetweenNodes(srcNode, dstNode string) error {
 }
 
 func addUser(target, userName, password string, expire, ttl int,
-	role, group string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int, inboundTags string) error {
+	role, group string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int) error {
 	result, err := client.AddUser(getHost(), getAuthToken(), target, userName, password, expire, ttl,
-		role, group, uploadBps, downloadBps, maxClients, recycleDelaySec, drainSec, parseCSVStrings(inboundTags))
+		role, group, uploadBps, downloadBps, maxClients, recycleDelaySec, drainSec)
 	if err != nil {
 		return err
 	}
@@ -750,22 +748,9 @@ func addUser(target, userName, password string, expire, ttl int,
 }
 
 func updateUser(target, userName, password string, expire, ttl int,
-	role string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int, group, inboundTags string) error {
-	var tagsPtr *[]string
-	if trimmed := strings.TrimSpace(inboundTags); trimmed != "" {
-		if trimmed == "clear" || trimmed == "[]" || trimmed == "-" {
-			empty := []string{}
-			tagsPtr = &empty
-		} else {
-			parsed := parseCSVStrings(trimmed)
-			if parsed == nil {
-				parsed = []string{}
-			}
-			tagsPtr = &parsed
-		}
-	}
+	role string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int, group string) error {
 	result, err := client.UpdateUser(getHost(), getAuthToken(), target, userName, password, expire, ttl,
-		role, uploadBps, downloadBps, maxClients, recycleDelaySec, drainSec, group, tagsPtr)
+		role, uploadBps, downloadBps, maxClients, recycleDelaySec, drainSec, group)
 	if err != nil {
 		return err
 	}
@@ -811,9 +796,6 @@ func listUser(target string) error {
 				expireStr = time.Unix(u.GetExpireTime(), 0).Format("2006-01-02 15:04:05")
 			}
 			fmt.Printf("  %-16s role=%-8s group=%-10s expire=%s\n", u.GetName(), u.GetRole(), u.GetGroup(), expireStr)
-			if len(u.GetInboundTags()) > 0 {
-				fmt.Printf("    inbound_tags=%v\n", u.GetInboundTags())
-			}
 			fmt.Printf("    auth_token=%s\n", u.GetAuthToken())
 			fmt.Printf("    traffic   up=%-12d down=%-12d\n", u.GetUplink(), u.GetDownlink())
 			fmt.Printf("    bandwidth upload_bps=%-10d download_bps=%-10d\n", u.GetUploadBps(), u.GetDownloadBps())
@@ -837,9 +819,6 @@ func listAllUsers(target string) error {
 				expireStr = time.Unix(u.GetExpireTime(), 0).Format("2006-01-02 15:04:05")
 			}
 			fmt.Printf("  %-16s role=%-8s group=%-10s expire=%s\n", u.GetName(), u.GetRole(), u.GetGroup(), expireStr)
-			if len(u.GetInboundTags()) > 0 {
-				fmt.Printf("    inbound_tags=%v\n", u.GetInboundTags())
-			}
 			fmt.Printf("    auth_token=%s\n", u.GetAuthToken())
 			fmt.Printf("    traffic   up=%-12d down=%-12d\n", u.GetUplink(), u.GetDownlink())
 			fmt.Printf("    bandwidth upload_bps=%-10d download_bps=%-10d\n", u.GetUploadBps(), u.GetDownloadBps())

@@ -42,34 +42,39 @@ func TestCLI_ChainAndIsolationCommands(t *testing.T) {
 		t.Fatalf("parseCSVStrings blank=%v, want nil", got)
 	}
 
-	// 2. setInboundTags clears with empty string
-	if err := setInboundTags("node-a", "mihomo", "hy2", ""); err != nil {
-		t.Fatalf("setInboundTags: %v", err)
+	// 2. setInboundGroups clears with empty string and parses CSV groups
+	if err := setInboundGroups("node-a", "mihomo", "hy2", ""); err != nil {
+		t.Fatalf("setInboundGroups clear: %v", err)
 	}
-	if capturedMethod != http.MethodPut || capturedPath != "/api/inbounds/tags" || !reflect.DeepEqual(capturedBody["access_tags"], []any{}) {
-		t.Fatalf("unexpected setInboundTags request: %s %s %+v", capturedMethod, capturedPath, capturedBody)
+	if capturedMethod != http.MethodPut || capturedPath != "/api/inbounds/groups" || !reflect.DeepEqual(capturedBody["groups"], []any{}) {
+		t.Fatalf("unexpected setInboundGroups clear request: %s %s %+v", capturedMethod, capturedPath, capturedBody)
+	}
+	if err := setInboundGroups("node-a", "mihomo", "hy2", "vip,hk"); err != nil {
+		t.Fatalf("setInboundGroups non-empty: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedPath != "/api/inbounds/groups" || !reflect.DeepEqual(capturedBody["groups"], []any{"vip", "hk"}) {
+		t.Fatalf("unexpected setInboundGroups non-empty request: %s %s %+v", capturedMethod, capturedPath, capturedBody)
 	}
 
-	// 3. updateUser sentinel handling
-	if err := updateUser("", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "", ""); err != nil {
+	// 3. updateUser group handling (and no inbound_tags field)
+	if err := updateUser("", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, ""); err != nil {
 		t.Fatalf("updateUser unchanged: %v", err)
 	}
-	if _, exists := capturedBody["inbound_tags"]; exists {
-		t.Fatalf("expected omitted inbound_tags when empty, got %+v", capturedBody)
+	if capturedBody["group"] != "" {
+		t.Fatalf("expected empty group string when omitted, got %+v", capturedBody)
+	}
+	if _, hasLegacy := capturedBody["inbound_tags"]; hasLegacy {
+		t.Fatalf("unexpected legacy inbound_tags in updateUser payload: %+v", capturedBody)
 	}
 
-	if err := updateUser("", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "", "clear"); err != nil {
-		t.Fatalf("updateUser clear: %v", err)
+	if err := updateUser("", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "vip"); err != nil {
+		t.Fatalf("updateUser set group: %v", err)
 	}
-	if !reflect.DeepEqual(capturedBody["inbound_tags"], []any{}) {
-		t.Fatalf("expected [] when 'clear', got %+v", capturedBody)
+	if capturedBody["group"] != "vip" {
+		t.Fatalf("expected group=vip, got %+v", capturedBody)
 	}
-
-	if err := updateUser("", "alice", "", 0, 0, "", 0, 0, 0, 0, 0, "", "vip,hk"); err != nil {
-		t.Fatalf("updateUser set: %v", err)
-	}
-	if !reflect.DeepEqual(capturedBody["inbound_tags"], []any{"vip", "hk"}) {
-		t.Fatalf("expected [vip hk], got %+v", capturedBody)
+	if _, hasLegacy := capturedBody["inbound_tags"]; hasLegacy {
+		t.Fatalf("unexpected legacy inbound_tags in updateUser payload: %+v", capturedBody)
 	}
 }
 
@@ -235,7 +240,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 			obfsSuggest, obfsPasswordSuggest, upSuggest, downSuggest, masqueradeSuggest, ignoreClientBandwidthSuggest,
 			congestionControllerSuggest, udpRelayModeSuggest, zeroRTTHandshakeSuggest, heartbeatIntervalSuggest, disableSNISuggest,
 			paddingSchemeSuggest, idleSessionCheckIntervalSecondsSuggest, idleSessionTimeoutSecondsSuggest, minIdleSessionSuggest,
-			inboundTypeSuggest, chainURISuggest, accessTagsSuggest, remarkSuggest,
+			inboundTypeSuggest, chainURISuggest, inboundGroupsSuggest, remarkSuggest,
 			chainNodeSuggest, chainContainerSuggest, chainInboundSuggest, chainHostOverrideSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),

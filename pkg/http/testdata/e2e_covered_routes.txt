@@ -50,7 +50,7 @@ GET /api/inbound
 POST /api/inbound
 GET /api/inbounds
 DELETE /api/inbounds
-PUT /api/inbounds/tags
+PUT /api/inbounds/groups
 POST /api/inbound/fast
 
 # --- admin scope: certificates ---

@@ -30,7 +30,7 @@ type chainTestRPCServer struct {
 
 	mu                 sync.Mutex
 	fastAddReqs        []*proto.FastAddInboundReq
-	setTagsReqs        []*proto.SetInboundAccessTagsReq
+	setTagsReqs        []*proto.SetInboundGroupsReq
 	addUserReqs        []*proto.UserOpReq
 	updateUserReqs     []*proto.UserOpReq
 	users              []*proto.User
@@ -49,7 +49,7 @@ func (s *chainTestRPCServer) FastAddInbound(_ context.Context, req *proto.FastAd
 	return &proto.FastAddInboundRsp{Code: 0}, nil
 }
 
-func (s *chainTestRPCServer) SetInboundAccessTags(_ context.Context, req *proto.SetInboundAccessTagsReq) (*proto.InboundOpRsp, error) {
+func (s *chainTestRPCServer) SetInboundGroups(_ context.Context, req *proto.SetInboundGroupsReq) (*proto.InboundOpRsp, error) {
 	s.mu.Lock()
 	s.setTagsReqs = append(s.setTagsReqs, req)
 	errMsg := s.setTagsErrMsg
@@ -163,7 +163,7 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 				Container:     "mihomo",
 				Name:          "hy2-chain",
 				InboundType:   "chain",
-				AccessTags:    []string{"hk", "vip"},
+				Groups:        []string{"hk", "vip"},
 				Remark:        "HK Exit",
 				ChainProtocol: "socks5",
 				ChainTarget:   "203.0.113.10:1080",
@@ -176,7 +176,7 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 			{Type: "snell", SupportsChain: false},
 		},
 		users: []*proto.User{
-			{Name: "alice", Role: "normal", Group: "vip", InboundTags: []string{"hk", "vip"}, AuthToken: "tok-a"},
+			{Name: "alice", Role: "normal", Group: "vip", AuthToken: "tok-a"},
 		},
 	}
 	rpcB := &chainTestRPCServer{}
@@ -190,7 +190,7 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 			`{"inbound_type":"direct","chain_uri":"socks5://1.2.3.4:1080"}`,
 			`{"inbound_type":"chain"}`,
 			`{"inbound_type":"invalid"}`,
-			`{"access_tags":["bad,tag"]}`,
+			`{"groups":["bad,tag"]}`,
 		}
 		for _, body := range badCases {
 			req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/inbound/fast", strings.NewReader(body))
@@ -206,7 +206,7 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 			}
 		}
 
-		okBody := `{"container":"mihomo","protocol":"vless","inbound_type":"chain","chain_uri":"socks5://u:p@1.2.3.4:1080#my-exit","access_tags":["vip","hk","vip"],"remark":"Exit"}`
+		okBody := `{"container":"mihomo","protocol":"vless","inbound_type":"chain","chain_uri":"socks5://u:p@1.2.3.4:1080#my-exit","groups":["vip","hk","vip"],"remark":"Exit"}`
 		req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/inbound/fast", strings.NewReader(okBody))
 		req.Header.Set("X-Token", s.token)
 		req.Header.Set("Content-Type", "application/json")
@@ -221,7 +221,7 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		rpcA.mu.Lock()
 		last := rpcA.fastAddReqs[len(rpcA.fastAddReqs)-1]
 		rpcA.mu.Unlock()
-		if last.GetInboundType() != "chain" || last.GetChainUri() != "socks5://u:p@1.2.3.4:1080#my-exit" || !reflect.DeepEqual(last.GetAccessTags(), []string{"hk", "vip"}) || last.GetRemark() != "Exit" {
+		if last.GetInboundType() != "chain" || last.GetChainUri() != "socks5://u:p@1.2.3.4:1080#my-exit" || !reflect.DeepEqual(last.GetGroups(), []string{"hk", "vip"}) || last.GetRemark() != "Exit" {
 			t.Fatalf("unexpected forwarded FastAddInboundReq: %+v", last)
 		}
 	})
@@ -242,18 +242,24 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		if item["inbound_type"] != "chain" || item["chain_protocol"] != "socks5" || item["chain_target"] != "203.0.113.10:1080" || item["remark"] != "HK Exit" {
 			t.Fatalf("unexpected inbound item: %+v", item)
 		}
+		if !reflect.DeepEqual(item["groups"], []any{"hk", "vip"}) {
+			t.Fatalf("expected groups=[hk vip], got %+v", item["groups"])
+		}
+		if _, hasLegacy := item["access_tags"]; hasLegacy {
+			t.Fatalf("unexpected legacy access_tags field in GET /api/inbounds: %+v", item)
+		}
 		if _, leaked := item["chain_uri"]; leaked {
 			t.Fatalf("chain_uri must never be exposed in GET /api/inbounds: %+v", item)
 		}
 	})
 
-	t.Run("PUT /api/inbounds/tags and MCP set_inbound_tags", func(t *testing.T) {
-		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/inbounds/tags", strings.NewReader(`{"container":"mihomo","name":"hy2-chain","access_tags":[" vip ","hk"]}`))
+	t.Run("PUT /api/inbounds/groups and MCP set_inbound_groups", func(t *testing.T) {
+		req, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/inbounds/groups", strings.NewReader(`{"container":"mihomo","name":"hy2-chain","groups":[" vip ","hk"]}`))
 		req.Header.Set("X-Token", s.token)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			t.Fatalf("PUT /api/inbounds/tags: %v", err)
+			t.Fatalf("PUT /api/inbounds/groups: %v", err)
 		}
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
@@ -263,31 +269,66 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		ctx := context.Background()
 		adminSess := connectMCPClient(t, ts.URL, adminHdr)
 		res, err := adminSess.CallTool(ctx, &mcp.CallToolParams{
-			Name:      "set_inbound_tags",
-			Arguments: map[string]any{"container": "mihomo", "name": "hy2-chain", "access_tags": []string{}},
+			Name:      "set_inbound_groups",
+			Arguments: map[string]any{"container": "mihomo", "name": "hy2-chain", "groups": []string{}},
 		})
 		if err != nil || res.IsError {
-			t.Fatalf("MCP set_inbound_tags failed: err=%v text=%s", err, extractText(t, res))
+			t.Fatalf("MCP set_inbound_groups failed: err=%v text=%s", err, extractText(t, res))
 		}
 		rpcA.mu.Lock()
-		if len(rpcA.setTagsReqs) != 2 || !reflect.DeepEqual(rpcA.setTagsReqs[0].GetAccessTags(), []string{"hk", "vip"}) || len(rpcA.setTagsReqs[1].GetAccessTags()) != 0 {
+		if len(rpcA.setTagsReqs) != 2 || !reflect.DeepEqual(rpcA.setTagsReqs[0].GetGroups(), []string{"hk", "vip"}) || len(rpcA.setTagsReqs[1].GetGroups()) != 0 {
 			rpcA.mu.Unlock()
 			t.Fatalf("unexpected setTagsReqs: %+v", rpcA.setTagsReqs)
 		}
 		rpcA.mu.Unlock()
 
+		// Validation errors return HTTP 400 and MCP IsError=true.
+		for _, badBody := range []string{
+			`{"name":"hy2-chain","groups":["hk"]}`,
+			`{"container":"mihomo","groups":["hk"]}`,
+			`{"container":"mihomo","name":"hy2-chain","groups":["bad,group"]}`,
+		} {
+			badReq, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/inbounds/groups", strings.NewReader(badBody))
+			badReq.Header.Set("X-Token", s.token)
+			badReq.Header.Set("Content-Type", "application/json")
+			badResp, err := http.DefaultClient.Do(badReq)
+			if err != nil {
+				t.Fatalf("PUT /api/inbounds/groups invalid request %s: %v", badBody, err)
+			}
+			badResp.Body.Close()
+			if badResp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("expected 400 for %s, got %d", badBody, badResp.StatusCode)
+			}
+		}
+		badMCPRes, badMCPErr := adminSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "set_inbound_groups",
+			Arguments: map[string]any{"container": "mihomo", "name": "hy2-chain", "groups": []string{"bad,group"}},
+		})
+		if badMCPErr == nil && (badMCPRes == nil || !badMCPRes.IsError) {
+			t.Fatalf("expected MCP set_inbound_groups error on invalid group, got err=%v res=%+v", badMCPErr, badMCPRes)
+		}
+
 		// Normal JWT user forbidden on HTTP and MCP.
 		userJWT := makeJWT(t, s, "alice", "normal")
-		req403, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/inbounds/tags", strings.NewReader(`{"container":"mihomo","name":"hy2-chain","access_tags":["hk"]}`))
+		req403, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/inbounds/groups", strings.NewReader(`{"container":"mihomo","name":"hy2-chain","groups":["hk"]}`))
 		req403.Header.Set("Authorization", "Bearer "+userJWT)
 		req403.Header.Set("Content-Type", "application/json")
 		resp403, err := http.DefaultClient.Do(req403)
 		if err != nil {
-			t.Fatalf("PUT /api/inbounds/tags normal user: %v", err)
+			t.Fatalf("PUT /api/inbounds/groups normal user: %v", err)
 		}
 		resp403.Body.Close()
 		if resp403.StatusCode != http.StatusForbidden {
 			t.Fatalf("expected 403 for normal user, got %d", resp403.StatusCode)
+		}
+
+		userSess := connectMCPClient(t, ts.URL, map[string]string{"Authorization": "Bearer " + userJWT})
+		userRes, userCallErr := userSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "set_inbound_groups",
+			Arguments: map[string]any{"container": "mihomo", "name": "hy2-chain", "groups": []string{"hk"}},
+		})
+		if userCallErr == nil && (userRes == nil || !userRes.IsError) {
+			t.Fatalf("expected MCP set_inbound_groups denied for normal user, got res=%+v", userRes)
 		}
 	})
 
@@ -311,9 +352,9 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		}
 	})
 
-	t.Run("User CRUD + CopyUserBetweenNodes handles inbound_tags", func(t *testing.T) {
-		// POST /api/user with inbound_tags
-		reqAdd, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user", strings.NewReader(`{"user":"bob","pwd":"pw","inbound_tags":[" vip ","hk"]}`))
+	t.Run("User CRUD + CopyUserBetweenNodes handles group", func(t *testing.T) {
+		// POST /api/user with group
+		reqAdd, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user", strings.NewReader(`{"user":"bob","pwd":"pw","group":"vip"}`))
 		reqAdd.Header.Set("X-Token", s.token)
 		reqAdd.Header.Set("Content-Type", "application/json")
 		respAdd, err := http.DefaultClient.Do(reqAdd)
@@ -322,21 +363,21 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		}
 		respAdd.Body.Close()
 
-		// PUT /api/user omitted inbound_tags -> UpdateInboundTags=false
+		// PUT /api/user omitted group -> Group="" (preserves existing)
 		reqUpdKeep, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/user", strings.NewReader(`{"user":"bob","role":"normal"}`))
 		reqUpdKeep.Header.Set("X-Token", s.token)
 		reqUpdKeep.Header.Set("Content-Type", "application/json")
 		respKeep, _ := http.DefaultClient.Do(reqUpdKeep)
 		respKeep.Body.Close()
 
-		// PUT /api/user explicit empty [] -> UpdateInboundTags=true, InboundTags=nil
-		reqUpdClear, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/user", strings.NewReader(`{"user":"bob","inbound_tags":[]}`))
-		reqUpdClear.Header.Set("X-Token", s.token)
-		reqUpdClear.Header.Set("Content-Type", "application/json")
-		respClear, _ := http.DefaultClient.Do(reqUpdClear)
-		respClear.Body.Close()
+		// PUT /api/user explicit group update -> Group="hk"
+		reqUpdSet, _ := http.NewRequest(http.MethodPut, ts.URL+"/api/user", strings.NewReader(`{"user":"bob","group":"hk"}`))
+		reqUpdSet.Header.Set("X-Token", s.token)
+		reqUpdSet.Header.Set("Content-Type", "application/json")
+		respSet, _ := http.DefaultClient.Do(reqUpdSet)
+		respSet.Body.Close()
 
-		// POST /api/copyUserBetweenNodes preserves inbound_tags
+		// POST /api/copyUserBetweenNodes preserves group
 		reqCopy, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", strings.NewReader(`{"src_node":"node-a","dst_node":"node-b"}`))
 		reqCopy.Header.Set("X-Token", s.token)
 		reqCopy.Header.Set("Content-Type", "application/json")
@@ -349,26 +390,26 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		rpcA.mu.Lock()
 		addedBob := rpcA.addUserReqs[0].GetUsers()[0]
 		keptBob := rpcA.updateUserReqs[0].GetUsers()[0]
-		clearedBob := rpcA.updateUserReqs[1].GetUsers()[0]
+		setBob := rpcA.updateUserReqs[1].GetUsers()[0]
 		rpcA.mu.Unlock()
-		if !reflect.DeepEqual(addedBob.GetInboundTags(), []string{"hk", "vip"}) {
-			t.Fatalf("AddUsers inbound_tags=%v, want [hk vip]", addedBob.GetInboundTags())
+		if addedBob.GetGroup() != "vip" {
+			t.Fatalf("AddUsers group=%q, want vip", addedBob.GetGroup())
 		}
-		if keptBob.GetUpdateInboundTags() {
-			t.Fatal("omitted inbound_tags must leave UpdateInboundTags=false")
+		if keptBob.GetGroup() != "" {
+			t.Fatalf("omitted group must leave UpdateUsers Group empty, got %q", keptBob.GetGroup())
 		}
-		if !clearedBob.GetUpdateInboundTags() || len(clearedBob.GetInboundTags()) != 0 {
-			t.Fatalf("explicit [] inbound_tags must set UpdateInboundTags=true & empty tags, got %+v", clearedBob)
+		if setBob.GetGroup() != "hk" {
+			t.Fatalf("explicit group update must set Group=hk, got %+v", setBob)
 		}
 
 		rpcB.mu.Lock()
 		copiedAlice := rpcB.addUserReqs[0].GetUsers()[0]
 		rpcB.mu.Unlock()
-		if !reflect.DeepEqual(copiedAlice.GetInboundTags(), []string{"hk", "vip"}) {
-			t.Fatalf("copied user lost inbound_tags: %+v", copiedAlice.GetInboundTags())
+		if copiedAlice.GetGroup() != "vip" {
+			t.Fatalf("copied user lost group: %+v", copiedAlice)
 		}
 
-		// Admin GET /api/user returns inbound_tags
+		// Admin GET /api/user returns group and no inbound_tags
 		reqList, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/user?target=node-a", nil)
 		reqList.Header.Set("X-Token", s.token)
 		respList, _ := http.DefaultClient.Do(reqList)
@@ -377,8 +418,11 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		if err := json.NewDecoder(respList.Body).Decode(&usersMap); err != nil {
 			t.Fatalf("decode /api/user: %v", err)
 		}
-		if !reflect.DeepEqual(usersMap["node-a"][0]["inbound_tags"], []any{"hk", "vip"}) {
-			t.Fatalf("expected inbound_tags in GET /api/user, got %+v", usersMap["node-a"][0])
+		if usersMap["node-a"][0]["group"] != "vip" {
+			t.Fatalf("expected group=vip in GET /api/user, got %+v", usersMap["node-a"][0])
+		}
+		if _, hasLegacy := usersMap["node-a"][0]["inbound_tags"]; hasLegacy {
+			t.Fatalf("unexpected inbound_tags in GET /api/user: %+v", usersMap["node-a"][0])
 		}
 	})
 }
@@ -410,11 +454,11 @@ func (m *memNodeGroupsStub) Close() error            { return nil }
 
 func TestAuthHysteria2_AccessIsolationGating(t *testing.T) {
 	um := usermanager.NewUserManager(nil, "node-a")
-	um.EnableClusterSync("default", &memNodeGroupsStub{groups: []string{"default"}})
+	um.EnableClusterSync("default", &memNodeGroupsStub{groups: []string{"hy-vip", "basic"}})
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "allowed", Password: "pw", TargetGroup: "default", InboundTags: []string{"hy-vip"}})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "wrongtag", Password: "pw", TargetGroup: "default", InboundTags: []string{"other"}})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "wronggroup", Password: "pw", TargetGroup: "isolated", InboundTags: []string{"hy-vip"}})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "allowed", Password: "pw", TargetGroup: "hy-vip"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "wrongtag", Password: "pw", TargetGroup: "basic"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "wronggroup", Password: "pw", TargetGroup: "isolated"})
 
 	uAllowed, _ := um.GetUser("allowed")
 	uWrongTag, _ := um.GetUser("wrongtag")
@@ -425,7 +469,7 @@ func TestAuthHysteria2_AccessIsolationGating(t *testing.T) {
 		hasMeta: true,
 		meta: contracts.InboundMeta{
 			InboundType: contracts.InboundTypeDirect,
-			AccessTags:  []string{"hy-vip"},
+			Groups:      []string{"hy-vip"},
 		},
 	})
 
@@ -470,7 +514,7 @@ func TestAuthHysteria2_AccessIsolationGating(t *testing.T) {
 		t.Fatalf("expected empty auth token rejected (403), got %d", code)
 	}
 
-	// Restricted hysteria-default (non-empty AccessTags) with a UserLister that
+	// Restricted hysteria-default (non-empty Groups) with a UserLister that
 	// does NOT implement InboundAccessChecker must Fail-Closed (403).
 	basicLister := &plainUserLister{users: map[string]string{"allowed": uAllowed.AuthToken}}
 	sNoChecker := newTestHttpServer(basicLister)

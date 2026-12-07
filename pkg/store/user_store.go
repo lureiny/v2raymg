@@ -48,13 +48,12 @@ const selectUserColumns = `
 		traffic_total_uplink, traffic_total_downlink,
 		role, login_password,
 		target_group, updated_at_us, origin_node, hash,
-		deletion_state, inbound_tags`
+		deletion_state`
 
 func scanUserRow(scanner interface{ Scan(dest ...any) error }, caller string) (*contracts.User, error) {
 	u := &contracts.User{}
 	var expiryStr sql.NullString
 	var portMappingsStr string
-	var inboundTagsStr string
 
 	if err := scanner.Scan(
 		&u.Username, &u.AuthToken, &expiryStr,
@@ -65,7 +64,7 @@ func scanUserRow(scanner interface{ Scan(dest ...any) error }, caller string) (*
 		&u.TrafficTotalUplink, &u.TrafficTotalDownlink,
 		&u.Role, &u.LoginPassword,
 		&u.TargetGroup, &u.UpdatedAtUs, &u.OriginNode, &u.Hash,
-		&u.DeletionState, &inboundTagsStr,
+		&u.DeletionState,
 	); err != nil {
 		return nil, err
 	}
@@ -85,12 +84,6 @@ func scanUserRow(scanner interface{ Scan(dest ...any) error }, caller string) (*
 	if portMappingsStr != "" && portMappingsStr != "{}" {
 		if err := json.Unmarshal([]byte(portMappingsStr), &u.PortMappings); err != nil {
 			log.Printf("%s: failed to parse port_mappings for user %s: %v", caller, u.Username, err)
-		}
-	}
-
-	if inboundTagsStr != "" && inboundTagsStr != "[]" && inboundTagsStr != "null" {
-		if err := json.Unmarshal([]byte(inboundTagsStr), &u.InboundTags); err != nil {
-			log.Printf("%s: failed to parse inbound_tags for user %s: %v", caller, u.Username, err)
 		}
 	}
 
@@ -144,14 +137,6 @@ func (s *SQLiteUserStore) Save(user *contracts.User) error {
 		}
 	}
 
-	// Serialize inbound_tags to JSON array
-	inboundTagsJSON := "[]"
-	if len(user.InboundTags) > 0 {
-		if data, err := json.Marshal(user.InboundTags); err == nil {
-			inboundTagsJSON = string(data)
-		}
-	}
-
 	_, err := s.db.DB().Exec(`
 		INSERT OR REPLACE INTO users (
 			username, auth_token, expiry_time,
@@ -162,9 +147,9 @@ func (s *SQLiteUserStore) Save(user *contracts.User) error {
 			traffic_total_uplink, traffic_total_downlink,
 			role, login_password,
 			target_group, updated_at_us, origin_node, hash,
-			deletion_state, inbound_tags,
+			deletion_state,
 			updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
 		user.Username, user.AuthToken, expiryArg,
 		user.TrafficLimit, user.UploadLimit, user.DownloadLimit,
 		user.BandwidthUploadBps, user.BandwidthDownloadBps,
@@ -173,7 +158,7 @@ func (s *SQLiteUserStore) Save(user *contracts.User) error {
 		user.TrafficTotalUplink, user.TrafficTotalDownlink,
 		role, user.LoginPassword,
 		user.TargetGroup, user.UpdatedAtUs, user.OriginNode, user.Hash,
-		user.DeletionState, inboundTagsJSON,
+		user.DeletionState,
 	)
 	if err != nil {
 		return fmt.Errorf("SQLiteUserStore.Save: %w", err)

@@ -26,7 +26,7 @@ type SnellInbound struct {
 	ipv6             bool
 	enabled          bool
 	configuredListen string
-	accessTags       []string
+	groups           []string
 	remark           string
 }
 
@@ -185,14 +185,14 @@ func (i *SnellInbound) ConfiguredListen() string {
 	return i.configuredListen
 }
 
-// AccessTags returns a defensive clone of the inbound's Layer 2 access tags.
-func (i *SnellInbound) AccessTags() []string {
+// Groups returns a defensive clone of the inbound's Layer 2 visibility groups.
+func (i *SnellInbound) Groups() []string {
 	if i == nil {
 		return nil
 	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	return slices.Clone(i.accessTags)
+	return slices.Clone(i.groups)
 }
 
 // Remark returns the optional subscription display remark.
@@ -214,7 +214,7 @@ func (i *SnellInbound) Meta() contracts.InboundMeta {
 	defer i.mu.RUnlock()
 	return contracts.InboundMeta{
 		InboundType: contracts.InboundTypeDirect,
-		AccessTags:  slices.Clone(i.accessTags),
+		Groups:      slices.Clone(i.groups),
 		Remark:      i.remark,
 	}
 }
@@ -321,14 +321,14 @@ func (i *SnellInbound) SetConfiguredListen(listen string) {
 	i.configuredListen = listen
 }
 
-// SetAccessTags atomically replaces the Layer 2 access tags with a clone.
-func (i *SnellInbound) SetAccessTags(tags []string) {
+// SetGroups atomically replaces the Layer 2 visibility groups with a clone.
+func (i *SnellInbound) SetGroups(groups []string) {
 	if i == nil {
 		return
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.accessTags = slices.Clone(tags)
+	i.groups = slices.Clone(groups)
 }
 
 // SetRemark updates the subscription remark.
@@ -341,14 +341,14 @@ func (i *SnellInbound) SetRemark(remark string) {
 	i.remark = remark
 }
 
-// SetMeta atomically replaces accessTags and remark.
-func (i *SnellInbound) SetMeta(accessTags []string, remark string) {
+// SetMeta atomically replaces groups and remark.
+func (i *SnellInbound) SetMeta(groups []string, remark string) {
 	if i == nil {
 		return
 	}
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.accessTags = slices.Clone(accessTags)
+	i.groups = slices.Clone(groups)
 	i.remark = remark
 }
 

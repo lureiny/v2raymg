@@ -211,7 +211,7 @@ type FastAddInboundRequest struct {
 	InboundType string
 	ChainURI    string
 	ChainTarget *ChainTargetSpec
-	AccessTags  []string
+	Groups      []string
 	Remark      string
 }
 
@@ -306,8 +306,8 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 	if req.ChainTarget != nil {
 		body["chain_target"] = req.ChainTarget
 	}
-	if len(req.AccessTags) > 0 {
-		body["access_tags"] = req.AccessTags
+	if len(req.Groups) > 0 {
+		body["groups"] = req.Groups
 	}
 	if req.Remark != "" {
 		body["remark"] = req.Remark
@@ -337,7 +337,7 @@ func CopyUserBetweenNodes(host, token, srcNode, dstNode string) (string, error) 
 }
 
 func AddUser(host, token, target, userName, password string, expire, ttl int,
-	role, group string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int, inboundTags []string) (string, error) {
+	role, group string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {
 		d, err := readBody(resp)
@@ -362,16 +362,13 @@ func AddUser(host, token, target, userName, password string, expire, ttl int,
 		"max_clients":              maxClients,
 		"client_recycle_delay_sec": recycleDelaySec,
 		"client_drain_sec":         drainSec,
-	}
-	if len(inboundTags) > 0 {
-		body["inbound_tags"] = inboundTags
 	}
 	err := DoPostRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err
 }
 
 func UpdateUser(host, token, target, userName, password string, expire, ttl int,
-	role string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int, group string, inboundTags *[]string) (string, error) {
+	role string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int, group string) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {
 		d, err := readBody(resp)
@@ -396,13 +393,6 @@ func UpdateUser(host, token, target, userName, password string, expire, ttl int,
 		"client_recycle_delay_sec": recycleDelaySec,
 		"client_drain_sec":         drainSec,
 		"group":                    group,
-	}
-	if inboundTags != nil {
-		tags := *inboundTags
-		if tags == nil {
-			tags = []string{}
-		}
-		body["inbound_tags"] = tags
 	}
 	err := DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err
@@ -687,7 +677,7 @@ func DeleteInboundByName(host, token, target, container, name string, force bool
 	return result, err
 }
 
-func SetInboundTags(host, token, target, container, name string, accessTags []string) (string, error) {
+func SetInboundGroups(host, token, target, container, name string, groups []string) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {
 		d, err := readBody(resp)
@@ -697,16 +687,16 @@ func SetInboundTags(host, token, target, container, name string, accessTags []st
 		result = string(d)
 		return nil
 	}
-	tags := accessTags
-	if tags == nil {
-		tags = []string{}
+	normalized := groups
+	if normalized == nil {
+		normalized = []string{}
 	}
-	reqUrl := fmt.Sprintf("%s/%s", host, common.InboundsTags)
+	reqUrl := fmt.Sprintf("%s/%s", host, common.InboundsGroups)
 	body := map[string]interface{}{
-		"target":      target,
-		"container":   container,
-		"name":        name,
-		"access_tags": tags,
+		"target":    target,
+		"container": container,
+		"name":      name,
+		"groups":    normalized,
 	}
 	err := DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err

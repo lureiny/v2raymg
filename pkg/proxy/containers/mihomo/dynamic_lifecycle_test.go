@@ -454,8 +454,8 @@ func TestMihomoContainer_PostCloseMutationsRejected(t *testing.T) {
 	if err := c.RemoveInboundConfig("tag-1"); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("RemoveInboundConfig after Close err = %v, want closed error", err)
 	}
-	if err := c.SetInboundAccessTags("tag-1", []string{"vip"}); err == nil || !strings.Contains(err.Error(), "closed") {
-		t.Fatalf("SetInboundAccessTags after Close err = %v, want closed error", err)
+	if err := c.SetInboundGroups("tag-1", []string{"vip"}); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("SetInboundGroups after Close err = %v, want closed error", err)
 	}
 	if err := c.pushConfig(); err == nil || !strings.Contains(err.Error(), "closed") {
 		t.Fatalf("pushConfig after Close err = %v, want closed error", err)

@@ -171,7 +171,7 @@ var methodRspMap = map[string]interface{}{
 	"GetStatus":            &proto.GetStatusRsp{},
 	"GetContainers":        &proto.GetContainersRsp{},
 	"SetContainerEnabled":  &proto.SetContainerEnabledRsp{},
-	"SetInboundAccessTags": &proto.InboundOpRsp{},
+	"SetInboundGroups":     &proto.InboundOpRsp{},
 	"ProvisionChainRelay":  &proto.ProvisionChainRelayRsp{},
 	"RevokeChainRelay":     &proto.RevokeChainRelayRsp{},
 }

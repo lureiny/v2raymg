@@ -121,14 +121,12 @@ type User struct {
 	UploadBps   int64 `protobuf:"varint,8,opt,name=upload_bps,json=uploadBps,proto3" json:"upload_bps,omitempty"`
 	DownloadBps int64 `protobuf:"varint,9,opt,name=download_bps,json=downloadBps,proto3" json:"download_bps,omitempty"`
 	// Client limits. Sentinel: 0=no change, -1=remove limit, >0=set.
-	MaxClients            int32    `protobuf:"varint,10,opt,name=max_clients,json=maxClients,proto3" json:"max_clients,omitempty"`
-	ClientRecycleDelaySec int32    `protobuf:"varint,11,opt,name=client_recycle_delay_sec,json=clientRecycleDelaySec,proto3" json:"client_recycle_delay_sec,omitempty"`
-	ClientDrainSec        int32    `protobuf:"varint,12,opt,name=client_drain_sec,json=clientDrainSec,proto3" json:"client_drain_sec,omitempty"`
-	Group                 string   `protobuf:"bytes,13,opt,name=group,proto3" json:"group,omitempty"`
-	AuthToken             string   `protobuf:"bytes,14,opt,name=auth_token,json=authToken,proto3" json:"auth_token,omitempty"`                           // proxy auth token (UUID), returned by GetUsers/ClusterSync
-	LoginPasswordHash     string   `protobuf:"bytes,15,opt,name=login_password_hash,json=loginPasswordHash,proto3" json:"login_password_hash,omitempty"` // bcrypt hash of login password, propagated via ClusterSync
-	InboundTags           []string `protobuf:"bytes,16,rep,name=inbound_tags,json=inboundTags,proto3" json:"inbound_tags,omitempty"`
-	UpdateInboundTags     bool     `protobuf:"varint,17,opt,name=update_inbound_tags,json=updateInboundTags,proto3" json:"update_inbound_tags,omitempty"`
+	MaxClients            int32  `protobuf:"varint,10,opt,name=max_clients,json=maxClients,proto3" json:"max_clients,omitempty"`
+	ClientRecycleDelaySec int32  `protobuf:"varint,11,opt,name=client_recycle_delay_sec,json=clientRecycleDelaySec,proto3" json:"client_recycle_delay_sec,omitempty"`
+	ClientDrainSec        int32  `protobuf:"varint,12,opt,name=client_drain_sec,json=clientDrainSec,proto3" json:"client_drain_sec,omitempty"`
+	Group                 string `protobuf:"bytes,13,opt,name=group,proto3" json:"group,omitempty"`
+	AuthToken             string `protobuf:"bytes,14,opt,name=auth_token,json=authToken,proto3" json:"auth_token,omitempty"`                           // proxy auth token (UUID), returned by GetUsers/ClusterSync
+	LoginPasswordHash     string `protobuf:"bytes,15,opt,name=login_password_hash,json=loginPasswordHash,proto3" json:"login_password_hash,omitempty"` // bcrypt hash of login password, propagated via ClusterSync
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -259,20 +257,6 @@ func (x *User) GetLoginPasswordHash() string {
 		return x.LoginPasswordHash
 	}
 	return ""
-}
-
-func (x *User) GetInboundTags() []string {
-	if x != nil {
-		return x.InboundTags
-	}
-	return nil
-}
-
-func (x *User) GetUpdateInboundTags() bool {
-	if x != nil {
-		return x.UpdateInboundTags
-	}
-	return false
 }
 
 type NodeAuthInfo struct {
@@ -2263,7 +2247,7 @@ type InboundInfo struct {
 	Container     string                 `protobuf:"bytes,1,opt,name=container,proto3" json:"container,omitempty"` // container type: "xray" / "snell" / "hysteria"
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`           // inbound unique identifier within the container (tag)
 	InboundType   string                 `protobuf:"bytes,3,opt,name=inbound_type,json=inboundType,proto3" json:"inbound_type,omitempty"`
-	AccessTags    []string               `protobuf:"bytes,4,rep,name=access_tags,json=accessTags,proto3" json:"access_tags,omitempty"`
+	Groups        []string               `protobuf:"bytes,4,rep,name=groups,proto3" json:"groups,omitempty"`
 	Remark        string                 `protobuf:"bytes,5,opt,name=remark,proto3" json:"remark,omitempty"`
 	ChainProtocol string                 `protobuf:"bytes,6,opt,name=chain_protocol,json=chainProtocol,proto3" json:"chain_protocol,omitempty"`
 	ChainTarget   string                 `protobuf:"bytes,7,opt,name=chain_target,json=chainTarget,proto3" json:"chain_target,omitempty"`
@@ -2323,9 +2307,9 @@ func (x *InboundInfo) GetInboundType() string {
 	return ""
 }
 
-func (x *InboundInfo) GetAccessTags() []string {
+func (x *InboundInfo) GetGroups() []string {
 	if x != nil {
-		return x.AccessTags
+		return x.Groups
 	}
 	return nil
 }
@@ -2358,30 +2342,30 @@ func (x *InboundInfo) GetChainRef() *ChainRef {
 	return nil
 }
 
-type SetInboundAccessTagsReq struct {
+type SetInboundGroupsReq struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
 	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
 	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
-	AccessTags    []string               `protobuf:"bytes,4,rep,name=access_tags,json=accessTags,proto3" json:"access_tags,omitempty"`
+	Groups        []string               `protobuf:"bytes,4,rep,name=groups,proto3" json:"groups,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *SetInboundAccessTagsReq) Reset() {
-	*x = SetInboundAccessTagsReq{}
+func (x *SetInboundGroupsReq) Reset() {
+	*x = SetInboundGroupsReq{}
 	mi := &file_rpc_server_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *SetInboundAccessTagsReq) String() string {
+func (x *SetInboundGroupsReq) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*SetInboundAccessTagsReq) ProtoMessage() {}
+func (*SetInboundGroupsReq) ProtoMessage() {}
 
-func (x *SetInboundAccessTagsReq) ProtoReflect() protoreflect.Message {
+func (x *SetInboundGroupsReq) ProtoReflect() protoreflect.Message {
 	mi := &file_rpc_server_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -2393,35 +2377,35 @@ func (x *SetInboundAccessTagsReq) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use SetInboundAccessTagsReq.ProtoReflect.Descriptor instead.
-func (*SetInboundAccessTagsReq) Descriptor() ([]byte, []int) {
+// Deprecated: Use SetInboundGroupsReq.ProtoReflect.Descriptor instead.
+func (*SetInboundGroupsReq) Descriptor() ([]byte, []int) {
 	return file_rpc_server_proto_rawDescGZIP(), []int{30}
 }
 
-func (x *SetInboundAccessTagsReq) GetNodeAuthInfo() *NodeAuthInfo {
+func (x *SetInboundGroupsReq) GetNodeAuthInfo() *NodeAuthInfo {
 	if x != nil {
 		return x.NodeAuthInfo
 	}
 	return nil
 }
 
-func (x *SetInboundAccessTagsReq) GetContainer() string {
+func (x *SetInboundGroupsReq) GetContainer() string {
 	if x != nil {
 		return x.Container
 	}
 	return ""
 }
 
-func (x *SetInboundAccessTagsReq) GetName() string {
+func (x *SetInboundGroupsReq) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *SetInboundAccessTagsReq) GetAccessTags() []string {
+func (x *SetInboundGroupsReq) GetGroups() []string {
 	if x != nil {
-		return x.AccessTags
+		return x.Groups
 	}
 	return nil
 }
@@ -3092,7 +3076,7 @@ type FastAddInboundReq struct {
 	ExtraParams        map[string]string      `protobuf:"bytes,14,rep,name=extra_params,json=extraParams,proto3" json:"extra_params,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // additional params: ws_path, grpc_service_name, httpupgrade_path, xhttp_path, xhttp_mode, alpn, sniffing_enabled, etc.
 	InboundType        string                 `protobuf:"bytes,15,opt,name=inbound_type,json=inboundType,proto3" json:"inbound_type,omitempty"`
 	ChainUri           string                 `protobuf:"bytes,16,opt,name=chain_uri,json=chainUri,proto3" json:"chain_uri,omitempty"`
-	AccessTags         []string               `protobuf:"bytes,17,rep,name=access_tags,json=accessTags,proto3" json:"access_tags,omitempty"`
+	Groups             []string               `protobuf:"bytes,17,rep,name=groups,proto3" json:"groups,omitempty"`
 	Remark             string                 `protobuf:"bytes,18,opt,name=remark,proto3" json:"remark,omitempty"`
 	ChainRef           *ChainRef              `protobuf:"bytes,19,opt,name=chain_ref,json=chainRef,proto3" json:"chain_ref,omitempty"`
 	unknownFields      protoimpl.UnknownFields
@@ -3241,9 +3225,9 @@ func (x *FastAddInboundReq) GetChainUri() string {
 	return ""
 }
 
-func (x *FastAddInboundReq) GetAccessTags() []string {
+func (x *FastAddInboundReq) GetGroups() []string {
 	if x != nil {
-		return x.AccessTags
+		return x.Groups
 	}
 	return nil
 }
@@ -5830,7 +5814,7 @@ var File_rpc_server_proto protoreflect.FileDescriptor
 
 const file_rpc_server_proto_rawDesc = "" +
 	"\n" +
-	"\x10rpc_server.proto\x12\x05proto\"\x9f\x04\n" +
+	"\x10rpc_server.proto\x12\x05proto\"\xfb\x03\n" +
 	"\x04User\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06passwd\x18\x02 \x01(\tR\x06passwd\x12\x1f\n" +
@@ -5850,9 +5834,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x05group\x18\r \x01(\tR\x05group\x12\x1d\n" +
 	"\n" +
 	"auth_token\x18\x0e \x01(\tR\tauthToken\x12.\n" +
-	"\x13login_password_hash\x18\x0f \x01(\tR\x11loginPasswordHash\x12!\n" +
-	"\finbound_tags\x18\x10 \x03(\tR\vinboundTags\x12.\n" +
-	"\x13update_inbound_tags\x18\x11 \x01(\bR\x11updateInboundTagsJ\x04\b\x04\x10\x05\"\xde\x01\n" +
+	"\x13login_password_hash\x18\x0f \x01(\tR\x11loginPasswordHashJ\x04\b\x04\x10\x05J\x04\b\x10\x10\x11J\x04\b\x11\x10\x12R\finbound_tagsR\x13update_inbound_tags\"\xde\x01\n" +
 	"\fNodeAuthInfo\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12\x1f\n" +
 	"\x04node\x18\x02 \x01(\v2\v.proto.NodeR\x04node\x12!\n" +
@@ -6010,23 +5992,21 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0eexit_node_name\x18\x02 \x01(\tR\fexitNodeName\x12%\n" +
 	"\x0eexit_container\x18\x03 \x01(\tR\rexitContainer\x12(\n" +
 	"\x10exit_inbound_tag\x18\x04 \x01(\tR\x0eexitInboundTag\x12\x19\n" +
-	"\brelay_id\x18\x05 \x01(\tR\arelayId\"\x93\x02\n" +
+	"\brelay_id\x18\x05 \x01(\tR\arelayId\"\x8a\x02\n" +
 	"\vInboundInfo\x12\x1c\n" +
 	"\tcontainer\x18\x01 \x01(\tR\tcontainer\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
-	"\finbound_type\x18\x03 \x01(\tR\vinboundType\x12\x1f\n" +
-	"\vaccess_tags\x18\x04 \x03(\tR\n" +
-	"accessTags\x12\x16\n" +
+	"\finbound_type\x18\x03 \x01(\tR\vinboundType\x12\x16\n" +
+	"\x06groups\x18\x04 \x03(\tR\x06groups\x12\x16\n" +
 	"\x06remark\x18\x05 \x01(\tR\x06remark\x12%\n" +
 	"\x0echain_protocol\x18\x06 \x01(\tR\rchainProtocol\x12!\n" +
 	"\fchain_target\x18\a \x01(\tR\vchainTarget\x12,\n" +
-	"\tchain_ref\x18\b \x01(\v2\x0f.proto.ChainRefR\bchainRef\"\xa7\x01\n" +
-	"\x17SetInboundAccessTagsReq\x129\n" +
+	"\tchain_ref\x18\b \x01(\v2\x0f.proto.ChainRefR\bchainRef\"\x9a\x01\n" +
+	"\x13SetInboundGroupsReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
 	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x12\n" +
-	"\x04name\x18\x03 \x01(\tR\x04name\x12\x1f\n" +
-	"\vaccess_tags\x18\x04 \x03(\tR\n" +
-	"accessTags\"K\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x16\n" +
+	"\x06groups\x18\x04 \x03(\tR\x06groups\"K\n" +
 	"\x0eListInboundReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\"f\n" +
 	"\x0eListInboundRsp\x12\x12\n" +
@@ -6065,7 +6045,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x06domain\x18\x02 \x01(\tR\x06domain\"8\n" +
 	"\x10ObtainNewCertRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
-	"\x03msg\x18\x02 \x01(\tR\x03msg\"\xc5\x06\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\"\xbc\x06\n" +
 	"\x11FastAddInboundReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12B\n" +
 	"\x12inboundBuilderType\x18\x02 \x01(\x0e2\x12.proto.BuilderTypeR\x12inboundBuilderType\x12@\n" +
@@ -6083,9 +6063,8 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\ttransport\x18\r \x01(\tR\ttransport\x12L\n" +
 	"\fextra_params\x18\x0e \x03(\v2).proto.FastAddInboundReq.ExtraParamsEntryR\vextraParams\x12!\n" +
 	"\finbound_type\x18\x0f \x01(\tR\vinboundType\x12\x1b\n" +
-	"\tchain_uri\x18\x10 \x01(\tR\bchainUri\x12\x1f\n" +
-	"\vaccess_tags\x18\x11 \x03(\tR\n" +
-	"accessTags\x12\x16\n" +
+	"\tchain_uri\x18\x10 \x01(\tR\bchainUri\x12\x16\n" +
+	"\x06groups\x18\x11 \x03(\tR\x06groups\x12\x16\n" +
 	"\x06remark\x18\x12 \x01(\tR\x06remark\x12,\n" +
 	"\tchain_ref\x18\x13 \x01(\v2\x0f.proto.ChainRefR\bchainRef\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
@@ -6308,7 +6287,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0fQuicBuilderType\x10\x16\x12\x13\n" +
 	"\x0fMkcpBuilderType\x10\x17\x12\x13\n" +
 	"\x0fGrpcBuilderType\x10\x18\x12\x13\n" +
-	"\x0fHttpBuilderType\x10\x192\x9b\x16\n" +
+	"\x0fHttpBuilderType\x10\x192\x93\x16\n" +
 	"\rEndNodeAccess\x124\n" +
 	"\bGetUsers\x12\x12.proto.GetUsersReq\x1a\x12.proto.GetUsersRsp\"\x00\x12:\n" +
 	"\n" +
@@ -6335,8 +6314,8 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\n" +
 	"GetInbound\x12\x14.proto.GetInboundReq\x1a\x14.proto.GetInboundRsp\"\x00\x12=\n" +
 	"\vListInbound\x12\x15.proto.ListInboundReq\x1a\x15.proto.ListInboundRsp\"\x00\x12K\n" +
-	"\x13DeleteInboundByName\x12\x1d.proto.DeleteInboundByNameReq\x1a\x13.proto.InboundOpRsp\"\x00\x12M\n" +
-	"\x14SetInboundAccessTags\x12\x1e.proto.SetInboundAccessTagsReq\x1a\x13.proto.InboundOpRsp\"\x00\x12=\n" +
+	"\x13DeleteInboundByName\x12\x1d.proto.DeleteInboundByNameReq\x1a\x13.proto.InboundOpRsp\"\x00\x12E\n" +
+	"\x10SetInboundGroups\x12\x1a.proto.SetInboundGroupsReq\x1a\x13.proto.InboundOpRsp\"\x00\x12=\n" +
 	"\vUpdateProxy\x12\x15.proto.UpdateProxyReq\x1a\x15.proto.UpdateProxyRsp\"\x00\x12?\n" +
 	"\x11AddAdaptiveConfig\x12\x14.proto.AdaptiveOpReq\x1a\x12.proto.AdaptiveRsp\"\x00\x12B\n" +
 	"\x14DeleteAdaptiveConfig\x12\x14.proto.AdaptiveOpReq\x1a\x12.proto.AdaptiveRsp\"\x00\x124\n" +
@@ -6373,96 +6352,96 @@ func file_rpc_server_proto_rawDescGZIP() []byte {
 var file_rpc_server_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_rpc_server_proto_msgTypes = make([]protoimpl.MessageInfo, 89)
 var file_rpc_server_proto_goTypes = []any{
-	(BuilderType)(0),                // 0: proto.BuilderType
-	(*User)(nil),                    // 1: proto.User
-	(*NodeAuthInfo)(nil),            // 2: proto.NodeAuthInfo
-	(*GetUsersReq)(nil),             // 3: proto.GetUsersReq
-	(*GetUsersRsp)(nil),             // 4: proto.GetUsersRsp
-	(*ProfileInbound)(nil),          // 5: proto.ProfileInbound
-	(*GetProfileReq)(nil),           // 6: proto.GetProfileReq
-	(*GetProfileRsp)(nil),           // 7: proto.GetProfileRsp
-	(*UserOpReq)(nil),               // 8: proto.UserOpReq
-	(*UserOpRsp)(nil),               // 9: proto.UserOpRsp
-	(*GetSubReq)(nil),               // 10: proto.GetSubReq
-	(*GetSubRsp)(nil),               // 11: proto.GetSubRsp
-	(*UserDigest)(nil),              // 12: proto.UserDigest
-	(*ClusterUserSync)(nil),         // 13: proto.ClusterUserSync
-	(*HeartBeatReq)(nil),            // 14: proto.HeartBeatReq
-	(*Node)(nil),                    // 15: proto.Node
-	(*HeartBeatRsp)(nil),            // 16: proto.HeartBeatRsp
-	(*RegisterNodeReq)(nil),         // 17: proto.RegisterNodeReq
-	(*RegisterNodeRsp)(nil),         // 18: proto.RegisterNodeRsp
-	(*GetBandwidthStatsReq)(nil),    // 19: proto.GetBandwidthStatsReq
-	(*Stats)(nil),                   // 20: proto.Stats
-	(*GetBandwidthStatsRsp)(nil),    // 21: proto.GetBandwidthStatsRsp
-	(*InboundOpReq)(nil),            // 22: proto.InboundOpReq
-	(*InboundOpRsp)(nil),            // 23: proto.InboundOpRsp
-	(*TransferInboundReq)(nil),      // 24: proto.TransferInboundReq
-	(*CopyInboundReq)(nil),          // 25: proto.CopyInboundReq
-	(*CopyUserReq)(nil),             // 26: proto.CopyUserReq
-	(*GetInboundReq)(nil),           // 27: proto.GetInboundReq
-	(*GetInboundRsp)(nil),           // 28: proto.GetInboundRsp
-	(*ChainRef)(nil),                // 29: proto.ChainRef
-	(*InboundInfo)(nil),             // 30: proto.InboundInfo
-	(*SetInboundAccessTagsReq)(nil), // 31: proto.SetInboundAccessTagsReq
-	(*ListInboundReq)(nil),          // 32: proto.ListInboundReq
-	(*ListInboundRsp)(nil),          // 33: proto.ListInboundRsp
-	(*DeleteInboundByNameReq)(nil),  // 34: proto.DeleteInboundByNameReq
-	(*UpdateProxyReq)(nil),          // 35: proto.UpdateProxyReq
-	(*UpdateProxyRsp)(nil),          // 36: proto.UpdateProxyRsp
-	(*AdaptiveOpReq)(nil),           // 37: proto.AdaptiveOpReq
-	(*AdaptiveReq)(nil),             // 38: proto.AdaptiveReq
-	(*AdaptiveRsp)(nil),             // 39: proto.AdaptiveRsp
-	(*SetGatewayModelReq)(nil),      // 40: proto.SetGatewayModelReq
-	(*SetGatewayModelRsp)(nil),      // 41: proto.SetGatewayModelRsp
-	(*ObtainNewCertReq)(nil),        // 42: proto.ObtainNewCertReq
-	(*ObtainNewCertRsp)(nil),        // 43: proto.ObtainNewCertRsp
-	(*FastAddInboundReq)(nil),       // 44: proto.FastAddInboundReq
-	(*FastAddInboundRsp)(nil),       // 45: proto.FastAddInboundRsp
-	(*TransferCertReq)(nil),         // 46: proto.TransferCertReq
-	(*TransferCertRsp)(nil),         // 47: proto.TransferCertRsp
-	(*Cert)(nil),                    // 48: proto.Cert
-	(*GetCertsReq)(nil),             // 49: proto.GetCertsReq
-	(*GetCertsRsp)(nil),             // 50: proto.GetCertsRsp
-	(*DeleteCertReq)(nil),           // 51: proto.DeleteCertReq
-	(*DeleteCertRsp)(nil),           // 52: proto.DeleteCertRsp
-	(*PingMetric)(nil),              // 53: proto.PingMetric
-	(*PingResult)(nil),              // 54: proto.PingResult
-	(*GetPingMetricReq)(nil),        // 55: proto.GetPingMetricReq
-	(*GetPingMetricRsp)(nil),        // 56: proto.GetPingMetricRsp
-	(*SetPingCheckReq)(nil),         // 57: proto.SetPingCheckReq
-	(*SetPingCheckRsp)(nil),         // 58: proto.SetPingCheckRsp
-	(*NodeMetrics)(nil),             // 59: proto.NodeMetrics
-	(*GetNodeMetricReq)(nil),        // 60: proto.GetNodeMetricReq
-	(*GetNodeMetricRsp)(nil),        // 61: proto.GetNodeMetricRsp
-	(*NodeStatus)(nil),              // 62: proto.NodeStatus
-	(*GetStatusReq)(nil),            // 63: proto.GetStatusReq
-	(*GetStatusRsp)(nil),            // 64: proto.GetStatusRsp
-	(*GetNodeGroupsReq)(nil),        // 65: proto.GetNodeGroupsReq
-	(*GetNodeGroupsRsp)(nil),        // 66: proto.GetNodeGroupsRsp
-	(*SetNodeGroupsReq)(nil),        // 67: proto.SetNodeGroupsReq
-	(*SetNodeGroupsRsp)(nil),        // 68: proto.SetNodeGroupsRsp
-	(*UpsertClusterUsersReq)(nil),   // 69: proto.UpsertClusterUsersReq
-	(*UpsertClusterUsersRsp)(nil),   // 70: proto.UpsertClusterUsersRsp
-	(*RotateInboundPortReq)(nil),    // 71: proto.RotateInboundPortReq
-	(*RotateInboundPortRsp)(nil),    // 72: proto.RotateInboundPortRsp
-	(*RotateAllPortsReq)(nil),       // 73: proto.RotateAllPortsReq
-	(*RotateAllPortsRsp)(nil),       // 74: proto.RotateAllPortsRsp
-	(*ResetAuthTokenReq)(nil),       // 75: proto.ResetAuthTokenReq
-	(*ResetAuthTokenRsp)(nil),       // 76: proto.ResetAuthTokenRsp
-	(*ContainerInfo)(nil),           // 77: proto.ContainerInfo
-	(*GetContainersReq)(nil),        // 78: proto.GetContainersReq
-	(*GetContainersRsp)(nil),        // 79: proto.GetContainersRsp
-	(*SetContainerEnabledReq)(nil),  // 80: proto.SetContainerEnabledReq
-	(*SetContainerEnabledRsp)(nil),  // 81: proto.SetContainerEnabledRsp
-	(*ProvisionChainRelayReq)(nil),  // 82: proto.ProvisionChainRelayReq
-	(*ProvisionChainRelayRsp)(nil),  // 83: proto.ProvisionChainRelayRsp
-	(*RevokeChainRelayReq)(nil),     // 84: proto.RevokeChainRelayReq
-	(*RevokeChainRelayRsp)(nil),     // 85: proto.RevokeChainRelayRsp
-	nil,                             // 86: proto.HeartBeatReq.NodesEntry
-	nil,                             // 87: proto.HeartBeatRsp.NodesMapEntry
-	nil,                             // 88: proto.FastAddInboundReq.ExtraParamsEntry
-	nil,                             // 89: proto.RotateAllPortsRsp.PortsEntry
+	(BuilderType)(0),               // 0: proto.BuilderType
+	(*User)(nil),                   // 1: proto.User
+	(*NodeAuthInfo)(nil),           // 2: proto.NodeAuthInfo
+	(*GetUsersReq)(nil),            // 3: proto.GetUsersReq
+	(*GetUsersRsp)(nil),            // 4: proto.GetUsersRsp
+	(*ProfileInbound)(nil),         // 5: proto.ProfileInbound
+	(*GetProfileReq)(nil),          // 6: proto.GetProfileReq
+	(*GetProfileRsp)(nil),          // 7: proto.GetProfileRsp
+	(*UserOpReq)(nil),              // 8: proto.UserOpReq
+	(*UserOpRsp)(nil),              // 9: proto.UserOpRsp
+	(*GetSubReq)(nil),              // 10: proto.GetSubReq
+	(*GetSubRsp)(nil),              // 11: proto.GetSubRsp
+	(*UserDigest)(nil),             // 12: proto.UserDigest
+	(*ClusterUserSync)(nil),        // 13: proto.ClusterUserSync
+	(*HeartBeatReq)(nil),           // 14: proto.HeartBeatReq
+	(*Node)(nil),                   // 15: proto.Node
+	(*HeartBeatRsp)(nil),           // 16: proto.HeartBeatRsp
+	(*RegisterNodeReq)(nil),        // 17: proto.RegisterNodeReq
+	(*RegisterNodeRsp)(nil),        // 18: proto.RegisterNodeRsp
+	(*GetBandwidthStatsReq)(nil),   // 19: proto.GetBandwidthStatsReq
+	(*Stats)(nil),                  // 20: proto.Stats
+	(*GetBandwidthStatsRsp)(nil),   // 21: proto.GetBandwidthStatsRsp
+	(*InboundOpReq)(nil),           // 22: proto.InboundOpReq
+	(*InboundOpRsp)(nil),           // 23: proto.InboundOpRsp
+	(*TransferInboundReq)(nil),     // 24: proto.TransferInboundReq
+	(*CopyInboundReq)(nil),         // 25: proto.CopyInboundReq
+	(*CopyUserReq)(nil),            // 26: proto.CopyUserReq
+	(*GetInboundReq)(nil),          // 27: proto.GetInboundReq
+	(*GetInboundRsp)(nil),          // 28: proto.GetInboundRsp
+	(*ChainRef)(nil),               // 29: proto.ChainRef
+	(*InboundInfo)(nil),            // 30: proto.InboundInfo
+	(*SetInboundGroupsReq)(nil),    // 31: proto.SetInboundGroupsReq
+	(*ListInboundReq)(nil),         // 32: proto.ListInboundReq
+	(*ListInboundRsp)(nil),         // 33: proto.ListInboundRsp
+	(*DeleteInboundByNameReq)(nil), // 34: proto.DeleteInboundByNameReq
+	(*UpdateProxyReq)(nil),         // 35: proto.UpdateProxyReq
+	(*UpdateProxyRsp)(nil),         // 36: proto.UpdateProxyRsp
+	(*AdaptiveOpReq)(nil),          // 37: proto.AdaptiveOpReq
+	(*AdaptiveReq)(nil),            // 38: proto.AdaptiveReq
+	(*AdaptiveRsp)(nil),            // 39: proto.AdaptiveRsp
+	(*SetGatewayModelReq)(nil),     // 40: proto.SetGatewayModelReq
+	(*SetGatewayModelRsp)(nil),     // 41: proto.SetGatewayModelRsp
+	(*ObtainNewCertReq)(nil),       // 42: proto.ObtainNewCertReq
+	(*ObtainNewCertRsp)(nil),       // 43: proto.ObtainNewCertRsp
+	(*FastAddInboundReq)(nil),      // 44: proto.FastAddInboundReq
+	(*FastAddInboundRsp)(nil),      // 45: proto.FastAddInboundRsp
+	(*TransferCertReq)(nil),        // 46: proto.TransferCertReq
+	(*TransferCertRsp)(nil),        // 47: proto.TransferCertRsp
+	(*Cert)(nil),                   // 48: proto.Cert
+	(*GetCertsReq)(nil),            // 49: proto.GetCertsReq
+	(*GetCertsRsp)(nil),            // 50: proto.GetCertsRsp
+	(*DeleteCertReq)(nil),          // 51: proto.DeleteCertReq
+	(*DeleteCertRsp)(nil),          // 52: proto.DeleteCertRsp
+	(*PingMetric)(nil),             // 53: proto.PingMetric
+	(*PingResult)(nil),             // 54: proto.PingResult
+	(*GetPingMetricReq)(nil),       // 55: proto.GetPingMetricReq
+	(*GetPingMetricRsp)(nil),       // 56: proto.GetPingMetricRsp
+	(*SetPingCheckReq)(nil),        // 57: proto.SetPingCheckReq
+	(*SetPingCheckRsp)(nil),        // 58: proto.SetPingCheckRsp
+	(*NodeMetrics)(nil),            // 59: proto.NodeMetrics
+	(*GetNodeMetricReq)(nil),       // 60: proto.GetNodeMetricReq
+	(*GetNodeMetricRsp)(nil),       // 61: proto.GetNodeMetricRsp
+	(*NodeStatus)(nil),             // 62: proto.NodeStatus
+	(*GetStatusReq)(nil),           // 63: proto.GetStatusReq
+	(*GetStatusRsp)(nil),           // 64: proto.GetStatusRsp
+	(*GetNodeGroupsReq)(nil),       // 65: proto.GetNodeGroupsReq
+	(*GetNodeGroupsRsp)(nil),       // 66: proto.GetNodeGroupsRsp
+	(*SetNodeGroupsReq)(nil),       // 67: proto.SetNodeGroupsReq
+	(*SetNodeGroupsRsp)(nil),       // 68: proto.SetNodeGroupsRsp
+	(*UpsertClusterUsersReq)(nil),  // 69: proto.UpsertClusterUsersReq
+	(*UpsertClusterUsersRsp)(nil),  // 70: proto.UpsertClusterUsersRsp
+	(*RotateInboundPortReq)(nil),   // 71: proto.RotateInboundPortReq
+	(*RotateInboundPortRsp)(nil),   // 72: proto.RotateInboundPortRsp
+	(*RotateAllPortsReq)(nil),      // 73: proto.RotateAllPortsReq
+	(*RotateAllPortsRsp)(nil),      // 74: proto.RotateAllPortsRsp
+	(*ResetAuthTokenReq)(nil),      // 75: proto.ResetAuthTokenReq
+	(*ResetAuthTokenRsp)(nil),      // 76: proto.ResetAuthTokenRsp
+	(*ContainerInfo)(nil),          // 77: proto.ContainerInfo
+	(*GetContainersReq)(nil),       // 78: proto.GetContainersReq
+	(*GetContainersRsp)(nil),       // 79: proto.GetContainersRsp
+	(*SetContainerEnabledReq)(nil), // 80: proto.SetContainerEnabledReq
+	(*SetContainerEnabledRsp)(nil), // 81: proto.SetContainerEnabledRsp
+	(*ProvisionChainRelayReq)(nil), // 82: proto.ProvisionChainRelayReq
+	(*ProvisionChainRelayRsp)(nil), // 83: proto.ProvisionChainRelayRsp
+	(*RevokeChainRelayReq)(nil),    // 84: proto.RevokeChainRelayReq
+	(*RevokeChainRelayRsp)(nil),    // 85: proto.RevokeChainRelayRsp
+	nil,                            // 86: proto.HeartBeatReq.NodesEntry
+	nil,                            // 87: proto.HeartBeatRsp.NodesMapEntry
+	nil,                            // 88: proto.FastAddInboundReq.ExtraParamsEntry
+	nil,                            // 89: proto.RotateAllPortsRsp.PortsEntry
 }
 var file_rpc_server_proto_depIdxs = []int32{
 	15,  // 0: proto.NodeAuthInfo.node:type_name -> proto.Node
@@ -6488,7 +6467,7 @@ var file_rpc_server_proto_depIdxs = []int32{
 	2,   // 20: proto.CopyUserReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 21: proto.GetInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	29,  // 22: proto.InboundInfo.chain_ref:type_name -> proto.ChainRef
-	2,   // 23: proto.SetInboundAccessTagsReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 23: proto.SetInboundGroupsReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 24: proto.ListInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	30,  // 25: proto.ListInboundRsp.inbounds:type_name -> proto.InboundInfo
 	2,   // 26: proto.DeleteInboundByNameReq.node_auth_info:type_name -> proto.NodeAuthInfo
@@ -6553,7 +6532,7 @@ var file_rpc_server_proto_depIdxs = []int32{
 	27,  // 85: proto.EndNodeAccess.GetInbound:input_type -> proto.GetInboundReq
 	32,  // 86: proto.EndNodeAccess.ListInbound:input_type -> proto.ListInboundReq
 	34,  // 87: proto.EndNodeAccess.DeleteInboundByName:input_type -> proto.DeleteInboundByNameReq
-	31,  // 88: proto.EndNodeAccess.SetInboundAccessTags:input_type -> proto.SetInboundAccessTagsReq
+	31,  // 88: proto.EndNodeAccess.SetInboundGroups:input_type -> proto.SetInboundGroupsReq
 	35,  // 89: proto.EndNodeAccess.UpdateProxy:input_type -> proto.UpdateProxyReq
 	37,  // 90: proto.EndNodeAccess.AddAdaptiveConfig:input_type -> proto.AdaptiveOpReq
 	37,  // 91: proto.EndNodeAccess.DeleteAdaptiveConfig:input_type -> proto.AdaptiveOpReq
@@ -6596,7 +6575,7 @@ var file_rpc_server_proto_depIdxs = []int32{
 	28,  // 128: proto.EndNodeAccess.GetInbound:output_type -> proto.GetInboundRsp
 	33,  // 129: proto.EndNodeAccess.ListInbound:output_type -> proto.ListInboundRsp
 	23,  // 130: proto.EndNodeAccess.DeleteInboundByName:output_type -> proto.InboundOpRsp
-	23,  // 131: proto.EndNodeAccess.SetInboundAccessTags:output_type -> proto.InboundOpRsp
+	23,  // 131: proto.EndNodeAccess.SetInboundGroups:output_type -> proto.InboundOpRsp
 	36,  // 132: proto.EndNodeAccess.UpdateProxy:output_type -> proto.UpdateProxyRsp
 	39,  // 133: proto.EndNodeAccess.AddAdaptiveConfig:output_type -> proto.AdaptiveRsp
 	39,  // 134: proto.EndNodeAccess.DeleteAdaptiveConfig:output_type -> proto.AdaptiveRsp

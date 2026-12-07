@@ -37,7 +37,7 @@ type HysteriaInbound struct {
 	authCallbackPort int
 	version          string
 	enabled          bool
-	accessTags       []string
+	groups           []string
 	remark           string
 }
 
@@ -108,10 +108,10 @@ func WithInboundEnabled(enabled bool) HysteriaInboundOption {
 	}
 }
 
-// WithInboundAccessTags sets the Layer 2 access tags (defensively cloned).
-func WithInboundAccessTags(tags []string) HysteriaInboundOption {
+// WithInboundGroups sets the Layer 2 visibility groups (defensively cloned).
+func WithInboundGroups(groups []string) HysteriaInboundOption {
 	return func(i *HysteriaInbound) {
-		i.accessTags = cloneStringSlice(tags)
+		i.groups = cloneStringSlice(groups)
 	}
 }
 
@@ -341,18 +341,18 @@ func (i *HysteriaInbound) SetEnabled(enabled bool) {
 	i.enabled = enabled
 }
 
-// AccessTags returns a defensive clone of the inbound's Layer 2 access tags.
-func (i *HysteriaInbound) AccessTags() []string {
+// Groups returns a defensive clone of the inbound's Layer 2 visibility groups.
+func (i *HysteriaInbound) Groups() []string {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
-	return slices.Clone(i.accessTags)
+	return slices.Clone(i.groups)
 }
 
-// SetAccessTags replaces the inbound's Layer 2 access tags with a defensive clone.
-func (i *HysteriaInbound) SetAccessTags(tags []string) {
+// SetGroups replaces the inbound's Layer 2 visibility groups with a defensive clone.
+func (i *HysteriaInbound) SetGroups(groups []string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.accessTags = cloneStringSlice(tags)
+	i.groups = cloneStringSlice(groups)
 }
 
 // Remark returns the inbound's remark.
@@ -389,7 +389,7 @@ func (i *HysteriaInbound) Meta() contracts.InboundMeta {
 	defer i.mu.RUnlock()
 	return contracts.InboundMeta{
 		InboundType: contracts.InboundTypeDirect,
-		AccessTags:  slices.Clone(i.accessTags),
+		Groups:      slices.Clone(i.groups),
 		Remark:      i.remark,
 	}
 }
@@ -398,7 +398,7 @@ func (i *HysteriaInbound) Meta() contracts.InboundMeta {
 func (i *HysteriaInbound) SetMeta(meta contracts.InboundMeta) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	i.accessTags = cloneStringSlice(meta.AccessTags)
+	i.groups = cloneStringSlice(meta.Groups)
 	i.remark = meta.Remark
 }
 

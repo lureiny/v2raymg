@@ -210,8 +210,8 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 	}, snell.WithStoreMgr(sm))
 	require.NoError(t, err)
 	require.NoError(t, snellC.FastAddInbound("snell-default", map[string]any{
-		"access_tags": []string{"snell-vip"},
-		"remark":      "Matrix Snell",
+		"groups": []string{"snell-vip"},
+		"remark": "Matrix Snell",
 	}))
 
 	// 4. Real Hysteria container with TrafficStatsSecret configured (must never leak).
@@ -228,8 +228,8 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 	}, hysteria.WithStoreMgr(sm))
 	require.NoError(t, err)
 	require.NoError(t, hysteriaC.FastAddInbound("hysteria-default", map[string]any{
-		"access_tags": []string{"hy-vip"},
-		"remark":      "Matrix Hy2",
+		"groups": []string{"hy-vip"},
+		"remark": "Matrix Hy2",
 	}))
 
 	// 5. Mock 5th container "singbox" proving zero RPC/HTTP code changes needed for future containers.
@@ -255,7 +255,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 		metas: map[string]contracts.InboundMeta{
 			"sb-tuic": {
 				InboundType:      contracts.InboundTypeChain,
-				AccessTags:       []string{"sg"},
+				Groups:           []string{"sg"},
 				ChainOutboundURI: "trojan://sbuser:" + singboxChainSecret + "@198.51.100.88:443#SB-SG",
 				Remark:           "SingBox Exit",
 			},
@@ -316,7 +316,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 			Security:           "none",
 			InboundType:        "chain",
 			ChainUri:           "socks5://xchain:" + xrayChainSecret + "@198.51.100.11:1080#Xray-Chain",
-			AccessTags:         []string{"vip"},
+			Groups:             []string{"vip"},
 			Remark:             "Xray Chain",
 		},
 		{
@@ -354,7 +354,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 			Security:           "none",
 			InboundType:        "chain",
 			ChainUri:           "hy2://mchain:" + mihomoChainSecret + "@198.51.100.22:28443?sni=bing.com#Mihomo-Chain",
-			AccessTags:         []string{"hk", "vip"},
+			Groups:             []string{"hk", "vip"},
 			Remark:             "Mihomo Chain",
 			ExtraParams:        map[string]string{"method": "aes-256-gcm"},
 		},
@@ -390,7 +390,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 			wantInboundType   contracts.InboundType
 			wantChainProtocol string
 			wantChainTarget   string
-			wantAccessTags    []string
+			wantGroups        []string
 			wantRemark        string
 		}{
 			{
@@ -426,7 +426,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 				wantInboundType:   contracts.InboundTypeChain,
 				wantChainProtocol: "socks5",
 				wantChainTarget:   "198.51.100.11:1080",
-				wantAccessTags:    []string{"vip"},
+				wantGroups:        []string{"vip"},
 				wantRemark:        "Xray Chain",
 			},
 			{
@@ -470,7 +470,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 				wantInboundType:   contracts.InboundTypeChain,
 				wantChainProtocol: "hysteria2",
 				wantChainTarget:   "198.51.100.22:28443",
-				wantAccessTags:    []string{"hk", "vip"},
+				wantGroups:        []string{"hk", "vip"},
 				wantRemark:        "Mihomo Chain",
 			},
 			{
@@ -480,7 +480,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 				wantTransport:   contracts.TransportTCP,
 				wantSecurity:    contracts.SecurityNone,
 				wantInboundType: contracts.InboundTypeDirect,
-				wantAccessTags:  []string{"snell-vip"},
+				wantGroups:      []string{"snell-vip"},
 				wantRemark:      "Matrix Snell",
 			},
 			{
@@ -490,7 +490,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 				wantTransport:   contracts.TransportQUIC,
 				wantSecurity:    contracts.SecurityTLS,
 				wantInboundType: contracts.InboundTypeDirect,
-				wantAccessTags:  []string{"hy-vip"},
+				wantGroups:      []string{"hy-vip"},
 				wantRemark:      "Matrix Hy2",
 			},
 			{
@@ -502,7 +502,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 				wantInboundType:   contracts.InboundTypeChain,
 				wantChainProtocol: "trojan",
 				wantChainTarget:   "198.51.100.88:443",
-				wantAccessTags:    []string{"sg"},
+				wantGroups:        []string{"sg"},
 				wantRemark:        "SingBox Exit",
 			},
 		}
@@ -526,7 +526,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 				assert.Equal(t, tc.wantInboundType, d.InboundType)
 				assert.Equal(t, tc.wantChainProtocol, d.ChainProtocol)
 				assert.Equal(t, tc.wantChainTarget, d.ChainTarget)
-				assert.Equal(t, tc.wantAccessTags, d.AccessTags)
+				assert.Equal(t, tc.wantGroups, d.Groups)
 				assert.Equal(t, tc.wantRemark, d.Remark)
 				assert.True(t, json.Valid(d.Native), "Native must be valid JSON: %s", string(d.Native))
 			})
@@ -623,7 +623,7 @@ func (c *trackingDeleteTagContainer) RemoveInboundConfig(tag string) error {
 	return c.deleteErr
 }
 
-func (c *trackingDeleteTagContainer) SetInboundAccessTags(tag string, tags []string) error {
+func (c *trackingDeleteTagContainer) SetInboundGroups(tag string, tags []string) error {
 	c.tagUpdates = append(c.tagUpdates, tag+":"+strings.Join(tags, ","))
 	return c.tagErr
 }
@@ -699,33 +699,33 @@ func TestDeleteInboundByName_NormalizationAndEmptyRejection(t *testing.T) {
 	assert.Equal(t, int32(601), rspUnknown.GetCode())
 	assert.Contains(t, rspUnknown.GetMsg(), "not found")
 
-	// SetInboundAccessTags preserves 600 vs 601 and normalizes container aliases.
-	rspTagOK, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
-		Container:  "  HYSTERIA2 ",
-		Name:       "hysteria-default",
-		AccessTags: []string{"vip"},
+	// SetInboundGroups preserves 600 vs 601 and normalizes container aliases.
+	rspTagOK, err := srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{
+		Container: "  HYSTERIA2 ",
+		Name:      "hysteria-default",
+		Groups:    []string{"vip"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), rspTagOK.GetCode(), "msg=%s", rspTagOK.GetMsg())
 	assert.Equal(t, []string{"hysteria-default:vip"}, hysteria.tagUpdates)
 
-	rspUnsupported, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
-		Container:  "snell",
-		Name:       "snell-default",
-		AccessTags: []string{"vip"},
+	rspUnsupported, err := srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{
+		Container: "snell",
+		Name:      "snell-default",
+		Groups:    []string{"vip"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(600), rspUnsupported.GetCode())
 
 	hysteria.tagErr = errors.New("store error")
-	rspTagErr, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
-		Container:  "hysteria",
-		Name:       "hysteria-default",
-		AccessTags: []string{"vip"},
+	rspTagErr, err := srv.SetInboundGroups(context.Background(), &proto.SetInboundGroupsReq{
+		Container: "hysteria",
+		Name:      "hysteria-default",
+		Groups:    []string{"vip"},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, int32(601), rspTagErr.GetCode())
-	assert.Contains(t, rspTagErr.GetMsg(), "set inbound access tags failed")
+	assert.Contains(t, rspTagErr.GetMsg(), "set inbound groups failed")
 
 	// getContainerByType normalizes whitespace/case/aliases while preserving "" -> xray.
 	gotHy, err := srv.getContainerByType(" HYSTERIA2 ")
