@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -447,5 +449,220 @@ func TestChainAndIsolationHTTPClientPayloads(t *testing.T) {
 	}
 	if !reflect.DeepEqual(lastBody["inbound_tags"], []any{}) {
 		t.Fatalf("UpdateUser with empty slice must send [], got %+v", lastBody)
+	}
+}
+
+// --- GetInBound / ListContainers / SetContainerEnabled tests ---
+
+func TestGetInBound_QueryParams(t *testing.T) {
+	var capturedMethod, capturedPath string
+	var capturedQuery url.Values
+	var capturedXToken, capturedAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedMethod = r.Method
+		capturedPath = r.URL.Path
+		capturedQuery = r.URL.Query()
+		capturedXToken = r.Header.Get("X-Token")
+		capturedAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"node1":"[]"}`))
+	}))
+	defer srv.Close()
+
+	// Without containerType: omits container query param.
+	got, err := GetInBound(srv.URL, "static-tok", "node-1", "vless-1", "   ")
+	if err != nil {
+		t.Fatalf("GetInBound without container: %v", err)
+	}
+	if got != `{"node1":"[]"}` {
+		t.Fatalf("unexpected body: %q", got)
+	}
+	if capturedMethod != http.MethodGet || capturedPath != "/api/inbound" {
+		t.Fatalf("unexpected request %s %s", capturedMethod, capturedPath)
+	}
+	if capturedQuery.Get("target") != "node-1" || capturedQuery.Get("src_tag") != "vless-1" {
+		t.Fatalf("unexpected query params: %v", capturedQuery)
+	}
+	if capturedQuery.Has("container") {
+		t.Fatalf("expected container param omitted when empty/whitespace, got %v", capturedQuery)
+	}
+	if capturedXToken != "static-tok" || capturedAuth != "" {
+		t.Fatalf("unexpected headers X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// With containerType: trims whitespace and includes container param.
+	_, err = GetInBound(srv.URL, "Bearer jwt-tok", "all", "", "  mihomo  ")
+	if err != nil {
+		t.Fatalf("GetInBound with container: %v", err)
+	}
+	if capturedQuery.Get("target") != "all" || capturedQuery.Get("src_tag") != "" || capturedQuery.Get("container") != "mihomo" {
+		t.Fatalf("unexpected query params with container: %v", capturedQuery)
+	}
+	if capturedAuth != "Bearer jwt-tok" || capturedXToken != "" {
+		t.Fatalf("unexpected headers X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// Non-2xx propagates error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("mismatch"))
+	}))
+	defer errSrv.Close()
+	if _, err := GetInBound(errSrv.URL, "tok", "node-1", "tag", "xray"); err == nil || !strings.Contains(err.Error(), "HTTP 500: mismatch") {
+		t.Fatalf("expected HTTP 500 error, got %v", err)
+	}
+}
+
+func TestListContainers_QueryParams(t *testing.T) {
+	var capturedMethod, capturedPath string
+	var capturedQuery url.Values
+	var capturedXToken, capturedAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedMethod = r.Method
+		capturedPath = r.URL.Path
+		capturedQuery = r.URL.Query()
+		capturedXToken = r.Header.Get("X-Token")
+		capturedAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"nodes":{"node1":["xray"]},"failed":{}}`))
+	}))
+	defer srv.Close()
+
+	// Empty target defaults to "all", includeDisabled=false.
+	got, err := ListContainers(srv.URL, "tok", "", false)
+	if err != nil {
+		t.Fatalf("ListContainers default: %v", err)
+	}
+	if got == "" {
+		t.Fatal("expected non-empty response")
+	}
+	if capturedMethod != http.MethodGet || capturedPath != "/api/containers" {
+		t.Fatalf("unexpected request %s %s", capturedMethod, capturedPath)
+	}
+	if capturedQuery.Get("target") != "all" || capturedQuery.Get("include_disabled") != "false" {
+		t.Fatalf("unexpected query params: %v", capturedQuery)
+	}
+	if capturedXToken != "tok" || capturedAuth != "" {
+		t.Fatalf("unexpected headers X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// Explicit target and includeDisabled=true.
+	_, err = ListContainers(srv.URL, "Bearer jwt", " node-2 ", true)
+	if err != nil {
+		t.Fatalf("ListContainers includeDisabled=true: %v", err)
+	}
+	if capturedQuery.Get("target") != "node-2" || capturedQuery.Get("include_disabled") != "true" {
+		t.Fatalf("unexpected query params for includeDisabled=true: %v", capturedQuery)
+	}
+	if capturedAuth != "Bearer jwt" || capturedXToken != "" {
+		t.Fatalf("unexpected headers X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// Non-2xx propagates error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte("Admin only"))
+	}))
+	defer errSrv.Close()
+	if _, err := ListContainers(errSrv.URL, "tok", "all", false); err == nil || !strings.Contains(err.Error(), "HTTP 403: Admin only") {
+		t.Fatalf("expected HTTP 403 error, got %v", err)
+	}
+}
+
+func TestSetContainerEnabled_Requests(t *testing.T) {
+	var hits int
+	var capturedMethod, capturedEscapedPath, capturedContentType string
+	var capturedXToken, capturedAuth string
+	var capturedBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		capturedMethod = r.Method
+		capturedEscapedPath = r.URL.EscapedPath()
+		capturedContentType = r.Header.Get("Content-Type")
+		capturedXToken = r.Header.Get("X-Token")
+		capturedAuth = r.Header.Get("Authorization")
+		capturedBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"nodes":{"node1":{"type":"mihomo","enabled":true}},"failed":{}}`))
+	}))
+	defer srv.Close()
+
+	// Empty or whitespace containerType is rejected before any HTTP call.
+	for _, blank := range []string{"", "   "} {
+		if _, err := SetContainerEnabled(srv.URL, "tok", "node1", blank, true, nil); err == nil {
+			t.Fatalf("expected error for blank containerType %q", blank)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP requests on blank containerType, got %d", hits)
+	}
+
+	// Disable without target or config.
+	if _, err := SetContainerEnabled(srv.URL, "admin-tok", "", "xray", false, nil); err != nil {
+		t.Fatalf("SetContainerEnabled disable: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedEscapedPath != "/api/containers/xray" {
+		t.Fatalf("unexpected method/path: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if capturedContentType != "application/json" || capturedXToken != "admin-tok" || capturedAuth != "" {
+		t.Fatalf("unexpected headers Content-Type=%q X-Token=%q Authorization=%q", capturedContentType, capturedXToken, capturedAuth)
+	}
+	if capturedBody["enabled"] != false {
+		t.Fatalf("expected enabled=false, got %v", capturedBody["enabled"])
+	}
+	if _, ok := capturedBody["target"]; ok {
+		t.Fatalf("expected target omitted when empty, got %+v", capturedBody)
+	}
+	if _, ok := capturedBody["config"]; ok {
+		t.Fatalf("expected config omitted when nil, got %+v", capturedBody)
+	}
+
+	// Enable with target and non-empty config.
+	cfg := map[string]any{"log_level": "debug", "port": 10080}
+	if _, err := SetContainerEnabled(srv.URL, "Bearer jwt-tok", " node-a ", " mihomo ", true, cfg); err != nil {
+		t.Fatalf("SetContainerEnabled enable with config: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedEscapedPath != "/api/containers/mihomo" {
+		t.Fatalf("unexpected method/path: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if capturedAuth != "Bearer jwt-tok" || capturedXToken != "" {
+		t.Fatalf("unexpected auth headers X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+	if capturedBody["target"] != "node-a" || capturedBody["enabled"] != true {
+		t.Fatalf("unexpected body: %+v", capturedBody)
+	}
+	gotCfg, ok := capturedBody["config"].(map[string]any)
+	if !ok || gotCfg["log_level"] != "debug" || gotCfg["port"] != float64(10080) {
+		t.Fatalf("unexpected config in body: %+v", capturedBody["config"])
+	}
+
+	// Empty config map omits "config" field.
+	if _, err := SetContainerEnabled(srv.URL, "tok", "node-b", "snell", true, map[string]any{}); err != nil {
+		t.Fatalf("SetContainerEnabled empty config map: %v", err)
+	}
+	if _, ok := capturedBody["config"]; ok {
+		t.Fatalf("expected empty config map omitted, got %+v", capturedBody)
+	}
+
+	// Special characters in containerType are path-escaped.
+	if _, err := SetContainerEnabled(srv.URL, "tok", "", "custom/v2 beta", true, nil); err != nil {
+		t.Fatalf("SetContainerEnabled escaped path: %v", err)
+	}
+	if capturedEscapedPath != "/api/containers/custom%2Fv2%20beta" {
+		t.Fatalf("expected escaped path /api/containers/custom%%2Fv2%%20beta, got %q", capturedEscapedPath)
+	}
+
+	// Non-2xx propagates error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("unknown container"))
+	}))
+	defer errSrv.Close()
+	if _, err := SetContainerEnabled(errSrv.URL, "tok", "", "bad", false, nil); err == nil || !strings.Contains(err.Error(), "HTTP 500: unknown container") {
+		t.Fatalf("expected HTTP 500 error, got %v", err)
 	}
 }

@@ -115,6 +115,9 @@ func (s *HttpServer) inboundGetEndpoint() Endpoint[InboundGetReq, any] {
 			succList, failedList, _ := rpcClient.ReqToMultiEndNodeServer(ctx, client.GetInboundReqType, &proto.GetInboundReq{Tag: srcTag}, s.GetClusterToken())
 			filterInboundSuccList(succList, failedList, srcTag, containerFilter)
 			if len(succList) > 0 {
+				if len(failedList) > 0 {
+					log.Errorf("Err=%s|OpType=getInbound|Target=%s", joinFailedList(failedList), req.Target)
+				}
 				return succList, nil
 			}
 			if len(failedList) != 0 {
@@ -205,7 +208,12 @@ func filterInboundArrayJSON(rawJSON string, containerFilter contracts.ContainerT
 				continue
 			}
 			rawCT, _ := obj["container"].(string)
-			if contracts.NormalizeContainerType(rawCT) == containerFilter {
+			resolvedCT := contracts.NormalizeContainerType(rawCT)
+			if resolvedCT == "" {
+				// Pre-v2.10.2 nodes omitted the "container" field on xray inbound entries.
+				resolvedCT = contracts.ContainerXray
+			}
+			if resolvedCT == containerFilter {
 				filtered = append(filtered, elem)
 			}
 		}

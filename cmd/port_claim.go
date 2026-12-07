@@ -225,27 +225,33 @@ func preClaimPersistedInboundPorts(
 		report.claimed++
 	}
 
-	if storeMgr != nil {
+	if storeMgr != nil && storeMgr.InboundStore() != nil {
 		records, err := storeMgr.InboundStore().Load()
 		if err != nil {
-			// Without the record list we cannot protect any persisted port.
-			// Boot anyway — the containers still restore from the same store
-			// and will surface their own errors — but be explicit that the
-			// protection is off for this run.
-			log.Error("could not load persisted inbounds; inbound ports are unprotected this run "+
+			// Without the record list we cannot protect persisted inbound ports,
+			// but still proceed to protect fixed inbound ports of effectively
+			// enabled containers below.
+			log.Error("could not load persisted inbounds; persisted inbound ports are unprotected this run "+
 				"and a forward rule may take one", "err", err)
-			return report
-		}
-		for _, rec := range records {
-			port, ok := container.ParsePersistedPort(rec)
-			if !ok {
-				report.unreadable = append(report.unreadable, rec.Tag)
-				log.Warn("could not read the listen port out of a persisted inbound; "+
-					"it will not be protected against reuse",
-					"tag", rec.Tag, "container", rec.ContainerType)
-				continue
+		} else {
+			for _, rec := range records {
+				if rec == nil {
+					continue
+				}
+				port, ok := container.ParsePersistedPort(rec)
+				if !ok {
+					report.unreadable = append(report.unreadable, rec.Tag)
+					log.Warn("could not read the listen port out of a persisted inbound; "+
+						"it will not be protected against reuse",
+						"tag", rec.Tag, "container", rec.ContainerType)
+					continue
+				}
+				normCT := string(contracts.NormalizeContainerType(rec.ContainerType))
+				if normCT == "" {
+					normCT = rec.ContainerType
+				}
+				claim(port, rec.Tag, normCT, false)
 			}
-			claim(port, rec.Tag, rec.ContainerType, false)
 		}
 	}
 
@@ -271,39 +277,77 @@ func preClaimPersistedInboundPorts(
 		}
 	}
 
-	// hysteria and snell take their single inbound's port from container config
-	// rather than from the API, and on a fresh install there is no record yet.
-	// Claim the configured value too; when it matches that container's own
-	// record it is deduped by container type above.
+	// Resolve effective enabled state and config per normalized container type
+	// matching ContainerMgr.LoadFromConfig: SQLite container_states wins over
+	// config.yaml, and empty/"{}" ConfigJSON in container_states falls back to
+	// config.yaml entry.Config. Only effectively enabled containers have their
+	// fixed inbound ports pre-claimed so disabled-at-boot Mode A containers can
+	// later be enabled dynamically without colliding against their own pre-claim.
+	type effectiveContainerState struct {
+		enabled     bool
+		cfgMap      map[string]any
+		sourceLabel string
+	}
+	var orderedTypes []contracts.ContainerType
+	effective := make(map[contracts.ContainerType]*effectiveContainerState)
+
 	if cfg != nil {
 		for _, entry := range cfg.Containers.Containers {
 			ct := contracts.NormalizeContainerType(string(entry.Type))
 			if ct == "" {
 				continue
 			}
-			claimFixedPortsForConfig(ct, entry.Config, "configured port")
+			if _, exists := effective[ct]; !exists {
+				orderedTypes = append(orderedTypes, ct)
+			}
+			effective[ct] = &effectiveContainerState{
+				enabled:     entry.Enabled,
+				cfgMap:      entry.Config,
+				sourceLabel: "configured port",
+			}
 		}
 	}
 
-	// Also claim fixed inbound ports for containers enabled in SQLite container_states
-	// (handles deployments where config.yaml omits containers or runtime API enabled them).
 	if storeMgr != nil && storeMgr.ContainerStateStore() != nil {
 		rows, err := storeMgr.ContainerStateStore().List()
 		if err != nil {
 			log.Warn("could not load container_states for pre-claim", "err", err)
 		} else {
 			for _, rec := range rows {
-				if rec == nil || !rec.Enabled {
+				if rec == nil {
 					continue
 				}
 				ct := contracts.NormalizeContainerType(rec.ContainerType)
 				if ct == "" {
 					continue
 				}
-				cfgMap := decodeStateConfigMap(rec.ConfigJSON, ct)
-				claimFixedPortsForConfig(ct, cfgMap, "container_states")
+				eff, exists := effective[ct]
+				if !exists {
+					eff = &effectiveContainerState{}
+					effective[ct] = eff
+					orderedTypes = append(orderedTypes, ct)
+				}
+				eff.enabled = rec.Enabled
+				eff.sourceLabel = "container_states"
+
+				stateCfgMap, valid := parseStateConfigMap(rec.ConfigJSON, ct)
+				if !valid {
+					eff.cfgMap = map[string]any{}
+				} else if len(stateCfgMap) > 0 {
+					eff.cfgMap = stateCfgMap
+				} else if eff.cfgMap == nil {
+					eff.cfgMap = map[string]any{}
+				}
 			}
 		}
+	}
+
+	for _, ct := range orderedTypes {
+		eff := effective[ct]
+		if eff == nil || !eff.enabled {
+			continue
+		}
+		claimFixedPortsForConfig(ct, eff.cfgMap, eff.sourceLabel)
 	}
 
 	if n := len(report.conflicts); n > 0 {
@@ -314,16 +358,24 @@ func preClaimPersistedInboundPorts(
 	return report
 }
 
-func decodeStateConfigMap(rawJSON string, ct contracts.ContainerType) map[string]any {
-	cfgMap := map[string]any{}
+func parseStateConfigMap(rawJSON string, ct contracts.ContainerType) (map[string]any, bool) {
 	if strings.TrimSpace(rawJSON) == "" {
-		return cfgMap
+		return map[string]any{}, true
 	}
+	var cfgMap map[string]any
 	if err := json.Unmarshal([]byte(rawJSON), &cfgMap); err != nil {
 		log.Warn("invalid config_json in container_states", "container", string(ct), "err", err)
-		return map[string]any{}
+		return nil, false
 	}
 	if cfgMap == nil {
+		return map[string]any{}, true
+	}
+	return cfgMap, true
+}
+
+func decodeStateConfigMap(rawJSON string, ct contracts.ContainerType) map[string]any {
+	cfgMap, ok := parseStateConfigMap(rawJSON, ct)
+	if !ok {
 		return map[string]any{}
 	}
 	return cfgMap
@@ -370,6 +422,7 @@ func portFromHostPortValue(v any, fallback int) int {
 // compile-time assertions that the production forward manager satisfies the
 // narrow port authority interfaces containers depend on.
 var (
-	_ container.PortClaimer  = (*forward.DefaultForwardManager)(nil)
-	_ container.PortReserver = (*forward.DefaultForwardManager)(nil)
+	_ container.PortClaimer    = (*forward.DefaultForwardManager)(nil)
+	_ container.PortReserver   = (*forward.DefaultForwardManager)(nil)
+	_ container.PortUnreserver = (*forward.DefaultForwardManager)(nil)
 )

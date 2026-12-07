@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/lureiny/v2raymg/cmd/cli/common"
@@ -494,7 +495,7 @@ func AddInBound(host, token, target, boundRawString string) (string, error) {
 	return result, err
 }
 
-func GetInBound(host, token, target, srcTag string) (string, error) {
+func GetInBound(host, token, target, srcTag, containerType string) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {
 		d, err := readBody(resp)
@@ -505,11 +506,70 @@ func GetInBound(host, token, target, srcTag string) (string, error) {
 		return nil
 	}
 
-	reqUrl := fmt.Sprintf("%s/%s", host, common.Inbound)
-	err := DoGetRequest(reqUrl, token, map[string]interface{}{
+	params := map[string]interface{}{
 		"target":  target,
 		"src_tag": srcTag,
-	}, getCallBackFunc(cb))
+	}
+	if ct := strings.TrimSpace(containerType); ct != "" {
+		params["container"] = ct
+	}
+	reqUrl := fmt.Sprintf("%s/%s", host, common.Inbound)
+	err := DoGetRequest(reqUrl, token, params, getCallBackFunc(cb))
+	return result, err
+}
+
+// ListContainers calls GET /api/containers and returns the raw JSON response.
+func ListContainers(host, token, target string, includeDisabled bool) (string, error) {
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "all"
+	}
+	params := map[string]interface{}{
+		"target":           target,
+		"include_disabled": includeDisabled,
+	}
+	reqUrl := fmt.Sprintf("%s/%s", host, common.Containers)
+	err := DoGetRequest(reqUrl, token, params, getCallBackFunc(cb))
+	return result, err
+}
+
+// SetContainerEnabled calls PUT /api/containers/:type to enable or disable a container.
+func SetContainerEnabled(host, token, target, containerType string, enabled bool, config map[string]any) (string, error) {
+	ct := strings.TrimSpace(containerType)
+	if ct == "" {
+		return "", fmt.Errorf("container type is required")
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s/%s", host, common.Containers, url.PathEscape(ct))
+	body := map[string]interface{}{
+		"enabled": enabled,
+	}
+	if trimmedTarget := strings.TrimSpace(target); trimmedTarget != "" {
+		body["target"] = trimmedTarget
+	}
+	if len(config) > 0 {
+		body["config"] = config
+	}
+	err := DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err
 }
 

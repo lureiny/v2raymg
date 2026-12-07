@@ -830,19 +830,32 @@ func (sc *SnellContainer) restoreInboundConfig() error {
 	}
 
 	sc.mu.Lock()
-	sc.cfg.Port = int(restored.Port())
-	if psk := restored.PSK(); psk != "" {
+	if sc.cfg.explicitPort && sc.cfg.Port > 0 {
+		restored.SetPort(uint32(sc.cfg.Port))
+	} else if restored.Port() > 0 {
+		sc.cfg.Port = int(restored.Port())
+	} else if sc.cfg.Port > 0 {
+		restored.SetPort(uint32(sc.cfg.Port))
+	}
+	if sc.cfg.explicitPSK && sc.cfg.PSK != "" {
+		sc.psk = sc.cfg.PSK
+		restored.SetPSK(sc.cfg.PSK)
+	} else if psk := restored.PSK(); psk != "" {
 		sc.cfg.PSK = psk
 		sc.psk = psk
 	} else if sc.psk != "" {
 		restored.SetPSK(sc.psk)
 	}
-	if ver := restored.Version(); ver != "" {
+	if sc.cfg.explicitVersion && sc.cfg.Version != "" {
+		restored.SetVersion(sc.cfg.Version)
+	} else if ver := restored.Version(); ver != "" {
 		sc.cfg.Version = ver
 	} else if sc.cfg.Version != "" {
 		restored.SetVersion(sc.cfg.Version)
 	}
-	if cl := restored.ConfiguredListen(); cl != "" {
+	if sc.cfg.explicitListen && sc.cfg.Listen != "" {
+		restored.SetConfiguredListen(sc.cfg.Listen)
+	} else if cl := restored.ConfiguredListen(); cl != "" {
 		sc.cfg.Listen = cl
 	} else if sc.cfg.Listen != "" {
 		restored.SetConfiguredListen(sc.cfg.Listen)

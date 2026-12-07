@@ -112,6 +112,23 @@ func (m *ContainerMgr) containerOpLock(ct contracts.ContainerType) *sync.Mutex {
 	return mu
 }
 
+// ValidateRuntimeConfigOverride rejects runtime config overrides that attempt
+// to set restricted executable or filesystem path keys.
+func ValidateRuntimeConfigOverride(cfg map[string]any) error {
+	for k, v := range cfg {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "binary_path", "config_file", "config_file_path", "data_dir", "cert_file", "key_file":
+			return fmt.Errorf("runtime config override key %q is not allowed", k)
+		}
+		if nested, ok := v.(map[string]any); ok {
+			if err := ValidateRuntimeConfigOverride(nested); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // LoadFromConfig instantiates all enabled containers using upgrade-bootstrap and
 // SQLite-precedence semantics. Config entries populate SQLite container_states on
 // first boot; when SQLite already has a row that differs from cfg, SQLite wins
@@ -122,21 +139,35 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 	defer m.mu.Unlock()
 
 	seenInConfig := make(map[contracts.ContainerType]bool, len(cfg.Containers))
-
 	for _, entry := range cfg.Containers {
 		ct := contracts.NormalizeContainerType(string(entry.Type))
 		if ct == "" {
 			return fmt.Errorf("container type must not be empty")
 		}
+		if seenInConfig[ct] {
+			return fmt.Errorf("duplicate container type %q in config", ct)
+		}
+		seenInConfig[ct] = true
+	}
+
+	var claimedOnLoad []uint32
+	rollbackLoadClaims := func() {
+		for _, p := range claimedOnLoad {
+			ReleaseInboundPort(m.buildOpts.PortClaimer, p)
+		}
+	}
+
+	for _, entry := range cfg.Containers {
+		ct := contracts.NormalizeContainerType(string(entry.Type))
 
 		fileCfgMap, fileCfgJSON, err := canonicalizeConfigMap(entry.Config)
 		if err != nil {
+			rollbackLoadClaims()
 			return fmt.Errorf("canonicalize config for container type %q: %w", ct, err)
 		}
 
 		m.fileTemplates[ct] = cloneConfigMap(fileCfgMap)
 		m.fileEnabled[ct] = entry.Enabled
-		seenInConfig[ct] = true
 
 		effectiveEnabled := entry.Enabled
 		effectiveConfig := cloneConfigMap(fileCfgMap)
@@ -145,6 +176,7 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 		if m.stateStore != nil {
 			rec, err := m.stateStore.Get(string(ct))
 			if err != nil {
+				rollbackLoadClaims()
 				return fmt.Errorf("get container state %q: %w", ct, err)
 			}
 			if rec == nil {
@@ -154,12 +186,14 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 					Enabled:       entry.Enabled,
 					ConfigJSON:    fileCfgJSON,
 				}); err != nil {
+					rollbackLoadClaims()
 					return fmt.Errorf("bootstrap container state %q: %w", ct, err)
 				}
 			} else {
 				// Case B: SQLite already has a row — SQLite wins on any diff.
 				dbCfgMap, dbCfgJSON, err := canonicalizeConfigJSON(rec.ConfigJSON)
 				if err != nil {
+					rollbackLoadClaims()
 					return fmt.Errorf("invalid config_json in container_states for %q: %w", ct, err)
 				}
 				if rec.Enabled != entry.Enabled || dbCfgJSON != fileCfgJSON {
@@ -173,7 +207,7 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 					source = "runtime"
 				}
 				effectiveEnabled = rec.Enabled
-				if strings.TrimSpace(rec.ConfigJSON) != "" {
+				if len(dbCfgMap) > 0 {
 					effectiveConfig = cloneConfigMap(dbCfgMap)
 				} else {
 					effectiveConfig = cloneConfigMap(fileCfgMap)
@@ -186,8 +220,10 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 			continue
 		}
 
-		instance, err := m.instantiateContainer(ct, effectiveConfig)
+		instance, newlyClaimed, err := m.instantiateContainer(ct, effectiveConfig)
+		claimedOnLoad = append(claimedOnLoad, newlyClaimed...)
 		if err != nil {
+			rollbackLoadClaims()
 			return err
 		}
 		m.instances[ct] = instance
@@ -196,6 +232,7 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 	if m.stateStore != nil {
 		rows, err := m.stateStore.List()
 		if err != nil {
+			rollbackLoadClaims()
 			return fmt.Errorf("list container states: %w", err)
 		}
 		for _, rec := range rows {
@@ -213,10 +250,11 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 
 			dbCfgMap, _, err := canonicalizeConfigJSON(rec.ConfigJSON)
 			if err != nil {
+				rollbackLoadClaims()
 				return fmt.Errorf("invalid config_json in container_states for %q: %w", ct, err)
 			}
 			resolvedConfig := cloneConfigMap(dbCfgMap)
-			if strings.TrimSpace(rec.ConfigJSON) == "" {
+			if len(dbCfgMap) == 0 {
 				if tmpl, ok := m.fileTemplates[ct]; ok {
 					resolvedConfig = cloneConfigMap(tmpl)
 				} else {
@@ -224,8 +262,10 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 				}
 			}
 
-			instance, err := m.instantiateContainer(ct, resolvedConfig)
+			instance, newlyClaimed, err := m.instantiateContainer(ct, resolvedConfig)
+			claimedOnLoad = append(claimedOnLoad, newlyClaimed...)
 			if err != nil {
+				rollbackLoadClaims()
 				return err
 			}
 			m.instances[ct] = instance
@@ -235,15 +275,15 @@ func (m *ContainerMgr) LoadFromConfig(cfg ContainerMgrConfig) error {
 	return nil
 }
 
-func (m *ContainerMgr) instantiateContainer(ct contracts.ContainerType, cfgMap map[string]any) (Container, error) {
+func (m *ContainerMgr) instantiateContainer(ct contracts.ContainerType, cfgMap map[string]any) (Container, []uint32, error) {
 	factory, ok := GetFactory(ct)
 	if !ok {
-		return nil, fmt.Errorf("no factory registered for container type %q", ct)
+		return nil, nil, fmt.Errorf("no factory registered for container type %q", ct)
 	}
 
 	cfgObj := factory.NewConfigObj()
 	if err := cfgObj.Decode(cloneConfigMap(cfgMap)); err != nil {
-		return nil, fmt.Errorf("decode config for container type %q: %w", ct, err)
+		return nil, nil, fmt.Errorf("decode config for container type %q: %w", ct, err)
 	}
 
 	opts := m.buildOpts
@@ -251,24 +291,39 @@ func (m *ContainerMgr) instantiateContainer(ct contracts.ContainerType, cfgMap m
 
 	instance, err := factory.New(opts)
 	if err != nil {
-		return nil, fmt.Errorf("create container type %q: %w", ct, err)
+		return nil, nil, fmt.Errorf("create container type %q: %w", ct, err)
 	}
+
+	var newlyClaimed []uint32
 	if pd, ok := cfgObj.(PortDeclarator); ok {
-		if checker, ok := m.buildOpts.PortClaimer.(interface{ IsPortAllocated(uint32) bool }); ok {
-			for _, p := range pd.FixedInboundPorts() {
-				if p > 0 && checker.IsPortAllocated(p) {
-					if m.claimedPorts == nil {
-						m.claimedPorts = make(map[contracts.ContainerType]map[uint32]bool)
-					}
-					if m.claimedPorts[ct] == nil {
-						m.claimedPorts[ct] = make(map[uint32]bool)
-					}
-					m.claimedPorts[ct][p] = true
-				}
+		unreserver, _ := m.buildOpts.PortClaimer.(PortUnreserver)
+		checker, hasChecker := m.buildOpts.PortClaimer.(interface{ IsPortAllocated(uint32) bool })
+		for _, p := range pd.FixedInboundPorts() {
+			if p == 0 {
+				continue
 			}
+			if unreserver != nil && unreserver.IsPortReserved(p) {
+				continue
+			}
+			if m.buildOpts.PortClaimer != nil && hasChecker && !checker.IsPortAllocated(p) {
+				if _, err := ClaimInboundPort(m.buildOpts.PortClaimer, p); err != nil {
+					for _, claimed := range newlyClaimed {
+						ReleaseInboundPort(m.buildOpts.PortClaimer, claimed)
+					}
+					return nil, nil, fmt.Errorf("claim fixed inbound port %d for container %q: %w", p, ct, err)
+				}
+				newlyClaimed = append(newlyClaimed, p)
+			}
+			if m.claimedPorts == nil {
+				m.claimedPorts = make(map[contracts.ContainerType]map[uint32]bool)
+			}
+			if m.claimedPorts[ct] == nil {
+				m.claimedPorts[ct] = make(map[uint32]bool)
+			}
+			m.claimedPorts[ct][p] = true
 		}
 	}
-	return instance, nil
+	return instance, newlyClaimed, nil
 }
 
 // EnableContainer dynamically enables, starts, restores, and persists a
@@ -278,6 +333,9 @@ func (m *ContainerMgr) instantiateContainer(ct contracts.ContainerType, cfgMap m
 func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgOverride map[string]any) (*ContainerStateSnapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if err := ValidateRuntimeConfigOverride(cfgOverride); err != nil {
+		return nil, err
 	}
 
 	ct := contracts.NormalizeContainerType(rawType)
@@ -323,12 +381,16 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 		if err != nil {
 			return nil, fmt.Errorf("get container state %q: %w", ct, err)
 		}
-		if rec != nil && strings.TrimSpace(rec.ConfigJSON) != "" {
+		if rec != nil {
 			dbMap, _, err := canonicalizeConfigJSON(rec.ConfigJSON)
 			if err != nil {
 				return nil, fmt.Errorf("invalid config_json in container_states for %q: %w", ct, err)
 			}
-			baseMap = dbMap
+			if len(dbMap) > 0 {
+				baseMap = dbMap
+			} else if len(fileTmpl) > 0 {
+				baseMap = fileTmpl
+			}
 		} else if len(fileTmpl) > 0 {
 			baseMap = fileTmpl
 		}
@@ -350,27 +412,42 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 		return nil, fmt.Errorf("decode config for container type %q: %w", ct, err)
 	}
 
+	var newlyReserved []uint32
 	var newlyClaimed []uint32
+	unreserver, _ := m.buildOpts.PortClaimer.(PortUnreserver)
 	releaseNewlyClaimed := func() {
 		for _, port := range newlyClaimed {
 			ReleaseInboundPort(m.buildOpts.PortClaimer, port)
+		}
+		if unreserver != nil {
+			for _, port := range newlyReserved {
+				unreserver.UnreservePort(port)
+			}
 		}
 	}
 
 	if pd, ok := cfgObj.(PortDeclarator); ok && m.buildOpts.PortClaimer != nil {
 		if reserver, ok := m.buildOpts.PortClaimer.(PortReserver); ok {
+			reservedSet := make(map[uint32]bool)
 			for _, port := range pd.ManagementPorts() {
-				if port == 0 {
+				if port == 0 || reservedSet[port] {
 					continue
 				}
+				wasReserved := unreserver != nil && unreserver.IsPortReserved(port)
 				if err := reserver.ReservePort(port); err != nil {
+					releaseNewlyClaimed()
 					return nil, fmt.Errorf("reserve management port %d for container %q: %w", port, ct, err)
+				}
+				reservedSet[port] = true
+				if unreserver != nil && !wasReserved {
+					newlyReserved = append(newlyReserved, port)
 				}
 			}
 		}
 
 		persistedPorts, err := m.persistedInboundPortsForContainer(ct)
 		if err != nil {
+			releaseNewlyClaimed()
 			return nil, fmt.Errorf("load persisted inbound ports for container %q: %w", ct, err)
 		}
 		claimedSet := make(map[uint32]bool)
@@ -410,13 +487,17 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 		releaseNewlyClaimed()
 	}
 
+	if m.buildOpts.UserManager != nil {
+		m.buildOpts.UserManager.ResumeContainerForwards(ct)
+	}
+
 	if err := instance.Start(); err != nil {
-		rollbackInstance(false)
+		rollbackInstance(true)
 		return nil, fmt.Errorf("start container %q: %w", ct, err)
 	}
 	if waiter, ok := instance.(interface{ WaitForAPIReady(context.Context) error }); ok {
 		if err := waiter.WaitForAPIReady(ctx); err != nil {
-			rollbackInstance(false)
+			rollbackInstance(true)
 			return nil, fmt.Errorf("wait container %q API ready: %w", ct, err)
 		}
 	}
@@ -438,6 +519,26 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 		}
 	}
 
+	var stalePorts []uint32
+	if pd, ok := cfgObj.(PortDeclarator); ok && len(alreadyClaimed) > 0 {
+		newFixed := make(map[uint32]bool)
+		for _, p := range pd.FixedInboundPorts() {
+			if p > 0 {
+				newFixed[p] = true
+			}
+		}
+		currentPersisted, persistErr := m.persistedInboundPortsForContainer(ct)
+		if persistErr != nil {
+			log.Warn("load persisted inbound ports for stale port cleanup failed", "container", string(ct), "err", persistErr)
+		} else {
+			for p := range alreadyClaimed {
+				if !newFixed[p] && !currentPersisted[p] {
+					stalePorts = append(stalePorts, p)
+				}
+			}
+		}
+	}
+
 	m.mu.Lock()
 	m.instances[ct] = instance
 	m.sources[ct] = "runtime"
@@ -452,7 +553,16 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 			m.claimedPorts[ct][p] = true
 		}
 	}
+	for _, p := range stalePorts {
+		if m.claimedPorts[ct] != nil {
+			delete(m.claimedPorts[ct], p)
+		}
+	}
 	m.mu.Unlock()
+
+	for _, p := range stalePorts {
+		ReleaseInboundPort(m.buildOpts.PortClaimer, p)
+	}
 
 	snap := snapshotForInstance(ct, instance, "runtime")
 	return &snap, nil
@@ -491,7 +601,18 @@ func (m *ContainerMgr) DisableContainer(ctx context.Context, rawType string) (*C
 			return nil, fmt.Errorf("get container state %q: %w", ct, err)
 		}
 		if rec != nil {
-			preservedConfigJSON = rec.ConfigJSON
+			dbMap, canonicalDB, dbErr := canonicalizeConfigJSON(rec.ConfigJSON)
+			if dbErr == nil && len(dbMap) > 0 {
+				preservedConfigJSON = canonicalDB
+			} else if len(fileTmpl) > 0 {
+				_, canonical, err := canonicalizeConfigMap(fileTmpl)
+				if err != nil {
+					return nil, fmt.Errorf("canonicalize template config for %q: %w", ct, err)
+				}
+				preservedConfigJSON = canonical
+			} else {
+				preservedConfigJSON = rec.ConfigJSON
+			}
 		} else if len(fileTmpl) > 0 {
 			_, canonical, err := canonicalizeConfigMap(fileTmpl)
 			if err != nil {
@@ -775,17 +896,75 @@ func (m *ContainerMgr) Get(kind contracts.ContainerType) (Container, bool) {
 	return c, ok
 }
 
+// WithContainer invokes fn with the live Container instance for ct while
+// holding ct's per-container operation lock (serializing against EnableContainer
+// and DisableContainer) without holding m.mu across fn.
+func (m *ContainerMgr) WithContainer(ct contracts.ContainerType, fn func(Container) error) error {
+	if m == nil {
+		return fmt.Errorf("container manager is nil")
+	}
+	if fn == nil {
+		return fmt.Errorf("container callback must not be nil")
+	}
+	norm := contracts.NormalizeContainerType(string(ct))
+	if norm == "" {
+		return fmt.Errorf("container type must not be empty")
+	}
+
+	opMu := m.containerOpLock(norm)
+	opMu.Lock()
+	defer opMu.Unlock()
+
+	m.mu.RLock()
+	c, ok := m.instances[norm]
+	m.mu.RUnlock()
+	if !ok || c == nil {
+		return fmt.Errorf("container %q not found or not enabled", norm)
+	}
+	return fn(c)
+}
+
+func (m *ContainerMgr) snapshotTypes() []contracts.ContainerType {
+	m.mu.RLock()
+	types := make([]contracts.ContainerType, 0, len(m.instances))
+	for k := range m.instances {
+		types = append(types, k)
+	}
+	m.mu.RUnlock()
+	slices.SortFunc(types, func(a, b contracts.ContainerType) int {
+		return cmp.Compare(string(a), string(b))
+	})
+	return types
+}
+
 // StartAll starts all loaded containers, then automatically restores state
 // (forward rules, inbound records, etc.) for containers that implement Restorable.
 // All containers are attempted; errors are accumulated and returned as a combined error.
 func (m *ContainerMgr) StartAll(ctx context.Context) error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	types := m.snapshotTypes()
 
 	var errs []error
-	for kind, c := range m.instances {
+	for _, kind := range types {
+		opMu := m.containerOpLock(kind)
+		opMu.Lock()
+
+		m.mu.RLock()
+		c, ok := m.instances[kind]
+		m.mu.RUnlock()
+		if !ok || c == nil {
+			opMu.Unlock()
+			continue
+		}
+
+		if m.buildOpts.UserManager != nil {
+			m.buildOpts.UserManager.ResumeContainerForwards(kind)
+		}
 		if err := c.Start(); err != nil {
 			errs = append(errs, fmt.Errorf("start container %q: %w", kind, err))
+			opMu.Unlock()
 			continue
 		}
 		// Auto-restore after each successful start
@@ -794,6 +973,7 @@ func (m *ContainerMgr) StartAll(ctx context.Context) error {
 				errs = append(errs, fmt.Errorf("restore container %q: %w", kind, err))
 			}
 		}
+		opMu.Unlock()
 	}
 	return errors.Join(errs...)
 }
@@ -802,18 +982,30 @@ func (m *ContainerMgr) StartAll(ctx context.Context) error {
 // Non-Restorable containers are silently skipped. All Restorable containers are
 // attempted; errors are accumulated and returned as a combined error.
 func (m *ContainerMgr) RestoreAll(ctx context.Context) error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	types := m.snapshotTypes()
 
 	var errs []error
-	for kind, c := range m.instances {
-		r, ok := c.(Restorable)
-		if !ok {
+	for _, kind := range types {
+		opMu := m.containerOpLock(kind)
+		opMu.Lock()
+
+		m.mu.RLock()
+		c, ok := m.instances[kind]
+		m.mu.RUnlock()
+		if !ok || c == nil {
+			opMu.Unlock()
 			continue
 		}
-		if err := r.Restore(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("restore container %q: %w", kind, err))
+
+		if r, ok := c.(Restorable); ok {
+			if err := r.Restore(ctx); err != nil {
+				errs = append(errs, fmt.Errorf("restore container %q: %w", kind, err))
+			}
 		}
+		opMu.Unlock()
 	}
 	return errors.Join(errs...)
 }
@@ -821,17 +1013,28 @@ func (m *ContainerMgr) RestoreAll(ctx context.Context) error {
 // StopAll stops all loaded containers and closes any that implement Closable.
 // All containers are attempted; errors are accumulated and returned as a combined error.
 func (m *ContainerMgr) StopAll() error {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	types := m.snapshotTypes()
 
 	var errs []error
-	for kind, c := range m.instances {
+	for _, kind := range types {
+		opMu := m.containerOpLock(kind)
+		opMu.Lock()
+
+		m.mu.RLock()
+		c, ok := m.instances[kind]
+		m.mu.RUnlock()
+		if !ok || c == nil {
+			opMu.Unlock()
+			continue
+		}
+
 		if err := c.Stop(); err != nil {
 			errs = append(errs, fmt.Errorf("stop container %q: %w", kind, err))
 		}
 		if cl, ok := c.(Closable); ok {
 			cl.Close()
 		}
+		opMu.Unlock()
 	}
 	return errors.Join(errs...)
 }

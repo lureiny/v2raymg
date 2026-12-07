@@ -7,10 +7,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,4 +487,375 @@ func TestClusterE2E_DynamicContainerLifecycle(t *testing.T) {
 	require.True(t, ok)
 	require.False(t, miAfter.Enabled)
 	require.Equal(t, "disabled", miAfter.State)
+
+	// -------------------------------------------------------------------------
+	// 7. Reject restricted runtime config overrides while allowing safe override.
+	// -------------------------------------------------------------------------
+	for _, restricted := range []map[string]any{
+		{"binary_path": "/tmp/evil"},
+		{"config_file_path": "/tmp/evil.yaml"},
+		{"data_dir": "/tmp/evil-data"},
+	} {
+		badCode, badBody, badErr := nodeA.apiPut("/api/containers/mihomo", map[string]any{
+			"target":  nodeB.name,
+			"enabled": true,
+			"config":  restricted,
+		})
+		require.NoError(t, badErr)
+		require.NotEqual(t, http.StatusOK, badCode, "restricted config %v must fail; body=%s", restricted, string(badBody))
+		require.Contains(t, string(badBody), "not allowed")
+	}
+
+	// Safe mihomo runtime config override (new external_controller port + secret) succeeds.
+	safeMihomoAPIPort, err := freeTCPPort()
+	require.NoError(t, err)
+	code, body, err = nodeA.apiPut("/api/containers/mihomo", map[string]any{
+		"target":  nodeB.name,
+		"enabled": true,
+		"config": map[string]any{
+			"external_controller": fmt.Sprintf("127.0.0.1:%d", safeMihomoAPIPort),
+			"secret":              "e2e-safe-runtime-secret",
+		},
+	})
+	requireOK(t, "PUT /api/containers/mihomo safe config override", code, body, err)
+
+	var safeEnableResp dynSetContainerResp
+	require.NoError(t, json.Unmarshal(body, &safeEnableResp))
+	require.True(t, safeEnableResp.Nodes[nodeB.name].Enabled)
+	require.Equal(t, "running", safeEnableResp.Nodes[nodeB.name].State)
+	require.NotEmpty(t, safeEnableResp.Nodes[nodeB.name].Version)
+
+	eventually(t, "mihomo listening on overridden external_controller port", 15*time.Second, func() bool {
+		return isPortOpen(fmt.Sprintf("127.0.0.1:%d", safeMihomoAPIPort)) &&
+			isPortOpen(fmt.Sprintf("127.0.0.1:%d", mihomoPortBefore))
+	})
+	var safeMihomoURI string
+	eventually(t, "user /sub recovers mihomo after safe config override", 20*time.Second, func() bool {
+		uris, subErr := nodeA.getRawSub(dynUser, dynPass)
+		if subErr != nil {
+			return false
+		}
+		mu, mOK := findSubEntryByPort(uris, mihomoPortBefore)
+		if mOK {
+			safeMihomoURI = mu
+			return true
+		}
+		return false
+	})
+	mihomoSafeClient := spawnMihomoSSClient(t, uniqueClientDir(t, tmpDir, "dyn-mihomo-safe-cfg"), mihomoBin, safeMihomoURI)
+	gotEcho, err = sendEchoViaSocks5(mihomoSafeClient, "127.0.0.1", echoSrv.Port(), "after-safe-mihomo-override\n")
+	require.NoError(t, err)
+	require.Equal(t, "after-safe-mihomo-override\n", gotEcho)
+
+	// -------------------------------------------------------------------------
+	// 8. Xray dynamic disable -> GET /api/containers -> re-enable -> Version & proxy work.
+	// -------------------------------------------------------------------------
+	code, body, err = nodeA.apiPut("/api/containers/xray", map[string]any{
+		"target":  nodeB.name,
+		"enabled": false,
+	})
+	requireOK(t, "PUT /api/containers/xray disable nodeB", code, body, err)
+	var xrayDisResp dynSetContainerResp
+	require.NoError(t, json.Unmarshal(body, &xrayDisResp))
+	require.False(t, xrayDisResp.Nodes[nodeB.name].Enabled)
+	require.Equal(t, "disabled", xrayDisResp.Nodes[nodeB.name].State)
+
+	// Verify GET /api/containers (default vs include_disabled=true) reflects xray disabled on nodeB.
+	code, body, err = nodeA.apiGet("/api/containers", url.Values{"target": {"all"}})
+	requireOK(t, "GET /api/containers after xray disable", code, body, err)
+	var activeAfterXrayDis dynContainersListResp
+	require.NoError(t, json.Unmarshal(body, &activeAfterXrayDis))
+	require.False(t, containsString(activeAfterXrayDis.Nodes[nodeB.name], "xray"))
+	require.True(t, containsString(activeAfterXrayDis.Nodes[nodeB.name], "mihomo"))
+	require.True(t, containsString(activeAfterXrayDis.Nodes[nodeA.name], "xray"))
+
+	code, body, err = nodeA.apiGet("/api/containers", url.Values{
+		"target":           {nodeB.name},
+		"include_disabled": {"true"},
+	})
+	requireOK(t, "GET /api/containers?include_disabled=true after xray disable", code, body, err)
+	var fullAfterXrayDis dynContainersListResp
+	require.NoError(t, json.Unmarshal(body, &fullAfterXrayDis))
+	require.False(t, containsString(fullAfterXrayDis.Nodes[nodeB.name], "xray"))
+	xrayDisDetail, ok := findDetail(fullAfterXrayDis.Details[nodeB.name], "xray")
+	require.True(t, ok, "details[%s] missing disabled xray", nodeB.name)
+	require.False(t, xrayDisDetail.Enabled)
+	require.Equal(t, "disabled", xrayDisDetail.State)
+
+	eventually(t, "nodeB xray forward port closes after disable", 15*time.Second, func() bool {
+		return !isPortOpen(fmt.Sprintf("127.0.0.1:%d", xrayPortBefore))
+	})
+	eventually(t, "user /sub drops nodeB xray while keeping mihomo", 20*time.Second, func() bool {
+		uris, subErr := nodeA.getRawSub(dynUser, dynPass)
+		if subErr != nil {
+			return false
+		}
+		_, hasM := findSubEntryByPort(uris, mihomoPortBefore)
+		_, hasX := findSubEntryByPort(uris, xrayPortBefore)
+		return hasM && !hasX
+	})
+
+	// Restricted config override on disabled xray must also be rejected.
+	badXCode, badXBody, badXErr := nodeA.apiPut("/api/containers/xray", map[string]any{
+		"target":  nodeB.name,
+		"enabled": true,
+		"config":  map[string]any{"config_file": "/tmp/evil-xray.json"},
+	})
+	require.NoError(t, badXErr)
+	require.NotEqual(t, http.StatusOK, badXCode, "restricted xray config_file must fail; body=%s", string(badXBody))
+	require.Contains(t, string(badXBody), "not allowed")
+
+	// Re-enable xray on nodeB and verify non-empty Version and restored inbound/proxy.
+	code, body, err = nodeA.apiPut("/api/containers/xray", map[string]any{
+		"target":  nodeB.name,
+		"enabled": true,
+	})
+	requireOK(t, "PUT /api/containers/xray enable nodeB", code, body, err)
+	var xrayEnResp dynSetContainerResp
+	require.NoError(t, json.Unmarshal(body, &xrayEnResp))
+	require.True(t, xrayEnResp.Nodes[nodeB.name].Enabled)
+	require.Equal(t, "running", xrayEnResp.Nodes[nodeB.name].State)
+	require.NotEmpty(t, xrayEnResp.Nodes[nodeB.name].Version, "re-enabled xray Version must be non-empty")
+
+	code, body, err = nodeA.apiGet("/api/containers", url.Values{"target": {nodeB.name}})
+	requireOK(t, "GET /api/containers after xray re-enable", code, body, err)
+	var afterXrayEn dynContainersListResp
+	require.NoError(t, json.Unmarshal(body, &afterXrayEn))
+	require.True(t, containsString(afterXrayEn.Nodes[nodeB.name], "xray"))
+	xrayEnDetail, ok := findDetail(afterXrayEn.Details[nodeB.name], "xray")
+	require.True(t, ok)
+	require.True(t, xrayEnDetail.Enabled)
+	require.NotEmpty(t, xrayEnDetail.Version)
+
+	inbAfterXrayEn := fetchAdminInbounds(t, nodeA, nodeB.name, nil)
+	require.Contains(t, inbAfterXrayEn[nodeB.name], xrayTag)
+	require.Equal(t, "xray", inbAfterXrayEn[nodeB.name][xrayTag].Container)
+
+	eventually(t, "nodeB xray forward port restored at exact same port", 25*time.Second, func() bool {
+		prof := fetchProfileInbounds(t, nodeA, userJWT)
+		xp := prof[nodeB.name][xrayTag].Port
+		return xp == xrayPortBefore && isPortOpen(fmt.Sprintf("127.0.0.1:%d", xrayPortBefore))
+	})
+	var recoveredXrayURI string
+	eventually(t, "user /sub recovers nodeB xray entry", 20*time.Second, func() bool {
+		uris, subErr := nodeA.getRawSub(dynUser, dynPass)
+		if subErr != nil {
+			return false
+		}
+		xu, xOK := findSubEntryByPort(uris, xrayPortBefore)
+		if xOK {
+			recoveredXrayURI = xu
+			return true
+		}
+		return false
+	})
+	xrayRecoveredClient := spawnXraySSClient(t, uniqueClientDir(t, tmpDir, "dyn-xray-recovered"), xrayBin, recoveredXrayURI)
+	gotEcho, err = sendEchoViaSocks5(xrayRecoveredClient, "127.0.0.1", echoSrv.Port(), "after-enable-xray\n")
+	require.NoError(t, err)
+	require.Equal(t, "after-enable-xray\n", gotEcho)
+}
+
+func TestClusterE2E_DynamicContainer_ModeAAndConfigSafety(t *testing.T) {
+	xrayBin := resolveChainBinary(t, "XRAY_BIN", defaultXrayChainBin, "xray")
+	mihomoBin := resolveChainBinary(t, "MIHOMO_BIN", defaultMihomoChainBin, "mihomo")
+	tmpDir := t.TempDir()
+
+	hystBin := createStubContainerBin(t, tmpDir, "stub-hysteria")
+	snellBin := createStubContainerBin(t, tmpDir, "stub-snell")
+
+	c := startE2ECluster(t, tmpDir, clusterOpts{
+		HeartbeatIntervalSec: 1,
+		XrayBin:              xrayBin,
+		MihomoBin:            mihomoBin,
+		HystBin:              hystBin,
+		SnellBin:             snellBin,
+	})
+	for i := 0; i < 3; i++ {
+		c.addEndNode(t)
+	}
+	c.waitConverged(t, 60*time.Second)
+	c.waitFanoutReady(t, 60*time.Second)
+
+	nodeA, nodeB := c.ends[0], c.ends[1]
+
+	const (
+		modeAUser = "e2e-modea-user"
+		modeAPass = "e2e-modea-pass-12345"
+	)
+	code, body, err := nodeA.apiPost("/api/user", map[string]any{
+		"target": "all",
+		"user":   modeAUser,
+		"pwd":    modeAPass,
+		"role":   "normal",
+		"ttl":    86400,
+	})
+	requireOK(t, "POST /api/user modea", code, body, err)
+	t.Cleanup(func() {
+		_, _, _ = nodeA.apiDelete("/api/user", map[string]any{"target": "all", "user": modeAUser})
+	})
+	for _, s := range c.ends {
+		s := s
+		eventually(t, fmt.Sprintf("%s sees user %s", s.name, modeAUser), 20*time.Second, func() bool {
+			return userNames(t, s, s.name)[modeAUser]
+		})
+	}
+
+	code, body, err = nodeB.apiGet("/api/user", url.Values{"target": {nodeB.name}})
+	requireOK(t, "GET /api/user on nodeB for auth_token", code, body, err)
+	var usersMap map[string][]struct {
+		Name      string `json:"name"`
+		AuthToken string `json:"auth_token"`
+	}
+	require.NoError(t, json.Unmarshal(body, &usersMap))
+	var modeAAuthToken string
+	for _, u := range usersMap[nodeB.name] {
+		if u.Name == modeAUser {
+			modeAAuthToken = u.AuthToken
+			break
+		}
+	}
+	require.NotEmpty(t, modeAAuthToken, "modeAUser auth_token must be populated on nodeB")
+
+	assertAuthHysteria2 := func(wantStatus int, wantOK bool) {
+		t.Helper()
+		st, respBody, reqErr := nodeB.apiPost("/api/authHysteria2", map[string]any{
+			"addr": "127.0.0.1:12345",
+			"auth": modeAAuthToken,
+			"tx":   0,
+		})
+		require.NoError(t, reqErr)
+		require.Equal(t, wantStatus, st, "POST /api/authHysteria2 body=%s", string(respBody))
+		var parsed struct {
+			OK bool   `json:"ok"`
+			ID string `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(respBody, &parsed))
+		require.Equal(t, wantOK, parsed.OK)
+		if wantOK {
+			require.Equal(t, modeAUser, parsed.ID)
+		}
+	}
+
+	// 1. Live AuthHysteria2 succeeds when hysteria container and hysteria-default inbound are enabled.
+	assertAuthHysteria2(http.StatusOK, true)
+
+	// 2. Disable hysteria container -> live AuthHysteria2 returns 403 -> re-enable -> returns 200.
+	code, body, err = nodeA.apiPut("/api/containers/hysteria", map[string]any{
+		"target":  nodeB.name,
+		"enabled": false,
+	})
+	requireOK(t, "PUT /api/containers/hysteria disable", code, body, err)
+	assertAuthHysteria2(http.StatusForbidden, false)
+
+	code, body, err = nodeA.apiGet("/api/containers", url.Values{
+		"target":           {nodeB.name},
+		"include_disabled": {"true"},
+	})
+	requireOK(t, "GET /api/containers after hysteria disable", code, body, err)
+	var hyDisList dynContainersListResp
+	require.NoError(t, json.Unmarshal(body, &hyDisList))
+	require.False(t, containsString(hyDisList.Nodes[nodeB.name], "hysteria"))
+	hyDetail, ok := findDetail(hyDisList.Details[nodeB.name], "hysteria")
+	require.True(t, ok)
+	require.False(t, hyDetail.Enabled)
+	require.Equal(t, "disabled", hyDetail.State)
+
+	code, body, err = nodeA.apiPut("/api/containers/hysteria", map[string]any{
+		"target":  nodeB.name,
+		"enabled": true,
+	})
+	requireOK(t, "PUT /api/containers/hysteria re-enable", code, body, err)
+	assertAuthHysteria2(http.StatusOK, true)
+
+	// 3. Snell disable -> reject binary_path -> safe port override succeeds.
+	code, body, err = nodeA.apiPut("/api/containers/snell", map[string]any{
+		"target":  nodeB.name,
+		"enabled": false,
+	})
+	requireOK(t, "PUT /api/containers/snell disable", code, body, err)
+
+	badCode, badBody, badErr := nodeA.apiPut("/api/containers/snell", map[string]any{
+		"target":  nodeB.name,
+		"enabled": true,
+		"config":  map[string]any{"binary_path": "/tmp/evil"},
+	})
+	require.NoError(t, badErr)
+	require.NotEqual(t, http.StatusOK, badCode, "restricted binary_path on snell must fail; body=%s", string(badBody))
+	require.Contains(t, string(badBody), "not allowed")
+
+	newSnellPort, err := freeTCPPort()
+	require.NoError(t, err)
+	code, body, err = nodeA.apiPut("/api/containers/snell", map[string]any{
+		"target":  nodeB.name,
+		"enabled": true,
+		"config":  map[string]any{"port": newSnellPort},
+	})
+	requireOK(t, "PUT /api/containers/snell safe port override", code, body, err)
+
+	code, body, err = nodeA.apiGet("/api/inbound", url.Values{
+		"target":    {nodeB.name},
+		"src_tag":   {"snell-default"},
+		"container": {"snell"},
+	})
+	requireOK(t, "GET /api/inbound snell-default after port override", code, body, err)
+	var snellDetailMap map[string]string
+	require.NoError(t, json.Unmarshal(body, &snellDetailMap))
+	var snellDetail struct {
+		Port int `json:"port"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(snellDetailMap[nodeB.name]), &snellDetail))
+	require.Equal(t, newSnellPort, snellDetail.Port)
+
+	// 4. DELETE /api/inbounds (inboundEnabled=false) stays fail-closed across container disable/re-enable.
+	for _, tc := range []struct {
+		container string
+		tag       string
+	}{
+		{"hysteria", "hysteria-default"},
+		{"snell", "snell-default"},
+	} {
+		delCode, delBody, delErr := nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": tc.container,
+			"name":      tc.tag,
+		})
+		requireOK(t, "DELETE /api/inbounds "+tc.tag, delCode, delBody, delErr)
+	}
+	inbAfterDel := fetchAdminInbounds(t, nodeA, nodeB.name, nil)
+	require.NotContains(t, inbAfterDel[nodeB.name], "hysteria-default")
+	require.NotContains(t, inbAfterDel[nodeB.name], "snell-default")
+	assertAuthHysteria2(http.StatusForbidden, false)
+
+	// Cycle container disable -> re-enable for both hysteria and snell.
+	for _, ct := range []string{"hysteria", "snell"} {
+		c1, b1, e1 := nodeA.apiPut("/api/containers/"+ct, map[string]any{
+			"target":  nodeB.name,
+			"enabled": false,
+		})
+		requireOK(t, "disable "+ct+" after inbound delete", c1, b1, e1)
+
+		c2, b2, e2 := nodeA.apiPut("/api/containers/"+ct, map[string]any{
+			"target":  nodeB.name,
+			"enabled": true,
+		})
+		requireOK(t, "re-enable "+ct+" after inbound delete", c2, b2, e2)
+	}
+
+	// Both Mode A inbounds must remain disabled (fail-closed) and AuthHysteria2 must stay 403.
+	inbAfterCycle := fetchAdminInbounds(t, nodeA, nodeB.name, nil)
+	require.NotContains(t, inbAfterCycle[nodeB.name], "hysteria-default", "deleted hysteria-default must stay fail-closed after container disable/re-enable")
+	require.NotContains(t, inbAfterCycle[nodeB.name], "snell-default", "deleted snell-default must stay fail-closed after container disable/re-enable")
+	assertAuthHysteria2(http.StatusForbidden, false)
+
+	// Re-enabling hysteria-default via FastAddInbound restores AuthHysteria2 -> 200.
+	code, body, err = nodeA.apiPost("/api/inbound/fast", map[string]any{
+		"target":       nodeB.name,
+		"tag":          "hysteria-default",
+		"container":    "hysteria",
+		"protocol":     "hysteria2",
+		"inbound_type": "direct",
+	})
+	requireOK(t, "POST /api/inbound/fast re-enable hysteria-default", code, body, err)
+	assertAuthHysteria2(http.StatusOK, true)
+	require.True(t, strings.Contains(string(body), "ok"))
 }

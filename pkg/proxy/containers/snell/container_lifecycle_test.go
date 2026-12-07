@@ -2,12 +2,14 @@ package snell
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strconv"
 	"strings"
@@ -17,6 +19,8 @@ import (
 	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
+	"github.com/lureiny/v2raymg/pkg/store"
+	"github.com/lureiny/v2raymg/pkg/store/migrations"
 )
 
 // ---- test infrastructure (mirrors hysteria/container_lifecycle_test.go) ----
@@ -416,5 +420,177 @@ func TestSnellDownload_RespectsContextCancellation(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context cancellation error, got %v", err)
+	}
+}
+
+func TestSnellConfig_Decode_Validation(t *testing.T) {
+	t.Run("accepts valid numeric port types", func(t *testing.T) {
+		var cfg SnellConfig
+		if err := cfg.Decode(map[string]any{"port": json.Number("24437")}); err != nil {
+			t.Fatalf("Decode json.Number: %v", err)
+		}
+		if cfg.Port != 24437 || !cfg.explicitPort {
+			t.Fatalf("got Port=%d explicitPort=%v, want 24437 true", cfg.Port, cfg.explicitPort)
+		}
+	})
+
+	t.Run("rejects invalid port and path overrides", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  map[string]any
+		}{
+			{name: "port over 65535", raw: map[string]any{"port": 70000}},
+			{name: "uint64 over 65535", raw: map[string]any{"port": uint64(65536)}},
+			{name: "fractional float64", raw: map[string]any{"port": 16160.5}},
+			{name: "string port", raw: map[string]any{"port": "16160"}},
+			{name: "whitespace binary_path", raw: map[string]any{"binary_path": "   "}},
+			{name: "non-string binary_path", raw: map[string]any{"binary_path": 123}},
+			{name: "whitespace config_file_path", raw: map[string]any{"config_file_path": "\n "}},
+			{name: "non-string config_file_path", raw: map[string]any{"config_file_path": false}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var cfg SnellConfig
+				if err := cfg.Decode(tc.raw); err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("empty string paths keep defaults", func(t *testing.T) {
+		var cfg SnellConfig
+		if err := cfg.Decode(map[string]any{"binary_path": "", "config_file_path": ""}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.BinaryPath == "" || cfg.ConfigFilePath == "" {
+			t.Fatalf("defaults clobbered by empty strings: %+v", cfg)
+		}
+	})
+}
+
+func TestSnellContainer_ReenableExplicitOverrideBeatsPersistedWhilePreservingState(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeSnellBinary(t, dir)
+	sm, err := store.NewStoreManager(filepath.Join(dir, "snell.db"), migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	// 1. Seed initial persisted record (16160 / psk-old) plus Layer-2 metadata and disabled state.
+	var cfg1 SnellConfig
+	if err := cfg1.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": filepath.Join(dir, "snell1.conf"),
+		"port":             16160,
+		"psk":              "psk-old",
+	}); err != nil {
+		t.Fatalf("cfg1.Decode: %v", err)
+	}
+	sc1, err := NewSnellContainer(cfg1, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewSnellContainer 1: %v", err)
+	}
+	if err := sc1.Start(); err != nil {
+		t.Fatalf("sc1.Start: %v", err)
+	}
+	waitPidAlive(t, pidFile, 5*time.Second)
+
+	if err := sc1.FastAddInbound(defaultInboundTag, map[string]any{
+		"access_tags": []string{"vip"},
+		"remark":      "my-snell",
+	}); err != nil {
+		t.Fatalf("FastAddInbound: %v", err)
+	}
+	if err := sc1.RemoveInboundConfig(defaultInboundTag); err != nil {
+		t.Fatalf("RemoveInboundConfig: %v", err)
+	}
+	if err := sc1.Stop(); err != nil {
+		t.Fatalf("sc1.Stop: %v", err)
+	}
+	sc1.Close()
+
+	// 2. Re-enable with explicit override (16161 / psk-new) via Decode.
+	_ = os.Remove(pidFile)
+	var cfg2 SnellConfig
+	if err := cfg2.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": filepath.Join(dir, "snell2.conf"),
+		"port":             16161,
+		"psk":              "psk-new",
+	}); err != nil {
+		t.Fatalf("cfg2.Decode: %v", err)
+	}
+	sc2, err := NewSnellContainer(cfg2, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewSnellContainer 2: %v", err)
+	}
+	if err := sc2.Start(); err != nil {
+		t.Fatalf("sc2.Start: %v", err)
+	}
+	waitPidAlive(t, pidFile, 5*time.Second)
+
+	if sc2.inbound.Port() != 16161 {
+		t.Fatalf("sc2 port = %d, want 16161", sc2.inbound.Port())
+	}
+	if sc2.inbound.PSK() != "psk-new" {
+		t.Fatalf("sc2 psk = %q, want psk-new", sc2.inbound.PSK())
+	}
+	if sc2.inbound.Enabled() {
+		t.Fatal("sc2 should preserve disabled runtime state (inboundEnabled=false)")
+	}
+	if !reflect.DeepEqual(sc2.inbound.AccessTags(), []string{"vip"}) {
+		t.Fatalf("sc2 accessTags = %v, want [vip]", sc2.inbound.AccessTags())
+	}
+	if sc2.inbound.Remark() != "my-snell" {
+		t.Fatalf("sc2 remark = %q, want my-snell", sc2.inbound.Remark())
+	}
+
+	// Verify updated record was persisted back to store.
+	rec, err := sm.InboundStore().Get(defaultInboundTag)
+	if err != nil || rec == nil {
+		t.Fatalf("InboundStore.Get after override: rec=%v err=%v", rec, err)
+	}
+	restored, err := FromNative(rec.NativeJSON)
+	if err != nil {
+		t.Fatalf("FromNative: %v", err)
+	}
+	if restored.Port() != 16161 || restored.PSK() != "psk-new" {
+		t.Fatalf("persisted record = (%d, %q), want (16161, psk-new)", restored.Port(), restored.PSK())
+	}
+	if restored.Enabled() {
+		t.Fatal("persisted enabled should remain false")
+	}
+	if !reflect.DeepEqual(rec.AccessTags, []string{"vip"}) || rec.Remark != "my-snell" {
+		t.Fatalf("persisted meta = (%v, %q), want ([vip], my-snell)", rec.AccessTags, rec.Remark)
+	}
+
+	_ = sc2.Stop()
+	sc2.Close()
+
+	// 3. Normal restart with omitted port & psk (auto-generated) preserves persisted 16161 / psk-new.
+	_ = os.Remove(pidFile)
+	var cfg3 SnellConfig
+	if err := cfg3.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": filepath.Join(dir, "snell3.conf"),
+	}); err != nil {
+		t.Fatalf("cfg3.Decode: %v", err)
+	}
+	sc3, err := NewSnellContainer(cfg3, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewSnellContainer 3: %v", err)
+	}
+	if err := sc3.Start(); err != nil {
+		t.Fatalf("sc3.Start: %v", err)
+	}
+	waitPidAlive(t, pidFile, 5*time.Second)
+	defer func() { _ = sc3.Stop(); sc3.Close() }()
+
+	if sc3.inbound.Port() != 16161 {
+		t.Fatalf("sc3 restarted port = %d, want 16161", sc3.inbound.Port())
+	}
+	if sc3.inbound.PSK() != "psk-new" {
+		t.Fatalf("sc3 restarted psk = %q, want persisted psk-new", sc3.inbound.PSK())
 	}
 }

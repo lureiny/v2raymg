@@ -21,6 +21,14 @@ func (c *authHysteriaOtherStubContainer) Type() container.ContainerType {
 	return contracts.ContainerSnell
 }
 
+type authHysteriaNoMetaStubContainer struct {
+	container.Container
+}
+
+func (c *authHysteriaNoMetaStubContainer) Type() container.ContainerType {
+	return contracts.ContainerHysteria
+}
+
 type authHysteriaActiveStubContainer struct {
 	container.Container
 	hasMeta bool
@@ -94,6 +102,27 @@ func TestAuthHysteria2_FailClosedWhenContainerDisabledOrUnloaded(t *testing.T) {
 		resp := postAuthHysteria2(s, "alice-secret-token")
 		if resp.Code != http.StatusForbidden {
 			t.Fatalf("expected 403 when hysteria container is nil, got %d (%s)", resp.Code, resp.Body.String())
+		}
+	})
+
+	t.Run("fail-closed when hysteria container does not implement InboundMetaProvider", func(t *testing.T) {
+		cm := container.NewContainerMgr(nil, container.BuildOptions{})
+		cm.SetForTest(contracts.ContainerHysteria, &authHysteriaNoMetaStubContainer{})
+
+		s := newTestHttpServer(ul)
+		s.SetContainerMgr(cm)
+		s.RegisterHandler(&AuthHysteria2{}, http.MethodPost)
+
+		resp := postAuthHysteria2(s, "alice-secret-token")
+		if resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 when hysteria container lacks InboundMetaProvider, got %d (%s)", resp.Code, resp.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal response: %v", err)
+		}
+		if okVal, _ := out["ok"].(bool); okVal {
+			t.Fatalf("expected ok=false, got %v", out)
 		}
 	})
 

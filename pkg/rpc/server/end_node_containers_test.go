@@ -6,6 +6,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -274,6 +275,36 @@ func TestEndNodeContainers_SetContainerEnabled(t *testing.T) {
 				wantSub: "config_json is only supported when enabled is true",
 			},
 			{
+				name:    "invalid config_json rejected when disabling",
+				req:     &proto.SetContainerEnabledReq{Container: "xray", Enabled: false, ConfigJson: `{bad`},
+				wantSub: "invalid config_json",
+			},
+			{
+				name:    "null config_json rejected when disabling",
+				req:     &proto.SetContainerEnabledReq{Container: "xray", Enabled: false, ConfigJson: `null`},
+				wantSub: "must be a JSON object",
+			},
+			{
+				name:    "restricted binary_path rejected on enable",
+				req:     &proto.SetContainerEnabledReq{Container: "snell", Enabled: true, ConfigJson: `{"binary_path":"/tmp/evil"}`},
+				wantSub: "not allowed",
+			},
+			{
+				name:    "restricted cert_file rejected on enable",
+				req:     &proto.SetContainerEnabledReq{Container: "hysteria", Enabled: true, ConfigJson: `{"cert_file":"/etc/ssl/site.crt"}`},
+				wantSub: "not allowed",
+			},
+			{
+				name:    "restricted key_file rejected on enable",
+				req:     &proto.SetContainerEnabledReq{Container: "hysteria", Enabled: true, ConfigJson: `{"key_file":"/etc/ssl/site.key"}`},
+				wantSub: "not allowed",
+			},
+			{
+				name:    "restricted nested data_dir rejected on enable",
+				req:     &proto.SetContainerEnabledReq{Container: "snell", Enabled: true, ConfigJson: `{"nested":{"data_dir":"/tmp/evil"}}`},
+				wantSub: "not allowed",
+			},
+			{
 				name:    "invalid json",
 				req:     &proto.SetContainerEnabledReq{Container: "snell", Enabled: true, ConfigJson: `{bad`},
 				wantSub: "invalid config_json",
@@ -369,6 +400,47 @@ func TestEndNodeContainers_SetContainerEnabled(t *testing.T) {
 		assert.Contains(t, rsp5.GetMsg(), "already enabled")
 	})
 
+	t.Run("disable with empty JSON object succeeds while non-empty rejects", func(t *testing.T) {
+		for _, emptyCfg := range []string{"{}", "  { }  "} {
+			enRsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
+				Container: "snell",
+				Enabled:   true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, int32(0), enRsp.GetCode(), "enable snell msg=%s", enRsp.GetMsg())
+
+			disRsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
+				Container:  "snell",
+				Enabled:    false,
+				ConfigJson: emptyCfg,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, int32(0), disRsp.GetCode(), "empty config_json %q should succeed on disable: %s", emptyCfg, disRsp.GetMsg())
+			require.NotNil(t, disRsp.GetContainerInfo())
+			assert.False(t, disRsp.GetContainerInfo().GetEnabled())
+			assert.Equal(t, "disabled", disRsp.GetContainerInfo().GetState())
+		}
+
+		// Re-enable then verify non-empty config_json rejects with 601 and leaves snell enabled.
+		enRsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
+			Container: "snell",
+			Enabled:   true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, int32(0), enRsp.GetCode())
+
+		badRsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
+			Container:  "snell",
+			Enabled:    false,
+			ConfigJson: `{"port":12345}`,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(601), badRsp.GetCode())
+		assert.Contains(t, badRsp.GetMsg(), "only supported when enabled is true")
+		_, stillEnabled := mgr.Get(contracts.ContainerSnell)
+		assert.True(t, stillEnabled)
+	})
+
 	t.Run("hysteria2 alias normalization", func(t *testing.T) {
 		enRsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
 			Container: "hysteria2",
@@ -392,4 +464,203 @@ func TestEndNodeContainers_SetContainerEnabled(t *testing.T) {
 		assert.False(t, disRsp.GetContainerInfo().GetEnabled())
 		assert.Equal(t, "disabled", disRsp.GetContainerInfo().GetState())
 	})
+}
+
+type serializingSpyContainer struct {
+	*container.BaseContainer
+	inFlight        atomic.Int32
+	overlapDetected atomic.Bool
+	stopped         atomic.Bool
+	calledAfterStop atomic.Bool
+}
+
+func newSerializingSpyContainer(ct contracts.ContainerType) *serializingSpyContainer {
+	c := &serializingSpyContainer{}
+	c.BaseContainer = container.NewBaseContainer(ct, c)
+	return c
+}
+
+func (c *serializingSpyContainer) enterOp(isStop bool) {
+	if c.inFlight.Add(1) > 1 {
+		c.overlapDetected.Store(true)
+	}
+	if !isStop && c.stopped.Load() {
+		c.calledAfterStop.Store(true)
+	}
+	time.Sleep(4 * time.Millisecond)
+	if isStop {
+		c.stopped.Store(true)
+	}
+	c.inFlight.Add(-1)
+}
+
+func (c *serializingSpyContainer) GetRunFunc() (func() error, func() error) {
+	run := func() error {
+		c.stopped.Store(false)
+		return nil
+	}
+	stop := func() error {
+		c.enterOp(true)
+		return nil
+	}
+	return run, stop
+}
+
+func (c *serializingSpyContainer) Init(any) error     { return nil }
+func (c *serializingSpyContainer) Reload() error      { return nil }
+func (c *serializingSpyContainer) Version() string    { return "spy-1.0" }
+func (c *serializingSpyContainer) ConfigFile() string { return "" }
+func (c *serializingSpyContainer) Update(context.Context, container.UpdateRequest) (*container.UpdateResult, error) {
+	return nil, container.ErrNotSupported
+}
+func (c *serializingSpyContainer) RemoveInboundConfig(string) error {
+	c.enterOp(false)
+	return nil
+}
+func (c *serializingSpyContainer) GetInboundConfig(string) (inbound.Inbound, error) { return nil, nil }
+func (c *serializingSpyContainer) ListInboundConfigs() []inbound.Inbound            { return nil }
+func (c *serializingSpyContainer) FastAddInbound(string, map[string]any) error {
+	c.enterOp(false)
+	return nil
+}
+func (c *serializingSpyContainer) SetInboundAccessTags(string, []string) error {
+	c.enterOp(false)
+	return nil
+}
+func (c *serializingSpyContainer) UserEventChannel() <-chan usermanager.UserEvent { return nil }
+func (c *serializingSpyContainer) GetUserSubscriptions(contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
+	return nil, nil
+}
+func (c *serializingSpyContainer) Close() {
+	c.stopped.Store(true)
+}
+
+type serializingSpyFactory struct {
+	ct      contracts.ContainerType
+	mu      sync.Mutex
+	created []*serializingSpyContainer
+}
+
+func (f *serializingSpyFactory) NewConfigObj() container.ContainerConfig {
+	return &rpcTestContainerConfig{}
+}
+
+func (f *serializingSpyFactory) New(container.BuildOptions) (container.Container, error) {
+	inst := newSerializingSpyContainer(f.ct)
+	f.mu.Lock()
+	f.created = append(f.created, inst)
+	f.mu.Unlock()
+	return inst, nil
+}
+
+func TestEndNodeContainers_ConcurrentDisableAndInboundMutations_Serialized(t *testing.T) {
+	prev, hadPrev := container.GetFactory(contracts.ContainerXray)
+	fac := &serializingSpyFactory{ct: contracts.ContainerXray}
+	container.RegisterFactory(contracts.ContainerXray, fac)
+	if hadPrev {
+		t.Cleanup(func() { container.RegisterFactory(contracts.ContainerXray, prev) })
+	}
+
+	sm := openRPCTestStoreMgr(t)
+	mgr := container.NewContainerMgr(sm, container.BuildOptions{})
+	require.NoError(t, mgr.LoadFromConfig(container.ContainerMgrConfig{
+		Containers: []container.ContainerEntry{
+			{Type: contracts.ContainerXray, Enabled: true},
+		},
+	}))
+	require.NoError(t, mgr.StartAll(context.Background()))
+	t.Cleanup(func() { _ = mgr.StopAll() })
+
+	srv := &EndNodeServer{
+		containerMgr: mgr,
+		certManager:  &noopCertMgr{},
+		inboundStore: sm.InboundStore(),
+	}
+	ctx := context.Background()
+
+	const rounds = 10
+	for i := 0; i < rounds; i++ {
+		if _, ok := mgr.Get(contracts.ContainerXray); !ok {
+			enRsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
+				Container: "xray",
+				Enabled:   true,
+			})
+			require.NoError(t, err)
+			require.Equal(t, int32(0), enRsp.GetCode(), "re-enable failed: %s", enRsp.GetMsg())
+		}
+
+		startCh := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(4)
+
+		go func() {
+			defer wg.Done()
+			<-startCh
+			rsp, err := srv.SetContainerEnabled(ctx, &proto.SetContainerEnabledReq{
+				Container: "xray",
+				Enabled:   false,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, int32(0), rsp.GetCode(), "disable msg=%s", rsp.GetMsg())
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-startCh
+			rsp, err := srv.FastAddInbound(ctx, &proto.FastAddInboundReq{
+				InboundBuilderType: proto.BuilderType_VLESSSettingBuilderType,
+				ContainerType:      "xray",
+				Tag:                "race-tag",
+				Port:               18001,
+				Transport:          "tcp",
+				Security:           "none",
+			})
+			require.NoError(t, err)
+			if rsp.GetCode() != 0 {
+				assert.Equal(t, int32(1020), rsp.GetCode(), "unexpected FastAddInbound code=%d msg=%s", rsp.GetCode(), rsp.GetMsg())
+				assert.Contains(t, rsp.GetMsg(), "not found or not enabled")
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-startCh
+			rsp, err := srv.DeleteInboundByName(ctx, &proto.DeleteInboundByNameReq{
+				Container: "xray",
+				Name:      "race-tag",
+			})
+			require.NoError(t, err)
+			if rsp.GetCode() != 0 {
+				assert.Equal(t, int32(601), rsp.GetCode())
+				assert.Contains(t, rsp.GetMsg(), "not found")
+			}
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-startCh
+			rsp, err := srv.SetInboundAccessTags(ctx, &proto.SetInboundAccessTagsReq{
+				Container:  "xray",
+				Name:       "race-tag",
+				AccessTags: []string{"vip"},
+			})
+			require.NoError(t, err)
+			if rsp.GetCode() != 0 {
+				assert.Equal(t, int32(600), rsp.GetCode())
+				assert.Contains(t, rsp.GetMsg(), "not found or not enabled")
+			}
+		}()
+
+		close(startCh)
+		wg.Wait()
+	}
+
+	fac.mu.Lock()
+	created := append([]*serializingSpyContainer(nil), fac.created...)
+	fac.mu.Unlock()
+	require.NotEmpty(t, created)
+	for idx, inst := range created {
+		assert.False(t, inst.overlapDetected.Load(), "instance %d observed concurrent Stop vs inbound mutation", idx)
+		assert.False(t, inst.calledAfterStop.Load(), "instance %d observed inbound mutation after Stop/Close", idx)
+	}
 }

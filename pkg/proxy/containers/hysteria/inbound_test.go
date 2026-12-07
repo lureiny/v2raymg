@@ -970,3 +970,39 @@ func TestHysteriaInbound_SecurityInvariant_NoTrafficStatsLeak(t *testing.T) {
 		t.Fatalf("FromNative failed to strip traffic_stats fields: %s", string(reSerialized))
 	}
 }
+
+func TestHysteriaInbound_SettersSyncDefaultInbound(t *testing.T) {
+	inb := NewHysteriaInbound("hy-orig", 9443)
+
+	inb.SetTag("hy-renamed")
+	if got := inb.Tag(); got != "hy-renamed" {
+		t.Fatalf("Tag() = %q, want %q", got, "hy-renamed")
+	}
+	if got := inb.DefaultInbound.Tag(); got != "hy-renamed" {
+		t.Fatalf("DefaultInbound.Tag() = %q, want %q", got, "hy-renamed")
+	}
+
+	inb.SetProtocol(contracts.Protocol("hy2-custom"))
+	if got := inb.Protocol(); got != contracts.Protocol("hy2-custom") {
+		t.Fatalf("Protocol() = %q, want %q", got, "hy2-custom")
+	}
+	if got := inb.DefaultInbound.Protocol(); got != contracts.Protocol("hy2-custom") {
+		t.Fatalf("DefaultInbound.Protocol() = %q, want %q", got, "hy2-custom")
+	}
+
+	inb.SetPort(19443)
+	if got := inb.Port(); got != 19443 {
+		t.Fatalf("Port() = %d, want 19443", got)
+	}
+	if got := inb.DefaultInbound.Port(); got != 19443 {
+		t.Fatalf("DefaultInbound.Port() = %d, want 19443", got)
+	}
+
+	inb.SetListenAddr("0.0.0.0")
+	if got := inb.ListenAddr(); got != "127.0.0.1" {
+		t.Fatalf("ListenAddr() = %q, want 127.0.0.1", got)
+	}
+	if got := inb.DefaultInbound.ListenAddr(); got != "127.0.0.1" {
+		t.Fatalf("DefaultInbound.ListenAddr() = %q, want 127.0.0.1", got)
+	}
+}

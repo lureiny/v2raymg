@@ -987,6 +987,34 @@ func (m *DefaultForwardManager) ReservePort(port uint32) error {
 	return nil
 }
 
+// IsPortReserved reports whether port is currently marked as reserved in the
+// shared PortAllocator. Nil-safe on receiver and allocator.
+func (m *DefaultForwardManager) IsPortReserved(port uint32) bool {
+	if m == nil || port == 0 {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.allocator == nil {
+		return false
+	}
+	return m.allocator.IsReserved(port)
+}
+
+// UnreservePort removes port from the reserved set in the shared PortAllocator.
+// Nil-safe and idempotent; used to roll back newly reserved management ports.
+func (m *DefaultForwardManager) UnreservePort(port uint32) {
+	if m == nil || port == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.allocator == nil {
+		return
+	}
+	m.allocator.RemoveReserved(port)
+}
+
 // IsPortAllocated reports whether port is currently allocated or reserved in
 // the shared PortAllocator (covering forward rules, claimed container inbound
 // ports, and reserved management ports).

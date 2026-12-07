@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -8,7 +9,9 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/appconfig"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
 	"github.com/lureiny/v2raymg/pkg/proxy/forward"
+	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
 	"github.com/lureiny/v2raymg/pkg/store/migrations"
 )
@@ -457,4 +460,201 @@ func TestPreClaim_SQLiteContainerStatesModeAPortsAndDedupe(t *testing.T) {
 		t.Fatalf("disabled container_states port 24102 should remain free: %v", err)
 	}
 	fm.ReleasePort(24102)
+}
+
+type mockBootEnableContainer struct {
+	kind    contracts.ContainerType
+	running bool
+}
+
+func (c *mockBootEnableContainer) Init(any) error                                   { return nil }
+func (c *mockBootEnableContainer) Start() error                                     { c.running = true; return nil }
+func (c *mockBootEnableContainer) Stop() error                                      { c.running = false; return nil }
+func (c *mockBootEnableContainer) Restart() error                                   { return nil }
+func (c *mockBootEnableContainer) Reload() error                                    { return nil }
+func (c *mockBootEnableContainer) IsRunning() bool                                  { return c.running }
+func (c *mockBootEnableContainer) Version() string                                  { return "mock-1.0" }
+func (c *mockBootEnableContainer) Type() contracts.ContainerType                    { return c.kind }
+func (c *mockBootEnableContainer) ConfigFile() string                               { return "" }
+func (c *mockBootEnableContainer) GetRunFunc() (func() error, func() error)         { return nil, nil }
+func (c *mockBootEnableContainer) RemoveInboundConfig(string) error                 { return nil }
+func (c *mockBootEnableContainer) GetInboundConfig(string) (inbound.Inbound, error) { return nil, nil }
+func (c *mockBootEnableContainer) ListInboundConfigs() []inbound.Inbound            { return nil }
+func (c *mockBootEnableContainer) FastAddInbound(string, map[string]any) error      { return nil }
+func (c *mockBootEnableContainer) UserEventChannel() <-chan usermanager.UserEvent   { return nil }
+func (c *mockBootEnableContainer) Update(context.Context, container.UpdateRequest) (*container.UpdateResult, error) {
+	return nil, container.ErrNotSupported
+}
+func (c *mockBootEnableContainer) GetUserSubscriptions(contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
+	return nil, nil
+}
+
+type mockBootEnableFactory struct {
+	kind contracts.ContainerType
+}
+
+func (f *mockBootEnableFactory) NewConfigObj() container.ContainerConfig {
+	return &mockDeclaratorConfig{}
+}
+
+func (f *mockBootEnableFactory) New(_ container.BuildOptions) (container.Container, error) {
+	return &mockBootEnableContainer{kind: f.kind}, nil
+}
+
+func TestPreClaim_DisabledAtBootAndEffectiveStateResolution(t *testing.T) {
+	t.Run("disabled-at-boot snell and hysteria not pre-claimed so dynamic EnableContainer succeeds", func(t *testing.T) {
+		sm := newTestStore(t)
+		fm := newTestForwardManager(t, 24200, 24250)
+
+		const ctMock contracts.ContainerType = "portclaim-disabled-dynamic"
+		container.RegisterFactory(ctMock, &mockBootEnableFactory{kind: ctMock})
+
+		cfg := &appconfig.AppConfig{}
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{Type: contracts.ContainerSnell, Enabled: false, Config: map[string]any{"port": 24210}},
+			{Type: contracts.ContainerHysteria, Enabled: false, Config: map[string]any{"port": 24211}},
+			{Type: ctMock, Enabled: false, Config: map[string]any{"fixed_port": 24212}},
+		}
+
+		report := preClaimPersistedInboundPorts(sm, fm, cfg)
+		if report.claimed != 0 {
+			t.Fatalf("claimed = %d, want 0 when all containers disabled at boot", report.claimed)
+		}
+		for _, p := range []uint32{24210, 24211, 24212} {
+			if err := fm.AllocateSpecificPort(p); err != nil {
+				t.Fatalf("disabled container port %d should remain free: %v", p, err)
+			}
+			fm.ReleasePort(p)
+		}
+
+		// Subsequent LoadFromConfig + dynamic EnableContainer must succeed without colliding on 24212.
+		mgr := container.NewContainerMgr(sm, container.BuildOptions{PortClaimer: fm})
+		if err := mgr.LoadFromConfig(cfg.Containers); err != nil {
+			t.Fatalf("LoadFromConfig: %v", err)
+		}
+		snap, err := mgr.EnableContainer(context.Background(), string(ctMock), nil)
+		if err != nil {
+			t.Fatalf("EnableContainer after disabled-at-boot pre-claim failed: %v", err)
+		}
+		if !snap.Enabled || snap.State != "running" {
+			t.Fatalf("unexpected enable snapshot: %+v", snap)
+		}
+		if err := fm.AllocateSpecificPort(24212); err == nil {
+			t.Fatal("port 24212 should now be claimed after dynamic EnableContainer")
+		}
+	})
+
+	t.Run("container_states overrides port without leaking config.yaml port", func(t *testing.T) {
+		sm := newTestStore(t)
+		fm := newTestForwardManager(t, 24300, 24350)
+
+		if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+			ContainerType: "snell",
+			Enabled:       true,
+			ConfigJSON:    `{"port": 24311}`,
+		}); err != nil {
+			t.Fatalf("Upsert snell: %v", err)
+		}
+
+		cfg := &appconfig.AppConfig{}
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{Type: contracts.ContainerSnell, Enabled: true, Config: map[string]any{"port": 24310}},
+		}
+
+		report := preClaimPersistedInboundPorts(sm, fm, cfg)
+		if report.claimed != 1 {
+			t.Fatalf("claimed = %d, want 1 (only overridden port 24311)", report.claimed)
+		}
+		if err := fm.AllocateSpecificPort(24311); err == nil {
+			t.Fatal("overridden port 24311 must be claimed")
+		}
+		if err := fm.AllocateSpecificPort(24310); err != nil {
+			t.Fatalf("superseded config.yaml port 24310 must NOT be claimed/leaked: %v", err)
+		}
+		fm.ReleasePort(24310)
+	})
+
+	t.Run("container_states disabling config-enabled container skips pre-claim", func(t *testing.T) {
+		sm := newTestStore(t)
+		fm := newTestForwardManager(t, 24400, 24450)
+
+		if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+			ContainerType: "hysteria2", // also verifies alias normalization
+			Enabled:       false,
+			ConfigJSON:    `{"port": 24410}`,
+		}); err != nil {
+			t.Fatalf("Upsert hysteria2: %v", err)
+		}
+
+		cfg := &appconfig.AppConfig{}
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{Type: contracts.ContainerHysteria, Enabled: true, Config: map[string]any{"port": 24410}},
+		}
+
+		report := preClaimPersistedInboundPorts(sm, fm, cfg)
+		if report.claimed != 0 {
+			t.Fatalf("claimed = %d, want 0 when container_states disables config-enabled container", report.claimed)
+		}
+		if err := fm.AllocateSpecificPort(24410); err != nil {
+			t.Fatalf("disabled container port 24410 must remain free: %v", err)
+		}
+		fm.ReleasePort(24410)
+	})
+
+	t.Run("empty {} ConfigJSON in enabled container_states falls back to config.yaml entry.Config", func(t *testing.T) {
+		sm := newTestStore(t)
+		fm := newTestForwardManager(t, 24500, 24550)
+
+		if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+			ContainerType: "snell",
+			Enabled:       true,
+			ConfigJSON:    "{}",
+		}); err != nil {
+			t.Fatalf("Upsert snell: %v", err)
+		}
+
+		cfg := &appconfig.AppConfig{}
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{Type: contracts.ContainerSnell, Enabled: false, Config: map[string]any{"port": 24510}},
+		}
+
+		report := preClaimPersistedInboundPorts(sm, fm, cfg)
+		if report.claimed != 1 {
+			t.Fatalf("claimed = %d, want 1", report.claimed)
+		}
+		if err := fm.AllocateSpecificPort(24510); err == nil {
+			t.Fatal("port 24510 from config.yaml fallback should be claimed")
+		}
+	})
+
+	t.Run("InboundStore Load error still claims enabled container fixed ports", func(t *testing.T) {
+		sm := newTestStore(t)
+		fm := newTestForwardManager(t, 24600, 24650)
+
+		if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+			ContainerType: "snell",
+			Enabled:       true,
+			ConfigJSON:    `{"port": 24610}`,
+		}); err != nil {
+			t.Fatalf("Upsert snell: %v", err)
+		}
+		if _, err := sm.DB().DB().Exec(`DROP TABLE inbounds`); err != nil {
+			t.Fatalf("DROP TABLE inbounds: %v", err)
+		}
+
+		cfg := &appconfig.AppConfig{}
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{Type: contracts.ContainerHysteria, Enabled: true, Config: map[string]any{"port": 24611}},
+		}
+
+		report := preClaimPersistedInboundPorts(sm, fm, cfg)
+		if report.claimed != 2 {
+			t.Fatalf("claimed = %d, want 2 even when InboundStore.Load() failed", report.claimed)
+		}
+		for _, p := range []uint32{24610, 24611} {
+			if err := fm.AllocateSpecificPort(p); err == nil {
+				t.Fatalf("port %d should still be claimed despite InboundStore.Load() failure", p)
+			}
+		}
+	})
 }

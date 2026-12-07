@@ -2,6 +2,8 @@ package hysteria
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,7 +16,12 @@ import (
 	"time"
 
 	certmgmtdomain "github.com/lureiny/v2raymg/pkg/certmgmt/domain"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/forward"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
+	"github.com/lureiny/v2raymg/pkg/store"
+	"github.com/lureiny/v2raymg/pkg/store/migrations"
 )
 
 // ---- test infrastructure -------------------------------------------------
@@ -585,4 +592,612 @@ func TestHysteriaLifecycle_RepeatedStartStopClose_Normal_NoLeak(t *testing.T) {
 	}
 
 	waitGoroutinesSettled(t, baseline)
+}
+
+func TestHysteriaConfig_Decode_PortAndPathValidation(t *testing.T) {
+	t.Run("accepts numeric types and zero default", func(t *testing.T) {
+		for _, tc := range []struct {
+			name      string
+			port      any
+			statsPort any
+			wantPort  int
+			wantStats int
+		}{
+			{name: "int64", port: int64(19443), statsPort: int64(19999), wantPort: 19443, wantStats: 19999},
+			{name: "uint64", port: uint64(29443), statsPort: uint64(29999), wantPort: 29443, wantStats: 29999},
+			{name: "whole float64", port: float64(39443), statsPort: float64(39999), wantPort: 39443, wantStats: 39999},
+			{name: "json number", port: json.Number("49443"), statsPort: json.Number("49999"), wantPort: 49443, wantStats: 49999},
+			{name: "zero keeps default", port: 0, statsPort: 0, wantPort: 9443, wantStats: 9999},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var cfg HysteriaConfig
+				err := cfg.Decode(map[string]any{
+					"port":               tc.port,
+					"traffic_stats_port": tc.statsPort,
+				})
+				if err != nil {
+					t.Fatalf("Decode unexpected error: %v", err)
+				}
+				if cfg.Port != tc.wantPort {
+					t.Fatalf("Port = %d, want %d", cfg.Port, tc.wantPort)
+				}
+				if cfg.TrafficStatsPort != tc.wantStats {
+					t.Fatalf("TrafficStatsPort = %d, want %d", cfg.TrafficStatsPort, tc.wantStats)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects invalid ports and paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  map[string]any
+		}{
+			{name: "negative port", raw: map[string]any{"port": -1}},
+			{name: "over 65535 port", raw: map[string]any{"port": 70000}},
+			{name: "fractional float port", raw: map[string]any{"port": 1234.5}},
+			{name: "string port", raw: map[string]any{"port": "9443"}},
+			{name: "negative stats port", raw: map[string]any{"traffic_stats_port": -1}},
+			{name: "over 65535 stats port", raw: map[string]any{"traffic_stats_port": uint64(65536)}},
+			{name: "whitespace binary_path", raw: map[string]any{"binary_path": "   "}},
+			{name: "non-string binary_path", raw: map[string]any{"binary_path": 123}},
+			{name: "whitespace config_file_path", raw: map[string]any{"config_file_path": "\t"}},
+			{name: "non-string config_file_path", raw: map[string]any{"config_file_path": true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var cfg HysteriaConfig
+				if err := cfg.Decode(tc.raw); err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
+
+	t.Run("empty string path keeps default", func(t *testing.T) {
+		var cfg HysteriaConfig
+		if err := cfg.Decode(map[string]any{"binary_path": "", "config_file_path": ""}); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if cfg.BinaryPath == "" || cfg.ConfigFilePath == "" {
+			t.Fatalf("defaults overwritten by empty string: %+v", cfg)
+		}
+	})
+}
+
+func TestHysteriaProcess_ConfigFilePermissions0600(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeHysteriaBinary(t, dir)
+	cfg := newLifecycleTestConfig(dir, bin)
+	cfg.CertFile = filepath.Join(dir, "cert.pem")
+	cfg.KeyFile = filepath.Join(dir, "key.pem")
+	cfg.TrafficStatsSecret = "top-secret-token"
+
+	hc, err := NewHysteriaContainer(cfg)
+	if err != nil {
+		t.Fatalf("new container: %v", err)
+	}
+	if err := hc.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	waitPidAlive(t, pidFile, 5*time.Second)
+	defer func() { _ = hc.Stop(); hc.Close() }()
+
+	info, err := os.Stat(cfg.ConfigFilePath)
+	if err != nil {
+		t.Fatalf("stat config file: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("config file mode = %#o, want 0600", perm)
+	}
+}
+
+type gatedCertIssuer struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *gatedCertIssuer) GetCertFiles(string) (string, string, bool) {
+	return "", "", false
+}
+
+func (g *gatedCertIssuer) Issue(ctx context.Context, _ []string) (*certmgmtdomain.CertificateRecord, error) {
+	g.once.Do(func() { close(g.entered) })
+	<-g.release
+	return nil, ctx.Err()
+}
+
+func TestStop_WaitsForCertIssueGoroutine(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := writeFakeHysteriaBinary(t, dir)
+	issuer := &gatedCertIssuer{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+
+	hc, err := NewHysteriaContainer(newLifecycleTestConfig(dir, bin), WithCertManager(issuer))
+	if err != nil {
+		t.Fatalf("new container: %v", err)
+	}
+	defer hc.Close()
+
+	if err := hc.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	select {
+	case <-issuer.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("certMgr.Issue was not called")
+	}
+
+	stopDone := make(chan error, 1)
+	go func() { stopDone <- hc.Stop() }()
+
+	// Stop must not return while certMgr.Issue is still running.
+	select {
+	case err := <-stopDone:
+		t.Fatalf("Stop returned prematurely while certMgr.Issue was still blocked: err=%v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	close(issuer.release)
+	select {
+	case err := <-stopDone:
+		if err != nil {
+			t.Fatalf("Stop returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Stop did not return after certMgr.Issue unblocked")
+	}
+}
+
+func TestState_TerminalStartFailureReportsStopped(t *testing.T) {
+	dir := t.TempDir()
+	// Neither certReader, certMgr, nor direct CertFile/KeyFile -> waitForCertAndStart fails immediately.
+	cfg := newLifecycleTestConfig(dir, filepath.Join(dir, "missing-bin"))
+	hc, err := NewHysteriaContainer(cfg)
+	if err != nil {
+		t.Fatalf("new container: %v", err)
+	}
+	defer func() { _ = hc.Stop(); hc.Close() }()
+
+	if err := hc.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for hc.State() != container.ContainerStateStopped && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := hc.State(); got != container.ContainerStateStopped {
+		t.Fatalf("State() after terminal waitForCertAndStart failure = %v, want Stopped", got)
+	}
+	if hc.IsRunning() {
+		t.Fatal("IsRunning() must be false after terminal failure")
+	}
+}
+
+func TestHysteriaUpdate_VersionRollbackAndPersistence(t *testing.T) {
+	t.Run("rolls back version on start failure", func(t *testing.T) {
+		dir := t.TempDir()
+		bin, pidFile := writeFakeHysteriaBinary(t, dir)
+		cfg := newLifecycleTestConfig(dir, bin)
+		cfg.CertFile = filepath.Join(dir, "cert.pem")
+		cfg.KeyFile = filepath.Join(dir, "key.pem")
+		cfg.Version = "app/v2.6.0"
+
+		hc, err := NewHysteriaContainer(cfg)
+		if err != nil {
+			t.Fatalf("new container: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+
+		if err := hc.Start(); err != nil {
+			t.Fatalf("initial start: %v", err)
+		}
+		waitPidAlive(t, pidFile, 5*time.Second)
+
+		origDownload := downloadHysteriaBinary
+		origStart := startHysteriaAfterUpdate
+		t.Cleanup(func() {
+			downloadHysteriaBinary = origDownload
+			startHysteriaAfterUpdate = origStart
+		})
+
+		downloadHysteriaBinary = func(_ context.Context, _ string, destPath string) error {
+			data, err := os.ReadFile(bin)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(destPath, data, 0o755)
+		}
+		startHysteriaAfterUpdate = func(_ *HysteriaContainer) error {
+			return errors.New("injected start failure")
+		}
+
+		_, err = hc.Update(context.Background(), container.UpdateRequest{TargetTag: "app/v2.7.1"})
+		if err == nil {
+			t.Fatal("expected Update error when start fails")
+		}
+		hc.mu.Lock()
+		gotCfgVer := hc.cfg.Version
+		gotInbVer := hc.inbound.Version()
+		hc.mu.Unlock()
+		if gotCfgVer != "app/v2.6.0" {
+			t.Fatalf("cfg.Version after rollback = %q, want app/v2.6.0", gotCfgVer)
+		}
+		if gotInbVer != "app/v2.6.0" {
+			t.Fatalf("inbound.Version() after rollback = %q, want app/v2.6.0", gotInbVer)
+		}
+	})
+
+	t.Run("persists updated version on success", func(t *testing.T) {
+		dir := t.TempDir()
+		bin, pidFile := writeFakeHysteriaBinary(t, dir)
+		sm, err := store.NewStoreManager(filepath.Join(dir, "test.db"), migrations.All)
+		if err != nil {
+			t.Fatalf("NewStoreManager: %v", err)
+		}
+		t.Cleanup(func() { _ = sm.Close() })
+
+		cfg := newLifecycleTestConfig(dir, bin)
+		cfg.CertFile = filepath.Join(dir, "cert.pem")
+		cfg.KeyFile = filepath.Join(dir, "key.pem")
+		cfg.Version = "app/v2.6.0"
+
+		hc, err := NewHysteriaContainer(cfg, WithStoreMgr(sm))
+		if err != nil {
+			t.Fatalf("new container: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+
+		if err := hc.Start(); err != nil {
+			t.Fatalf("initial start: %v", err)
+		}
+		waitPidAlive(t, pidFile, 5*time.Second)
+
+		origDownload := downloadHysteriaBinary
+		t.Cleanup(func() {
+			downloadHysteriaBinary = origDownload
+		})
+		downloadHysteriaBinary = func(_ context.Context, _ string, destPath string) error {
+			data, err := os.ReadFile(bin)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(destPath, data, 0o755)
+		}
+
+		_ = os.Remove(pidFile)
+		res, err := hc.Update(context.Background(), container.UpdateRequest{TargetTag: "app/v2.7.1"})
+		if err != nil {
+			t.Fatalf("Update failed: %v", err)
+		}
+		if res.FromVersion != "app/v2.6.0" || res.ToVersion != "app/v2.7.1" || !res.Restarted {
+			t.Fatalf("unexpected UpdateResult: %+v", res)
+		}
+		waitPidAlive(t, pidFile, 5*time.Second)
+
+		rec, err := sm.InboundStore().Get(defaultInboundTag)
+		if err != nil || rec == nil {
+			t.Fatalf("InboundStore.Get: rec=%v err=%v", rec, err)
+		}
+		restored, err := FromNative(rec.NativeJSON)
+		if err != nil {
+			t.Fatalf("FromNative: %v", err)
+		}
+		if got := restored.Version(); got != "app/v2.7.1" {
+			t.Fatalf("persisted version = %q, want app/v2.7.1", got)
+		}
+	})
+}
+
+func newHysteriaForwardTestDeps(t *testing.T, minPort, maxPort uint32) (*store.StoreManager, *forward.DefaultForwardManager, *usermanager.UserManager) {
+	t.Helper()
+	sm, err := store.NewStoreManager(filepath.Join(t.TempDir(), "hy-lifecycle.db"), migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	fm, err := forward.NewDefaultForwardManager(forward.PortAllocatorConfig{
+		MinPort: minPort,
+		MaxPort: maxPort,
+	})
+	if err != nil {
+		t.Fatalf("NewDefaultForwardManager: %v", err)
+	}
+	t.Cleanup(func() { _ = fm.Close() })
+
+	um, err := usermanager.NewUserManagerWithStore(fm, sm, "node-test")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore: %v", err)
+	}
+	return sm, fm, um
+}
+
+func waitHysteriaStartFailed(t *testing.T, hc *HysteriaContainer, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if hc.startFailed.Load() && hc.State() == container.ContainerStateStopped {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timeout waiting for terminal start failure (startFailed=%v state=%v)", hc.startFailed.Load(), hc.State())
+}
+
+func TestHysteriaTerminalStartFailure_CleansAndBlocksForwardRulesUntilRecovery(t *testing.T) {
+	hyRuleKey := func(user string) string {
+		return string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":" + user
+	}
+
+	t.Run("immediate_hasCert_failure_releases_existing_rules_and_recovers_on_restart", func(t *testing.T) {
+		dir := t.TempDir()
+		sm, fm, um := newHysteriaForwardTestDeps(t, 26000, 26050)
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser alice: %v", err)
+		}
+
+		// Non-executable directory makes os.Stat succeed (no download) and runner.Start fail deterministically.
+		badBin := filepath.Join(dir, "bad-hysteria-dir")
+		if err := os.MkdirAll(badBin, 0o755); err != nil {
+			t.Fatalf("MkdirAll badBin: %v", err)
+		}
+		reader := newGateCertReader(dir)
+		cfg := newLifecycleTestConfig(dir, badBin)
+		cfg.Listen = "127.0.0.1"
+		cfg.Port = 19443
+
+		hc, err := NewHysteriaContainer(cfg, WithStoreMgr(sm), WithUserManager(um), WithCertReader(reader))
+		if err != nil {
+			t.Fatalf("NewHysteriaContainer: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+
+		if err := hc.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitEntered(t, reader, "immediate hasCert entry")
+
+		// While waiting for cert (startFailed == false), normal Restore/reconcileUsers must create the rule.
+		if err := hc.Restore(context.Background()); err != nil {
+			t.Fatalf("Restore during cert wait: %v", err)
+		}
+		if fm.GetRule(hyRuleKey("alice")) == nil {
+			t.Fatal("expected forward rule for alice during normal cert wait (startFailed=false)")
+		}
+
+		// Unblock cert -> startProcess fails -> terminal failure must release alice's forward rule.
+		sendVerdict(t, reader, true)
+		waitHysteriaStartFailed(t, hc, 5*time.Second)
+
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("pre-existing forward rule for alice must be released after terminal start failure")
+		}
+		hc.mu.Lock()
+		trackedCount := len(hc.addedUsers)
+		hc.mu.Unlock()
+		if trackedCount != 0 {
+			t.Fatalf("expected addedUsers cleared after terminal start failure, got %d", trackedCount)
+		}
+
+		// While startFailed == true, reconcileUsers and handleUserEvent must NOT re-open forward rules.
+		hc.reconcileUsers()
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("reconcileUsers must not re-open forward rule while startFailed is true")
+		}
+
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "bob", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser bob: %v", err)
+		}
+		bobUser, err := um.GetUser("bob")
+		if err != nil {
+			t.Fatalf("GetUser bob: %v", err)
+		}
+		hc.handleUserEvent(usermanager.UserEvent{
+			Type:     usermanager.UserEventAdd,
+			Username: "bob",
+			User:     bobUser,
+		})
+		time.Sleep(50 * time.Millisecond)
+		if fm.GetRule(hyRuleKey("alice")) != nil || fm.GetRule(hyRuleKey("bob")) != nil {
+			t.Fatal("handleUserEvent / AddUser must not open forward rules while startFailed is true")
+		}
+
+		// Subsequent Start() with working binary resets startFailed and restores forward rules.
+		if err := hc.Stop(); err != nil {
+			t.Fatalf("Stop before recovery: %v", err)
+		}
+		goodBin, pidFile := writeFakeHysteriaBinary(t, dir)
+		goodCfg := cfg
+		goodCfg.BinaryPath = goodBin
+		if err := hc.Init(&goodCfg); err != nil {
+			t.Fatalf("Init goodCfg: %v", err)
+		}
+		if err := hc.Start(); err != nil {
+			t.Fatalf("recovery Start: %v", err)
+		}
+		pid := waitPidAlive(t, pidFile, 5*time.Second)
+
+		if hc.startFailed.Load() {
+			t.Fatal("startFailed should be reset on subsequent Start")
+		}
+		hc.reconcileUsers()
+		if fm.GetRule(hyRuleKey("alice")) == nil || fm.GetRule(hyRuleKey("bob")) == nil {
+			t.Fatalf("expected forward rules restored after successful Start; alice=%v bob=%v",
+				fm.GetRule(hyRuleKey("alice")) != nil, fm.GetRule(hyRuleKey("bob")) != nil)
+		}
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser carol: %v", err)
+		}
+		deadline := time.Now().Add(3 * time.Second)
+		for fm.GetRule(hyRuleKey("carol")) == nil && time.Now().Before(deadline) {
+			time.Sleep(15 * time.Millisecond)
+		}
+		if fm.GetRule(hyRuleKey("carol")) == nil {
+			t.Fatal("expected UserEventAdd to open forward rule for carol after successful Start")
+		}
+		if err := hc.Stop(); err != nil {
+			t.Fatalf("final Stop: %v", err)
+		}
+		waitProcessDead(t, pid, 5*time.Second)
+	})
+
+	t.Run("direct_cert_startProcess_failure_releases_and_blocks_rules", func(t *testing.T) {
+		dir := t.TempDir()
+		sm, fm, um := newHysteriaForwardTestDeps(t, 26051, 26100)
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser: %v", err)
+		}
+		goodBin, pidFile := writeFakeHysteriaBinary(t, dir)
+		cfg := newLifecycleTestConfig(dir, goodBin)
+		cfg.Listen = "127.0.0.1"
+		cfg.Port = 19444
+		cfg.CertFile = filepath.Join(dir, "cert.pem")
+		cfg.KeyFile = filepath.Join(dir, "key.pem")
+
+		hc, err := NewHysteriaContainer(cfg, WithStoreMgr(sm), WithUserManager(um))
+		if err != nil {
+			t.Fatalf("NewHysteriaContainer: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+
+		// First start succeeds and creates pre-existing forward rule.
+		if err := hc.Start(); err != nil {
+			t.Fatalf("initial Start: %v", err)
+		}
+		pid1 := waitPidAlive(t, pidFile, 5*time.Second)
+		if err := hc.Restore(context.Background()); err != nil {
+			t.Fatalf("initial Restore: %v", err)
+		}
+		if fm.GetRule(hyRuleKey("alice")) == nil {
+			t.Fatal("expected pre-existing forward rule after initial Restore")
+		}
+		if err := hc.Stop(); err != nil {
+			t.Fatalf("Stop: %v", err)
+		}
+		waitProcessDead(t, pid1, 5*time.Second)
+
+		// Restart with failing binary (direct cert path): pre-existing forward rule must be released.
+		badBin := filepath.Join(dir, "bad-hysteria-dir")
+		if err := os.MkdirAll(badBin, 0o755); err != nil {
+			t.Fatalf("MkdirAll badBin: %v", err)
+		}
+		badCfg := cfg
+		badCfg.BinaryPath = badBin
+		if err := hc.Init(&badCfg); err != nil {
+			t.Fatalf("Init badCfg: %v", err)
+		}
+		if err := hc.Start(); err != nil {
+			t.Fatalf("failing Start: %v", err)
+		}
+		waitHysteriaStartFailed(t, hc, 5*time.Second)
+
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("direct cert terminal start failure must release pre-existing forward rule")
+		}
+		hc.reconcileUsers()
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("reconcileUsers must stay blocked after direct cert start failure")
+		}
+	})
+
+	t.Run("missing_cert_source_releases_and_blocks_rules", func(t *testing.T) {
+		dir := t.TempDir()
+		sm, fm, um := newHysteriaForwardTestDeps(t, 26101, 26150)
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser: %v", err)
+		}
+		badBin := filepath.Join(dir, "bad-hysteria-dir")
+		if err := os.MkdirAll(badBin, 0o755); err != nil {
+			t.Fatalf("MkdirAll badBin: %v", err)
+		}
+		cfg := newLifecycleTestConfig(dir, badBin)
+		cfg.Listen = "127.0.0.1"
+		cfg.Port = 19445
+
+		hc, err := NewHysteriaContainer(cfg, WithStoreMgr(sm), WithUserManager(um))
+		if err != nil {
+			t.Fatalf("NewHysteriaContainer: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+
+		// Pre-allocate forward rule before Start() fails on missing certReader/certMgr.
+		if err := hc.Restore(context.Background()); err != nil {
+			t.Fatalf("pre-Start Restore: %v", err)
+		}
+		if fm.GetRule(hyRuleKey("alice")) == nil {
+			t.Fatal("expected pre-existing forward rule before missing-cert Start")
+		}
+
+		if err := hc.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitHysteriaStartFailed(t, hc, 5*time.Second)
+
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("missing cert source terminal failure must release pre-existing forward rule")
+		}
+		hc.reconcileUsers()
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("reconcileUsers must remain blocked while startFailed is true")
+		}
+	})
+
+	t.Run("ticker_loop_hasCert_failure_releases_existing_rules", func(t *testing.T) {
+		origInterval := certPollInterval
+		certPollInterval = 20 * time.Millisecond
+		t.Cleanup(func() { certPollInterval = origInterval })
+
+		dir := t.TempDir()
+		sm, fm, um := newHysteriaForwardTestDeps(t, 26151, 26200)
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser: %v", err)
+		}
+		badBin := filepath.Join(dir, "bad-hysteria-dir")
+		if err := os.MkdirAll(badBin, 0o755); err != nil {
+			t.Fatalf("MkdirAll badBin: %v", err)
+		}
+		reader := newGateCertReader(dir)
+		cfg := newLifecycleTestConfig(dir, badBin)
+		cfg.Listen = "127.0.0.1"
+		cfg.Port = 19446
+
+		hc, err := NewHysteriaContainer(cfg, WithStoreMgr(sm), WithUserManager(um), WithCertReader(reader))
+		if err != nil {
+			t.Fatalf("NewHysteriaContainer: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+
+		if err := hc.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		// Immediate check returns false -> container enters ticker loop (startFailed == false).
+		waitEntered(t, reader, "immediate hasCert entry")
+		sendVerdict(t, reader, false)
+
+		// While waiting in ticker loop, forward rule creation works normally.
+		if err := hc.Restore(context.Background()); err != nil {
+			t.Fatalf("Restore during ticker wait: %v", err)
+		}
+		if fm.GetRule(hyRuleKey("alice")) == nil {
+			t.Fatal("expected forward rule while waiting in cert ticker loop")
+		}
+
+		// Ticker fires -> hasCert returns true -> startProcess fails -> terminal cleanup releases rule.
+		waitEntered(t, reader, "ticker hasCert entry")
+		sendVerdict(t, reader, true)
+		waitHysteriaStartFailed(t, hc, 5*time.Second)
+
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("ticker-loop start failure must release forward rule for alice")
+		}
+		hc.reconcileUsers()
+		if fm.GetRule(hyRuleKey("alice")) != nil {
+			t.Fatal("reconcileUsers must remain blocked after ticker-loop start failure")
+		}
+	})
 }

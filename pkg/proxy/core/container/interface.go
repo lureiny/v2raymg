@@ -120,6 +120,13 @@ type PortReserver interface {
 	ReservePort(port uint32) error
 }
 
+// PortUnreserver is an optional capability interface implemented by a port
+// authority to query and roll back reserved management ports.
+type PortUnreserver interface {
+	IsPortReserved(port uint32) bool
+	UnreservePort(port uint32)
+}
+
 // UpdateRequest holds the parameters for a container update.
 type UpdateRequest struct {
 	TargetTag     string

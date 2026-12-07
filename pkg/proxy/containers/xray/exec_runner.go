@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -131,15 +132,7 @@ type executorHooks struct {
 // GetRunFunc returns the run and stop functions for the Xray process.
 // This is the key integration point with BaseContainer.
 func (h *executorHooks) GetRunFunc() (run func() error, stop func() error) {
-	run = func() error {
-		// Start the xray process via embedded Runner
-		return h.executor.Runner.Start()
-	}
-	stop = func() error {
-		// Stop the xray process via embedded Runner
-		return h.executor.Runner.Stop()
-	}
-	return run, stop
+	return h.executor.startInternal, h.executor.stopInternal
 }
 
 // NewExecutor creates a new Xray executor.
@@ -610,6 +603,14 @@ func (e *Executor) generateDefaultConfig() error {
 // 3. Ensure config exists
 // 4. Start the process
 func (e *Executor) Start() error {
+	if e.userMgr == nil {
+		return errs.New(errs.ErrUserManagerRequired,
+			"usermanager is required to start container; call SetUserManager before Start")
+	}
+	return e.BaseContainer.Start()
+}
+
+func (e *Executor) startInternal() error {
 	// Step 0: Check usermanager is set (required for user management)
 	if e.userMgr == nil {
 		return errs.New(errs.ErrUserManagerRequired,
@@ -648,7 +649,9 @@ func (e *Executor) Start() error {
 	}()
 
 	// Step 2: Ensure binary exists
-	if err := e.EnsureBinary(context.Background()); err != nil {
+	dlCtx, dlCancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer dlCancel()
+	if err := e.EnsureBinary(dlCtx); err != nil {
 		return fmt.Errorf("binary check failed: %w", err)
 	}
 
@@ -672,32 +675,42 @@ func (e *Executor) Start() error {
 
 // Reload triggers config reload via restart and restores persisted inbounds.
 func (e *Executor) Reload() error {
-	if err := e.BaseContainer.Restart(); err != nil {
-		return err
-	}
-	e.waitForAPIReadyBeforeRestore()
-	return e.Restore(context.Background())
+	return e.Restart()
 }
 
 // IsRunning checks if the Xray process is running.
 // This is needed to satisfy ProcessController interface used by Updater.
 func (e *Executor) IsRunning() bool {
-	return e.Runner.IsRunning()
+	return e != nil && e.Runner != nil && e.Runner.IsRunning()
 }
 
-// State returns the container's runtime state based on whether the xray process is running.
+// State returns the container's runtime state reconciled with live runner status.
 func (e *Executor) State() container.ContainerState {
-	if e.Runner != nil && e.Runner.IsRunning() {
-		return container.ContainerStateRunning
+	st := e.BaseContainer.State()
+	if st == container.ContainerStateRunning && (e.Runner == nil || !e.Runner.IsRunning()) {
+		return container.ContainerStateStopped
 	}
-	return container.ContainerStateStopped
+	return st
 }
 
-// Stop stops the Xray process directly (for Updater).
+// Stop stops the Xray container via BaseContainer lifecycle management.
 func (e *Executor) Stop() error {
+	if err := e.BaseContainer.Stop(); err != nil {
+		return err
+	}
+	if e.Runner != nil && e.Runner.IsRunning() {
+		return e.stopInternal()
+	}
+	return nil
+}
+
+func (e *Executor) stopInternal() error {
 	// Stop background loops before stopping the process.
 	e.stopReconcileLoop()
 	e.stopUserEventHandler()
+	if e.Runner == nil {
+		return nil
+	}
 	return e.Runner.Stop()
 }
 
@@ -727,7 +740,12 @@ func (e *Executor) Close() {
 // Restart restarts the Xray process directly (for Container interface)
 // and replays persisted inbounds and chain routing state.
 func (e *Executor) Restart() error {
-	if err := e.Runner.Restart(); err != nil {
+	if e.BaseContainer.State() == container.ContainerStateStopped && e.Runner != nil && e.Runner.IsRunning() {
+		if err := e.stopInternal(); err != nil {
+			return err
+		}
+	}
+	if err := e.BaseContainer.Restart(); err != nil {
 		return err
 	}
 	e.waitForAPIReadyBeforeRestore()
@@ -802,12 +820,12 @@ func (e *Executor) GRPCAddress() string {
 // Version returns the Xray version.
 // This is xray-specific as different proxies have different version commands.
 func (e *Executor) Version() string {
-	if !e.BaseContainer.IsRunning() {
+	if !e.IsRunning() {
 		return ""
 	}
 	cmd := exec.Command(e.config.BinaryPath, "version")
 	out, _ := cmd.Output()
-	return string(out)
+	return strings.TrimSpace(string(out))
 }
 
 // Update updates the Xray binary.
@@ -2082,7 +2100,7 @@ func (in *XrayInbound) Extra() map[string]interface{} {
 
 func isSensitiveXrayExtraKey(key string) bool {
 	switch key {
-	case "reality_private_key", "chain_uri", "chain_outbound_uri":
+	case "reality_private_key", "reality_mldsa65_seed", "chain_uri", "chain_outbound_uri":
 		return true
 	default:
 		return false
@@ -2143,7 +2161,82 @@ func deepCloneAny(v any) any {
 	case []byte:
 		return slices.Clone(val)
 	default:
-		return v
+		rv := reflect.ValueOf(v)
+		if !rv.IsValid() {
+			return v
+		}
+		switch rv.Kind() {
+		case reflect.Slice, reflect.Map, reflect.Ptr, reflect.Struct:
+			return deepCloneReflectValue(rv).Interface()
+		default:
+			return v
+		}
+	}
+}
+
+func deepCloneReflectValue(rv reflect.Value) reflect.Value {
+	if !rv.IsValid() {
+		return rv
+	}
+	switch rv.Kind() {
+	case reflect.Interface:
+		if rv.IsNil() {
+			return rv
+		}
+		cloned := deepCloneAny(rv.Elem().Interface())
+		if cloned == nil {
+			return reflect.Zero(rv.Type())
+		}
+		cv := reflect.ValueOf(cloned)
+		if cv.Type().AssignableTo(rv.Type()) {
+			return cv
+		}
+		return rv
+	case reflect.Slice:
+		if rv.IsNil() {
+			return rv
+		}
+		cloned := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			cloned.Index(i).Set(deepCloneReflectValue(rv.Index(i)))
+		}
+		return cloned
+	case reflect.Map:
+		if rv.IsNil() {
+			return rv
+		}
+		cloned := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			k := iter.Key()
+			if k.Kind() == reflect.String && isSensitiveXrayExtraKey(k.String()) {
+				continue
+			}
+			cloned.SetMapIndex(k, deepCloneReflectValue(iter.Value()))
+		}
+		return cloned
+	case reflect.Ptr:
+		if rv.IsNil() {
+			return rv
+		}
+		ptr := reflect.New(rv.Type().Elem())
+		ptr.Elem().Set(deepCloneReflectValue(rv.Elem()))
+		return ptr
+	case reflect.Struct:
+		cloned := reflect.New(rv.Type()).Elem()
+		cloned.Set(rv)
+		for i := 0; i < rv.NumField(); i++ {
+			if !rv.Type().Field(i).IsExported() {
+				continue
+			}
+			fv := deepCloneReflectValue(rv.Field(i))
+			if fv.IsValid() && fv.Type().AssignableTo(cloned.Field(i).Type()) {
+				cloned.Field(i).Set(fv)
+			}
+		}
+		return cloned
+	default:
+		return rv
 	}
 }
 
@@ -2152,10 +2245,14 @@ func (in *XrayInbound) ToNative() ([]byte, error) {
 	if len(in.nativeJSON) > 0 {
 		return slices.Clone(in.nativeJSON), nil
 	}
+	proto := in.protocol.String()
+	if in.protocol == contracts.ProtocolSOCKS5 {
+		proto = "socks"
+	}
 	// Generate from config
 	return json.Marshal(map[string]interface{}{
 		"tag":      in.tag,
-		"protocol": in.protocol.String(),
+		"protocol": proto,
 		"port":     in.port,
 		"listen":   in.listenAddr,
 	})
@@ -3691,18 +3788,14 @@ func (e *Executor) Restore(ctx context.Context) error {
 			if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
 				log.Error("[Restore] failed to replay chain outbound",
 					"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", err)
-				for _, f := range tempCertFiles {
-					_ = os.Remove(f)
-				}
+				cleanupTempCertFiles(tempCertFiles)
 				restoreErrs = append(restoreErrs, fmt.Errorf("restore chain outbound %s: %w", rec.Tag, err))
 				continue
 			}
 			if err := cli.AddRule(ctx, rTag, rec.Tag, outTag); err != nil {
 				log.Error("[Restore] failed to replay chain rule", "inbound", rec.Tag, "ruleTag", rTag, "err", err)
 				_ = cli.RemoveOutbound(ctx, outTag)
-				for _, f := range tempCertFiles {
-					_ = os.Remove(f)
-				}
+				cleanupTempCertFiles(tempCertFiles)
 				restoreErrs = append(restoreErrs, fmt.Errorf("restore chain rule %s: %w", rec.Tag, err))
 				continue
 			}
@@ -3721,9 +3814,7 @@ func (e *Executor) Restore(ctx context.Context) error {
 				_ = cli.RemoveRule(ctx, rTag)
 				_ = cli.RemoveOutbound(ctx, outTag)
 			}
-			for _, f := range tempCertFiles {
-				_ = os.Remove(f)
-			}
+			cleanupTempCertFiles(tempCertFiles)
 			restoreErrs = append(restoreErrs, fmt.Errorf("restore inbound %s: %w", rec.Tag, err))
 			continue
 		}
@@ -3758,11 +3849,7 @@ func (e *Executor) Restore(ctx context.Context) error {
 		if err := inb.ReleaseAllUserPorts(); err != nil {
 			log.Warn("[Restore] failed to release forward rules for stale inbound", "inbound", inb.Tag(), "err", err)
 		}
-		for _, f := range inb.tempCertFiles {
-			if f != "" {
-				_ = os.Remove(f)
-			}
-		}
+		cleanupTempCertFiles(inb.tempCertFiles)
 		// Only release the port claim when the record no longer exists in DB and
 		// no surviving inbound uses the port; persisted-but-skipped records retain
 		// their port claim so forward rules cannot hijack it before next restore.
@@ -3780,6 +3867,14 @@ func (e *Executor) Restore(ctx context.Context) error {
 	e.reconcileUsers()
 
 	return errors.Join(restoreErrs...)
+}
+
+func cleanupTempCertFiles(files []string) {
+	for _, f := range files {
+		if f != "" {
+			_ = os.Remove(f)
+		}
+	}
 }
 
 // syncInboundsFromXrayLocked queries the running xray process via gRPC to discover

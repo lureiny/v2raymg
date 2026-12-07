@@ -206,6 +206,57 @@ func (i *HysteriaInbound) ListenAddr() string {
 	return "127.0.0.1"
 }
 
+// SetTag updates the inbound tag and keeps the embedded DefaultInbound synced.
+func (i *HysteriaInbound) SetTag(tag string) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.tag = tag
+	if i.DefaultInbound != nil {
+		i.DefaultInbound.SetTag(tag)
+	}
+}
+
+// SetProtocol updates the inbound protocol and keeps the embedded DefaultInbound synced.
+func (i *HysteriaInbound) SetProtocol(protocol contracts.Protocol) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.protocol = protocol
+	if i.DefaultInbound != nil {
+		i.DefaultInbound.SetProtocol(protocol)
+	}
+}
+
+// SetPort updates the loopback listen port and keeps the embedded DefaultInbound synced.
+func (i *HysteriaInbound) SetPort(port uint32) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.port = port
+	if i.DefaultInbound != nil {
+		i.DefaultInbound.SetPort(port)
+	}
+}
+
+// SetListenAddr keeps runtime ListenAddr() locked to "127.0.0.1".
+func (i *HysteriaInbound) SetListenAddr(_ string) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.DefaultInbound != nil {
+		i.DefaultInbound.SetListenAddr("127.0.0.1")
+	}
+}
+
 // Transport implements inbound.TransportSecurityProvider.
 func (i *HysteriaInbound) Transport() contracts.Transport {
 	return contracts.TransportQUIC

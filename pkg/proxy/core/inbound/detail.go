@@ -172,9 +172,9 @@ func SanitizeDetailJSONForMCP(rawJSON string) string {
 	case nil:
 		return "null"
 	case map[string]any:
-		sanitized = sanitizeMapForMCP(v, false)
+		sanitized = sanitizeMapForMCP(v, sanitizeContext{})
 	case []any:
-		sanitized = sanitizeSliceForMCP(v, false, false)
+		sanitized = sanitizeSliceForMCP(v, sanitizeContext{}, false)
 	default:
 		return redactedPlaceholder
 	}
@@ -368,10 +368,40 @@ func stringFromMap(m map[string]any, key string) string {
 	return ""
 }
 
-func sanitizeMapForMCP(m map[string]any, inEntry bool) map[string]any {
+type sanitizeContext struct {
+	inEntry        bool
+	inCert         bool
+	inQuicSettings bool
+	inKcpSettings  bool
+	inSettings     bool
+	inAccount      bool
+	inExtensions   bool
+}
+
+func sanitizeMapForMCP(m map[string]any, ctx sanitizeContext) map[string]any {
+	var hasCertField, hasUserField, hasPassField bool
+	for k := range m {
+		switch normalizeSecretKey(k) {
+		case "certificate", "certificatefile":
+			hasCertField = true
+		case "user", "username":
+			hasUserField = true
+		case "pass":
+			hasPassField = true
+		}
+	}
+
+	certCtx := ctx.inCert || hasCertField
+	accountCtx := ctx.inAccount || (hasUserField && hasPassField)
+
 	out := make(map[string]any, len(m))
 	for k, v := range m {
-		if isSensitiveCredentialKey(k) || (inEntry && strings.EqualFold(k, "id")) {
+		norm := normalizeSecretKey(k)
+		if isSensitiveCredentialKey(norm) ||
+			(ctx.inEntry && norm == "id") ||
+			((certCtx || ctx.inQuicSettings) && norm == "key") ||
+			((ctx.inKcpSettings || ctx.inExtensions) && norm == "seed") ||
+			(accountCtx && norm == "pass") {
 			if isEmptyJSONValue(v) {
 				out[k] = cloneJSONValue(v)
 			} else {
@@ -379,33 +409,98 @@ func sanitizeMapForMCP(m map[string]any, inEntry bool) map[string]any {
 			}
 			continue
 		}
-		if strings.EqualFold(k, "clients") {
+
+		switch norm {
+		case "clients":
 			switch typed := v.(type) {
 			case []any:
-				out[k] = sanitizeSliceForMCP(typed, true, false)
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inEntry: true, inExtensions: ctx.inExtensions}, false)
 			case map[string]any:
-				out[k] = sanitizeMapForMCP(typed, false)
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inExtensions: ctx.inExtensions})
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "users":
+			switch typed := v.(type) {
+			case map[string]any:
+				out[k] = sanitizeUsersMapForMCP(typed, ctx.inExtensions)
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inEntry: true, inExtensions: ctx.inExtensions}, true)
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "certificates":
+			switch typed := v.(type) {
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inCert: true, inExtensions: ctx.inExtensions}, false)
+			case map[string]any:
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inCert: true, inExtensions: ctx.inExtensions})
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "quicsettings":
+			switch typed := v.(type) {
+			case map[string]any:
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inQuicSettings: true, inExtensions: ctx.inExtensions})
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inQuicSettings: true, inExtensions: ctx.inExtensions}, false)
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "kcpsettings":
+			switch typed := v.(type) {
+			case map[string]any:
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inKcpSettings: true, inExtensions: ctx.inExtensions})
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inKcpSettings: true, inExtensions: ctx.inExtensions}, false)
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "settings":
+			switch typed := v.(type) {
+			case map[string]any:
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inSettings: true, inExtensions: ctx.inExtensions})
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inSettings: true, inExtensions: ctx.inExtensions}, false)
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "accounts":
+			if ctx.inSettings {
+				switch typed := v.(type) {
+				case []any:
+					out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inAccount: true, inExtensions: ctx.inExtensions}, false)
+				case map[string]any:
+					out[k] = sanitizeMapForMCP(typed, sanitizeContext{inAccount: true, inExtensions: ctx.inExtensions})
+				default:
+					out[k] = cloneJSONValue(v)
+				}
+				continue
+			}
+		case "extensions":
+			switch typed := v.(type) {
+			case map[string]any:
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inExtensions: true})
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inExtensions: true}, false)
 			default:
 				out[k] = cloneJSONValue(v)
 			}
 			continue
 		}
-		if strings.EqualFold(k, "users") {
-			switch typed := v.(type) {
-			case map[string]any:
-				out[k] = sanitizeUsersMapForMCP(typed)
-			case []any:
-				out[k] = sanitizeSliceForMCP(typed, true, true)
-			default:
-				out[k] = cloneJSONValue(v)
-			}
-			continue
-		}
+
+		childCtx := sanitizeContext{inExtensions: ctx.inExtensions}
 		switch typed := v.(type) {
 		case map[string]any:
-			out[k] = sanitizeMapForMCP(typed, false)
+			out[k] = sanitizeMapForMCP(typed, childCtx)
 		case []any:
-			out[k] = sanitizeSliceForMCP(typed, false, false)
+			out[k] = sanitizeSliceForMCP(typed, childCtx, false)
 		default:
 			out[k] = v
 		}
@@ -413,14 +508,14 @@ func sanitizeMapForMCP(m map[string]any, inEntry bool) map[string]any {
 	return out
 }
 
-func sanitizeUsersMapForMCP(m map[string]any) map[string]any {
+func sanitizeUsersMapForMCP(m map[string]any, inExtensions bool) map[string]any {
 	out := make(map[string]any, len(m))
 	for k, v := range m {
 		switch typed := v.(type) {
 		case map[string]any:
-			out[k] = sanitizeMapForMCP(typed, true)
+			out[k] = sanitizeMapForMCP(typed, sanitizeContext{inEntry: true, inExtensions: inExtensions})
 		case []any:
-			out[k] = sanitizeSliceForMCP(typed, true, true)
+			out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inEntry: true, inExtensions: inExtensions}, true)
 		default:
 			if isEmptyJSONValue(v) {
 				out[k] = v
@@ -432,14 +527,14 @@ func sanitizeUsersMapForMCP(m map[string]any) map[string]any {
 	return out
 }
 
-func sanitizeSliceForMCP(s []any, inEntry, redactScalars bool) []any {
+func sanitizeSliceForMCP(s []any, ctx sanitizeContext, redactScalars bool) []any {
 	out := make([]any, len(s))
 	for i, item := range s {
 		switch typed := item.(type) {
 		case map[string]any:
-			out[i] = sanitizeMapForMCP(typed, inEntry)
+			out[i] = sanitizeMapForMCP(typed, ctx)
 		case []any:
-			out[i] = sanitizeSliceForMCP(typed, inEntry, redactScalars)
+			out[i] = sanitizeSliceForMCP(typed, ctx, redactScalars)
 		default:
 			if redactScalars && !isEmptyJSONValue(item) {
 				out[i] = redactedPlaceholder
@@ -470,18 +565,38 @@ func cloneJSONValue(v any) any {
 	}
 }
 
-func isSensitiveCredentialKey(key string) bool {
-	switch strings.ToLower(key) {
+func normalizeSecretKey(key string) string {
+	lower := strings.ToLower(key)
+	if !strings.ContainsAny(lower, "_-") {
+		return lower
+	}
+	var b strings.Builder
+	b.Grow(len(lower))
+	for i := 0; i < len(lower); i++ {
+		c := lower[i]
+		if c == '_' || c == '-' {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func isSensitiveCredentialKey(normalizedKey string) bool {
+	switch normalizedKey {
 	case "password",
 		"psk",
 		"privatekey",
-		"private_key",
-		"obfs_password",
-		"obfs-password",
-		"traffic_stats_secret",
-		"auth_token",
-		"chain_uri",
-		"chain_outbound_uri",
+		"realityprivatekey",
+		"mldsa65seed",
+		"realitymldsa65seed",
+		"secretkey",
+		"echserverkeys",
+		"obfspassword",
+		"trafficstatssecret",
+		"authtoken",
+		"chainuri",
+		"chainoutbounduri",
 		"uuid":
 		return true
 	default:

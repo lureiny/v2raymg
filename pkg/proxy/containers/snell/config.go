@@ -3,7 +3,10 @@ package snell
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 )
 
 // SnellConfig holds configuration for the snell container.
@@ -14,6 +17,11 @@ type SnellConfig struct {
 	Port           int    `json:"port"`
 	PSK            string `json:"psk"`
 	Version        string `json:"version"`
+
+	explicitListen  bool
+	explicitPort    bool
+	explicitPSK     bool
+	explicitVersion bool
 }
 
 // Decode implements container.ContainerConfig.
@@ -23,35 +31,38 @@ func (c *SnellConfig) Decode(cfg map[string]any) error {
 	c.Listen = "127.0.0.1"
 	c.Port = 16160
 	c.Version = "v5.0.1"
+	c.explicitListen = false
+	c.explicitPort = false
+	c.explicitPSK = false
+	c.explicitVersion = false
 
-	if v, ok := cfg["binary_path"].(string); ok {
-		c.BinaryPath = v
+	if err := decodeOptionalPath(cfg, "binary_path", &c.BinaryPath); err != nil {
+		return err
 	}
-	if v, ok := cfg["config_file_path"].(string); ok {
-		c.ConfigFilePath = v
+	if err := decodeOptionalPath(cfg, "config_file_path", &c.ConfigFilePath); err != nil {
+		return err
 	}
-	if v, ok := cfg["listen"].(string); ok {
+	if v, ok := cfg["listen"].(string); ok && v != "" {
 		c.Listen = v
+		c.explicitListen = true
 	}
-	var port int
-	switch v := cfg["port"].(type) {
-	case int:
-		port = v
-	case int64:
-		port = int(v)
-	case uint64:
-		port = int(v)
-	case float64:
-		port = int(v)
+	port, hasPort, err := decodeOptionalPort(cfg, "port")
+	if err != nil {
+		return err
 	}
-	if port > 0 {
+	if hasPort {
 		c.Port = port
+		c.explicitPort = true
 	}
-	if v, ok := cfg["psk"].(string); ok {
+	if v, ok := cfg["psk"].(string); ok && v != "" {
 		c.PSK = v
+		if v != "auto" {
+			c.explicitPSK = true
+		}
 	}
-	if v, ok := cfg["version"].(string); ok {
+	if v, ok := cfg["version"].(string); ok && v != "" {
 		c.Version = v
+		c.explicitVersion = true
 	}
 
 	if c.PSK == "" || c.PSK == "auto" {
@@ -60,9 +71,92 @@ func (c *SnellConfig) Decode(cfg map[string]any) error {
 			return fmt.Errorf("snell: generate psk: %w", err)
 		}
 		c.PSK = psk
+		c.explicitPSK = false
 	}
 
 	return nil
+}
+
+func decodeOptionalPath(cfg map[string]any, key string, target *string) error {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("snell: %s must be a string", key)
+	}
+	if v == "" {
+		return nil
+	}
+	if strings.TrimSpace(v) == "" {
+		return fmt.Errorf("snell: %s must not be whitespace-only", key)
+	}
+	*target = v
+	return nil
+}
+
+func decodeOptionalPort(cfg map[string]any, key string) (int, bool, error) {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return 0, false, nil
+	}
+	port, err := parseStrictIntPort(key, raw)
+	if err != nil {
+		return 0, false, err
+	}
+	if port <= 0 {
+		return 0, false, nil
+	}
+	if port > 65535 {
+		return 0, false, fmt.Errorf("snell: %s %d out of range [1, 65535]", key, port)
+	}
+	return port, true, nil
+}
+
+func parseStrictIntPort(key string, raw any) (int, error) {
+	switch v := raw.(type) {
+	case int:
+		return v, nil
+	case int64:
+		if v > 65535 {
+			return 0, fmt.Errorf("snell: %s %d out of range [1, 65535]", key, v)
+		}
+		if v < 0 {
+			return -1, nil
+		}
+		return int(v), nil
+	case uint64:
+		if v > 65535 {
+			return 0, fmt.Errorf("snell: %s %d out of range [1, 65535]", key, v)
+		}
+		return int(v), nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, fmt.Errorf("snell: %s must be an integer, got %v", key, v)
+		}
+		if v > 65535 {
+			return 0, fmt.Errorf("snell: %s %v out of range [1, 65535]", key, v)
+		}
+		if v < 0 {
+			return -1, nil
+		}
+		return int(v), nil
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("snell: %s must be an integer: %w", key, err)
+		}
+		if n > 65535 {
+			return 0, fmt.Errorf("snell: %s %d out of range [1, 65535]", key, n)
+		}
+		if n < 0 {
+			return -1, nil
+		}
+		return int(n), nil
+	default:
+		return 0, fmt.Errorf("snell: %s must be an integer, got %T", key, raw)
+	}
 }
 
 // ManagementPorts returns the management ports used by snell (none).

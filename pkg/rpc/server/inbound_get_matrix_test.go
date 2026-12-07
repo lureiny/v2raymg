@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -607,4 +608,130 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 		assert.Equal(t, int32(902), rspList.GetCode())
 		assert.Contains(t, rspList.GetMsg(), inbound.ErrInboundToNativeNotImplemented.Error())
 	})
+}
+
+type trackingDeleteTagContainer struct {
+	captureContainer
+	deletedTags []string
+	deleteErr   error
+	tagUpdates  []string
+	tagErr      error
+}
+
+func (c *trackingDeleteTagContainer) RemoveInboundConfig(tag string) error {
+	c.deletedTags = append(c.deletedTags, tag)
+	return c.deleteErr
+}
+
+func (c *trackingDeleteTagContainer) SetInboundAccessTags(tag string, tags []string) error {
+	c.tagUpdates = append(c.tagUpdates, tag+":"+strings.Join(tags, ","))
+	return c.tagErr
+}
+
+func TestDeleteInboundByName_NormalizationAndEmptyRejection(t *testing.T) {
+	xray := &trackingDeleteTagContainer{captureContainer: captureContainer{kind: contracts.ContainerXray}}
+	hysteria := &trackingDeleteTagContainer{captureContainer: captureContainer{kind: contracts.ContainerHysteria}}
+	snell := &captureContainer{kind: contracts.ContainerSnell}
+
+	mgr := container.NewContainerMgr(nil, container.BuildOptions{})
+	mgr.SetForTest(contracts.ContainerXray, xray)
+	mgr.SetForTest(contracts.ContainerHysteria, hysteria)
+	mgr.SetForTest(contracts.ContainerSnell, snell)
+	srv := &EndNodeServer{containerMgr: mgr}
+
+	// Empty / whitespace-only container MUST be rejected with 601 and never default to xray.
+	for _, rawCT := range []string{"", "   "} {
+		rsp, err := srv.DeleteInboundByName(context.Background(), &proto.DeleteInboundByNameReq{
+			Container: rawCT,
+			Name:      "some-tag",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(601), rsp.GetCode(), "empty container %q must return 601", rawCT)
+		assert.Contains(t, rsp.GetMsg(), "container is required")
+		assert.Empty(t, xray.deletedTags, "empty container %q must not fall back to xray", rawCT)
+	}
+
+	// Missing name rejected with 601.
+	rspNoName, err := srv.DeleteInboundByName(context.Background(), &proto.DeleteInboundByNameReq{
+		Container: "xray",
+		Name:      "",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(601), rspNoName.GetCode())
+	assert.Contains(t, rspNoName.GetMsg(), "name is required")
+
+	// Normalized aliases ("hysteria2", " HYSTERIA ", " XRAY ") route to the canonical container.
+	for _, tc := range []struct {
+		rawCT string
+		name  string
+		want  *trackingDeleteTagContainer
+	}{
+		{"hysteria2", "hysteria-default", hysteria},
+		{" HYSTERIA ", "hysteria-default", hysteria},
+		{" XRAY ", "vless-1", xray},
+	} {
+		rsp, err := srv.DeleteInboundByName(context.Background(), &proto.DeleteInboundByNameReq{
+			Container: tc.rawCT,
+			Name:      tc.name,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, int32(0), rsp.GetCode(), "container %q failed: %s", tc.rawCT, rsp.GetMsg())
+	}
+	assert.Equal(t, []string{"hysteria-default", "hysteria-default"}, hysteria.deletedTags)
+	assert.Equal(t, []string{"vless-1"}, xray.deletedTags)
+
+	// Container RemoveInboundConfig failure returns 601 with "delete inbound failed".
+	hysteria.deleteErr = errors.New("not found")
+	rspErr, err := srv.DeleteInboundByName(context.Background(), &proto.DeleteInboundByNameReq{
+		Container: "hysteria2",
+		Name:      "missing",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(601), rspErr.GetCode())
+	assert.Contains(t, rspErr.GetMsg(), "delete inbound failed")
+
+	// Unknown container returns 601.
+	rspUnknown, err := srv.DeleteInboundByName(context.Background(), &proto.DeleteInboundByNameReq{
+		Container: "bogus",
+		Name:      "x",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(601), rspUnknown.GetCode())
+	assert.Contains(t, rspUnknown.GetMsg(), "not found")
+
+	// SetInboundAccessTags preserves 600 vs 601 and normalizes container aliases.
+	rspTagOK, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
+		Container:  "  HYSTERIA2 ",
+		Name:       "hysteria-default",
+		AccessTags: []string{"vip"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(0), rspTagOK.GetCode(), "msg=%s", rspTagOK.GetMsg())
+	assert.Equal(t, []string{"hysteria-default:vip"}, hysteria.tagUpdates)
+
+	rspUnsupported, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
+		Container:  "snell",
+		Name:       "snell-default",
+		AccessTags: []string{"vip"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(600), rspUnsupported.GetCode())
+
+	hysteria.tagErr = errors.New("store error")
+	rspTagErr, err := srv.SetInboundAccessTags(context.Background(), &proto.SetInboundAccessTagsReq{
+		Container:  "hysteria",
+		Name:       "hysteria-default",
+		AccessTags: []string{"vip"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(601), rspTagErr.GetCode())
+	assert.Contains(t, rspTagErr.GetMsg(), "set inbound access tags failed")
+
+	// getContainerByType normalizes whitespace/case/aliases while preserving "" -> xray.
+	gotHy, err := srv.getContainerByType(" HYSTERIA2 ")
+	require.NoError(t, err)
+	assert.Same(t, hysteria, gotHy)
+	gotDefault, err := srv.getContainerByType("   ")
+	require.NoError(t, err)
+	assert.Same(t, xray, gotDefault)
 }

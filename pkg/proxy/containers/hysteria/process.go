@@ -164,7 +164,7 @@ func (hc *HysteriaContainer) generateConfigFile(certFile, keyFile string) error 
 	if err := os.MkdirAll(filepath.Dir(hc.cfg.ConfigFilePath), 0755); err != nil {
 		return fmt.Errorf("hysteria: create config dir: %w", err)
 	}
-	if err := os.WriteFile(hc.cfg.ConfigFilePath, data, 0644); err != nil {
+	if err := os.WriteFile(hc.cfg.ConfigFilePath, data, 0600); err != nil {
 		return fmt.Errorf("hysteria: write config: %w", err)
 	}
 	return nil

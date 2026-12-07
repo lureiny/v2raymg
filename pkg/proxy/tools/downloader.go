@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 )
 
 // Downloader downloads files.
@@ -16,7 +17,7 @@ type Downloader struct {
 
 // NewDownloader creates a new downloader.
 func NewDownloader() *Downloader {
-	return &Downloader{HTTPClient: &http.Client{}}
+	return &Downloader{HTTPClient: &http.Client{Timeout: 5 * time.Minute}}
 }
 
 // DownloadToFile downloads a URL to a file.

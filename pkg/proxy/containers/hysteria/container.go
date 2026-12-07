@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
@@ -77,7 +78,8 @@ type HysteriaContainer struct {
 	session *lifecycleSession
 	// procMu serializes startProcess/stopProcess across generations so an
 	// interleaved Start/Stop can never leak an untracked process.
-	procMu sync.Mutex
+	procMu      sync.Mutex
+	startFailed atomic.Bool
 }
 
 var (
@@ -127,6 +129,8 @@ func (h *hysteriaHooks) GetRunFunc() (func() error, func() error) {
 		h.c.session = s
 		h.c.lifecycleMu.Unlock()
 
+		h.c.startFailed.Store(false)
+
 		// Start user event handler and periodic reconcile loop
 		h.c.startUserEventHandler(s)
 		h.c.startReconcileLoop()
@@ -135,7 +139,7 @@ func (h *hysteriaHooks) GetRunFunc() (func() error, func() error) {
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			h.c.waitForCertAndStart(s.ctx)
+			h.c.waitForCertAndStart(s)
 		}()
 
 		// NOTE: if this hook ever gains an error return path, it must
@@ -200,6 +204,12 @@ func WithHTTPPort(port int) HysteriaOption {
 		hc.httpPort = port
 	}
 }
+
+var (
+	downloadHysteriaBinary   = downloadHysteria
+	startHysteriaAfterUpdate = func(hc *HysteriaContainer) error { return hc.Start() }
+	certPollInterval         = 30 * time.Second
+)
 
 // NewHysteriaContainer creates a new HysteriaContainer from the given config.
 func NewHysteriaContainer(cfg HysteriaConfig, opts ...HysteriaOption) (*HysteriaContainer, error) {
@@ -294,7 +304,21 @@ func (hc *HysteriaContainer) State() container.ContainerState {
 	if hc.processUp() {
 		return container.ContainerStateRunning
 	}
+	if hc.startFailed.Load() {
+		return container.ContainerStateStopped
+	}
 	return container.ContainerStateStarting
+}
+
+// markTerminalStartFailed records a terminal startup failure (unless the owning
+// lifecycle session was already cancelled) and tears down any active per-user
+// UDP forward rules so no forwarding ports remain open for a failed listener.
+func (hc *HysteriaContainer) markTerminalStartFailed(ctx context.Context) {
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
+	hc.startFailed.Store(true)
+	hc.releaseAllForwardRules()
 }
 
 // waitForCertAndStart polls for certificate availability.
@@ -306,7 +330,8 @@ func (hc *HysteriaContainer) State() container.ContainerState {
 // once cancelled, and re-checks ctx before every startProcess call so a
 // concurrent Stop cannot be raced into leaving an orphan process behind
 // (the stop hook additionally waits for this goroutine before stopProcess).
-func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
+func (hc *HysteriaContainer) waitForCertAndStart(s *lifecycleSession) {
+	ctx := s.ctx
 	// Direct cert path configured — no polling needed, start immediately
 	if hc.cfg.CertFile != "" && hc.cfg.KeyFile != "" {
 		slog.Info("hysteria: using direct cert path, starting process",
@@ -316,12 +341,14 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 		}
 		if err := hc.startProcess(ctx); err != nil {
 			slog.Error("hysteria: start process failed", "err", err)
+			hc.markTerminalStartFailed(ctx)
 		}
 		return
 	}
 
 	if hc.certReader == nil && hc.certMgr == nil {
 		slog.Error("hysteria: no certificate source: certReader/certMgr not configured and cert_file/key_file not set")
+		hc.markTerminalStartFailed(ctx)
 		return
 	}
 
@@ -344,6 +371,7 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 		}
 		if err := hc.startProcess(ctx); err != nil {
 			slog.Error("hysteria: start process failed", "err", err)
+			hc.markTerminalStartFailed(ctx)
 		}
 		return
 	}
@@ -351,7 +379,9 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 	// Cert not found — trigger issuance in background (only if certMgr available)
 	slog.Info("hysteria: certificate not found, triggering issuance", "domain", hc.cfg.Domain)
 	if hc.certMgr != nil {
+		s.wg.Add(1)
 		go func(issueCtx context.Context) {
+			defer s.wg.Done()
 			if _, err := hc.certMgr.Issue(issueCtx, []string{hc.cfg.Domain}); err != nil {
 				slog.Warn("hysteria: certificate issuance failed", "domain", hc.cfg.Domain, "err", err)
 			} else {
@@ -362,9 +392,9 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 		slog.Warn("hysteria: certMgr not available, cannot trigger issuance; waiting for cert to appear", "domain", hc.cfg.Domain)
 	}
 
-	slog.Info("hysteria: waiting for certificate", "domain", hc.cfg.Domain, "interval", "30s")
+	slog.Info("hysteria: waiting for certificate", "domain", hc.cfg.Domain, "interval", certPollInterval.String())
 
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(certPollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -379,6 +409,7 @@ func (hc *HysteriaContainer) waitForCertAndStart(ctx context.Context) {
 				slog.Info("hysteria: certificate ready, starting process", "domain", hc.cfg.Domain)
 				if err := hc.startProcess(ctx); err != nil {
 					slog.Error("hysteria: start process failed", "err", err)
+					hc.markTerminalStartFailed(ctx)
 				}
 				return
 			}
@@ -459,7 +490,7 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 
 	// Download new version to a temp path
 	tmpBinary := binaryPath + ".new"
-	if err := downloadHysteria(ctx, targetVersion, tmpBinary); err != nil {
+	if err := downloadHysteriaBinary(ctx, targetVersion, tmpBinary); err != nil {
 		return nil, fmt.Errorf("hysteria: download update: %w", err)
 	}
 
@@ -491,14 +522,23 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 	}
 
 	hc.mu.Lock()
-	hc.cfg.Version = targetVersion
+	prevVersion := hc.cfg.Version
+	prevInboundVersion := ""
 	if hc.inbound != nil {
+		prevInboundVersion = hc.inbound.Version()
 		hc.inbound.SetVersion(targetVersion)
 	}
+	hc.cfg.Version = targetVersion
 	hc.mu.Unlock()
 
 	// Start new process
-	if err := hc.Start(); err != nil {
+	if err := startHysteriaAfterUpdate(hc); err != nil {
+		hc.mu.Lock()
+		hc.cfg.Version = prevVersion
+		if hc.inbound != nil {
+			hc.inbound.SetVersion(prevInboundVersion)
+		}
+		hc.mu.Unlock()
 		if hasBackup {
 			_ = os.Rename(backupPath, binaryPath)
 			_ = hc.Start()
@@ -509,6 +549,12 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 	if hasBackup {
 		os.Remove(backupPath)
 	}
+
+	hc.persistMu.Lock()
+	if err := hc.saveInboundConfig(); err != nil {
+		slog.Warn("hysteria: save inbound config after update failed", "err", err)
+	}
+	hc.persistMu.Unlock()
 
 	return &container.UpdateResult{
 		FromVersion: fromVersion,
@@ -799,6 +845,9 @@ func (hc *HysteriaContainer) handleUserEvent(event usermanager.UserEvent) {
 }
 
 func (hc *HysteriaContainer) ensureUserForwardRule(username string, user *contracts.User, checkedTags []string) {
+	if hc.startFailed.Load() {
+		return
+	}
 	hc.mu.Lock()
 	enabled := hc.inboundEnabled
 	_, exists := hc.addedUsers[username]
@@ -822,19 +871,20 @@ func (hc *HysteriaContainer) ensureUserForwardRule(username string, user *contra
 		return
 	}
 
-	// Re-check under mu in case RemoveInboundConfig or SetInboundAccessTags
-	// narrowed access while GetBindPort was running unlocked.
+	// Re-check under mu in case RemoveInboundConfig, SetInboundAccessTags,
+	// or a terminal start failure raced while GetBindPort was running unlocked.
 	hc.mu.Lock()
+	failedAfter := hc.startFailed.Load()
 	enabledAfter := hc.inboundEnabled
 	tagsAfter := cloneStringSlice(hc.accessTags)
-	if enabledAfter && stringSlicesEqual(checkedTags, tagsAfter) {
+	if !failedAfter && enabledAfter && stringSlicesEqual(checkedTags, tagsAfter) {
 		hc.addedUsers[username] = struct{}{}
 		hc.mu.Unlock()
 		return
 	}
 	hc.mu.Unlock()
 
-	if !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, tagsAfter) {
+	if failedAfter || !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, tagsAfter) {
 		if err := hc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
 			Username: username,
 			BindPort: port,
@@ -845,10 +895,19 @@ func (hc *HysteriaContainer) ensureUserForwardRule(username string, user *contra
 	}
 
 	hc.mu.Lock()
-	if hc.inboundEnabled {
+	failedNow := hc.startFailed.Load()
+	if !failedNow && hc.inboundEnabled {
 		hc.addedUsers[username] = struct{}{}
+		hc.mu.Unlock()
+		return
 	}
 	hc.mu.Unlock()
+	if err := hc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
+		Username: username,
+		BindPort: port,
+	}); err != nil {
+		slog.Error("hysteria: release port after concurrent start failure failed", "user", username, "err", err)
+	}
 }
 
 func (hc *HysteriaContainer) revokeUserForwardRule(username, reason string) {
@@ -1073,12 +1132,16 @@ func (hc *HysteriaContainer) Restore(ctx context.Context) error {
 // calls (GetBindPort / ReleaseBindPort / ListUsers /
 // GetUserPortByDstForCleanup) are invoked without hc.mu held.
 func (hc *HysteriaContainer) reconcileUsers() {
-	if hc.userMgr == nil {
+	if hc.userMgr == nil || hc.startFailed.Load() {
 		return
 	}
 
 	hc.reconcileMu.Lock()
 	defer hc.reconcileMu.Unlock()
+
+	if hc.startFailed.Load() {
+		return
+	}
 
 	users := hc.userMgr.ListUsers()
 
@@ -1150,6 +1213,9 @@ func (hc *HysteriaContainer) reconcileUsers() {
 	// Add users that are permitted but not yet tracked (only when inbound is enabled).
 	if enabled {
 		for _, user := range users {
+			if hc.startFailed.Load() {
+				break
+			}
 			if _, allowed := allowedSet[user.Username]; !allowed {
 				continue
 			}
@@ -1172,29 +1238,45 @@ func (hc *HysteriaContainer) reconcileUsers() {
 				continue
 			}
 			hc.mu.Lock()
+			failedAfter := hc.startFailed.Load()
 			enabledAfter := hc.inboundEnabled
 			tagsAfter := cloneStringSlice(hc.accessTags)
-			if enabledAfter && stringSlicesEqual(accessTags, tagsAfter) {
+			if !failedAfter && enabledAfter && stringSlicesEqual(accessTags, tagsAfter) {
 				hc.addedUsers[user.Username] = struct{}{}
 				hc.mu.Unlock()
 				continue
 			}
 			hc.mu.Unlock()
 
-			if !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, tagsAfter) {
+			if failedAfter || !enabledAfter || !hc.userMgr.CanUserAccessInbound(user, tagsAfter) {
 				if err := hc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
 					Username: user.Username,
 					BindPort: port,
 				}); err != nil {
 					slog.Warn("hysteria: reconcile release port after concurrent access change failed", "user", user.Username, "err", err)
 				}
+				if failedAfter {
+					break
+				}
 				continue
 			}
 			hc.mu.Lock()
-			if hc.inboundEnabled {
+			failedNow := hc.startFailed.Load()
+			if !failedNow && hc.inboundEnabled {
 				hc.addedUsers[user.Username] = struct{}{}
+				hc.mu.Unlock()
+			} else {
+				hc.mu.Unlock()
+				if err := hc.userMgr.ReleaseBindPort(usermanager.ReleaseBindPortRequest{
+					Username: user.Username,
+					BindPort: port,
+				}); err != nil {
+					slog.Warn("hysteria: reconcile release port after concurrent start failure failed", "user", user.Username, "err", err)
+				}
+				if failedNow {
+					break
+				}
 			}
-			hc.mu.Unlock()
 		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
@@ -21,7 +22,7 @@ func (m *ContainerMgr) GetInboundDetail(tag string, containerFilter contracts.Co
 		return nil, fmt.Errorf("container manager is nil")
 	}
 
-	if containerFilter != "" {
+	if strings.TrimSpace(string(containerFilter)) != "" {
 		ct := contracts.NormalizeContainerType(string(containerFilter))
 		c, ok := m.Get(ct)
 		if !ok || c == nil {
@@ -59,7 +60,7 @@ func (m *ContainerMgr) ListInboundDetails(containerFilter contracts.ContainerTyp
 	}
 
 	var targetTypes []contracts.ContainerType
-	if containerFilter != "" {
+	if strings.TrimSpace(string(containerFilter)) != "" {
 		ct := contracts.NormalizeContainerType(string(containerFilter))
 		c, ok := m.Get(ct)
 		if !ok || c == nil {

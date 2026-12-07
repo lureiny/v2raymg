@@ -27,15 +27,16 @@ const containerHandlerTestToken = "container-handler-test-secret-token-123"
 type containerTestFakeRPCServer struct {
 	proto.UnimplementedEndNodeAccessServer
 
-	mu             sync.Mutex
-	getReqs        []*proto.GetContainersReq
-	setReqs        []*proto.SetContainerEnabledReq
-	enabledInfos   []*proto.ContainerInfo
-	allInfos       []*proto.ContainerInfo
-	legacyInfos    []*proto.ContainerInfo // omits enabled/state to test backward compat
-	legacyNames    []string
-	setErr         string
-	setRespHandler func(*proto.SetContainerEnabledReq) *proto.SetContainerEnabledRsp
+	mu               sync.Mutex
+	getReqs          []*proto.GetContainersReq
+	setReqs          []*proto.SetContainerEnabledReq
+	enabledInfos     []*proto.ContainerInfo
+	allInfos         []*proto.ContainerInfo
+	legacyInfos      []*proto.ContainerInfo // omits enabled/state to test backward compat
+	legacyNames      []string
+	setErr           string
+	setUnimplemented bool
+	setRespHandler   func(*proto.SetContainerEnabledReq) *proto.SetContainerEnabledRsp
 }
 
 func (f *containerTestFakeRPCServer) GetContainers(_ context.Context, req *proto.GetContainersReq) (*proto.GetContainersRsp, error) {
@@ -72,13 +73,17 @@ func (f *containerTestFakeRPCServer) GetContainers(_ context.Context, req *proto
 	}, nil
 }
 
-func (f *containerTestFakeRPCServer) SetContainerEnabled(_ context.Context, req *proto.SetContainerEnabledReq) (*proto.SetContainerEnabledRsp, error) {
+func (f *containerTestFakeRPCServer) SetContainerEnabled(ctx context.Context, req *proto.SetContainerEnabledReq) (*proto.SetContainerEnabledRsp, error) {
 	f.mu.Lock()
 	f.setReqs = append(f.setReqs, req)
 	setErr := f.setErr
 	custom := f.setRespHandler
+	unimpl := f.setUnimplemented
 	f.mu.Unlock()
 
+	if unimpl {
+		return f.UnimplementedEndNodeAccessServer.SetContainerEnabled(ctx, req)
+	}
 	if custom != nil {
 		return custom(req), nil
 	}
@@ -270,12 +275,21 @@ func TestNodeContainersHandler_GET_IncludeDisabledAndLegacyCompat(t *testing.T) 
 			{Type: "snell", SupportsChain: false},
 		},
 	}
+	// nodeD simulates a legacy peer that leaves Containers empty while populating ContainerInfos without enabled/state.
+	nodeDSrv := &containerTestFakeRPCServer{
+		legacyNames: nil,
+		legacyInfos: []*proto.ContainerInfo{
+			{Type: "xray", SupportsChain: true},
+			{Type: "snell", SupportsChain: false},
+		},
+	}
 
 	nodeA := startContainerTestNode(t, "node-a", "id-node-a", nodeASrv)
 	nodeB := startContainerTestNode(t, "node-b", "id-node-b", nodeBSrv)
 	nodeC := startContainerTestNode(t, "node-c", "id-node-c", nodeCSrv)
+	nodeD := startContainerTestNode(t, "node-d", "id-node-d", nodeDSrv)
 
-	s, ts := setupContainerHandlerTestServer(t, "node-a", []*cluster.Node{nodeA, nodeB, nodeC}, false)
+	s, ts := setupContainerHandlerTestServer(t, "node-a", []*cluster.Node{nodeA, nodeB, nodeC, nodeD}, false)
 	adminHdr := map[string]string{"X-Token": s.token}
 
 	t.Run("default include_disabled=false returns enabled-only", func(t *testing.T) {
@@ -303,6 +317,12 @@ func TestNodeContainersHandler_GET_IncludeDisabledAndLegacyCompat(t *testing.T) 
 		// Legacy nodeC details should infer Enabled=true from Containers
 		if len(parsed.Details["node-c"]) != 2 || !parsed.Details["node-c"][0].Enabled || !parsed.Details["node-c"][1].Enabled {
 			t.Fatalf("expected legacy node-c details Enabled=true inferred, got %+v", parsed.Details["node-c"])
+		}
+		if !reflect.DeepEqual(parsed.Nodes["node-d"], []string{"xray", "snell"}) {
+			t.Fatalf("unexpected legacy fallback nodes[node-d] with include_disabled=false: %+v", parsed.Nodes["node-d"])
+		}
+		if len(parsed.Details["node-d"]) != 2 || !parsed.Details["node-d"][0].Enabled || !parsed.Details["node-d"][1].Enabled {
+			t.Fatalf("expected legacy node-d details Enabled=true inferred, got %+v", parsed.Details["node-d"])
 		}
 		if len(parsed.Details["node-a"]) != 1 || parsed.Details["node-a"][0].State != "running" || parsed.Details["node-a"][0].Version != "26.2" {
 			t.Fatalf("unexpected node-a details: %+v", parsed.Details["node-a"])
@@ -336,6 +356,13 @@ func TestNodeContainersHandler_GET_IncludeDisabledAndLegacyCompat(t *testing.T) 
 		}
 		if len(parsed.Details["node-b"]) != 1 || parsed.Details["node-b"][0].Enabled || parsed.Details["node-b"][0].State != "disabled" {
 			t.Fatalf("unexpected node-b disabled detail: %+v", parsed.Details["node-b"])
+		}
+		// Legacy node-d fallback must stay consistent between include_disabled=false and include_disabled=true.
+		if !reflect.DeepEqual(parsed.Nodes["node-d"], []string{"xray", "snell"}) {
+			t.Fatalf("unexpected legacy fallback nodes[node-d] with include_disabled=true: %+v", parsed.Nodes["node-d"])
+		}
+		if len(parsed.Details["node-d"]) != 2 || !parsed.Details["node-d"][0].Enabled || !parsed.Details["node-d"][1].Enabled {
+			t.Fatalf("expected legacy node-d details Enabled=true with include_disabled=true, got %+v", parsed.Details["node-d"])
 		}
 	})
 }
@@ -469,6 +496,42 @@ func TestNodeContainersHandler_PUT_ValidationFanoutAndPartialFailure(t *testing.
 		})
 		if resp.StatusCode != http.StatusInternalServerError || !containsStr(string(body), "port 62789 conflict") {
 			t.Fatalf("expected 500 on total failure, got %d body=%s", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("unregistered remote peer returns 500 instead of silent 200", func(t *testing.T) {
+		unregNode := &cluster.Node{
+			Node:       &proto.Node{Name: "node-unreg", Host: "127.0.0.1", Port: 19999, NodeId: "id-unreg"},
+			CreateTime: time.Now().Unix(),
+		}
+		// Single unregistered target -> 500 error.
+		sUnreg, tsUnreg := setupContainerHandlerTestServer(t, "node-a", []*cluster.Node{unregNode}, false)
+		resp, body := doJSONReq(t, http.MethodPut, tsUnreg.URL+"/api/containers/mihomo", map[string]string{"X-Token": sUnreg.token}, map[string]any{
+			"target":  "node-unreg",
+			"enabled": false,
+		})
+		if resp.StatusCode != http.StatusInternalServerError || !containsStr(string(body), "node not registered with cluster yet") {
+			t.Fatalf("expected 500 for unregistered peer, got %d body=%s", resp.StatusCode, body)
+		}
+
+		// Multi-node target=all with one registered and one unregistered -> 200 with failed populated.
+		sMix, tsMix := setupContainerHandlerTestServer(t, "node-a", []*cluster.Node{nodeA, unregNode}, false)
+		respMix, bodyMix := doJSONReq(t, http.MethodPut, tsMix.URL+"/api/containers/mihomo", map[string]string{"X-Token": sMix.token}, map[string]any{
+			"target":  "all",
+			"enabled": false,
+		})
+		if respMix.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 on mixed partial failure, got %d body=%s", respMix.StatusCode, bodyMix)
+		}
+		var parsed SetContainerEnabledResp
+		if err := json.Unmarshal(bodyMix, &parsed); err != nil {
+			t.Fatalf("unmarshal mixed response: %v", err)
+		}
+		if _, ok := parsed.Nodes["node-a"]; !ok {
+			t.Fatalf("expected node-a in nodes, got %+v", parsed)
+		}
+		if parsed.Failed["node-unreg"] != "node not registered with cluster yet" {
+			t.Fatalf("expected node-unreg failure reason recorded, got %+v", parsed.Failed)
 		}
 	})
 
@@ -626,6 +689,62 @@ func TestNodeContainersHandler_MCPTools(t *testing.T) {
 		}
 		if !badRes.IsError || !containsStr(extractText(t, badRes), "only supported when enabled is true") {
 			t.Fatalf("expected IsError=true with config rejection, got isErr=%v text=%q", badRes.IsError, extractText(t, badRes))
+		}
+	})
+}
+
+func TestNodeContainersHandler_PUT_RollingUpgradeUnimplemented(t *testing.T) {
+	newSrv := &containerTestFakeRPCServer{}
+	oldSrv := &containerTestFakeRPCServer{setUnimplemented: true}
+
+	nodeNew := startContainerTestNode(t, "node-new", "id-node-new", newSrv)
+	nodeOld := startContainerTestNode(t, "node-old", "id-node-old", oldSrv)
+
+	s, ts := setupContainerHandlerTestServer(t, "node-new", []*cluster.Node{nodeNew, nodeOld}, false)
+	adminHdr := map[string]string{"X-Token": s.token}
+
+	t.Run("single target older server returning codes.Unimplemented fails with 500 and clear error", func(t *testing.T) {
+		for _, enabled := range []bool{true, false} {
+			resp, body := doJSONReq(t, http.MethodPut, ts.URL+"/api/containers/mihomo", adminHdr, map[string]any{
+				"target":  "node-old",
+				"enabled": enabled,
+			})
+			if resp.StatusCode != http.StatusInternalServerError {
+				t.Fatalf("enabled=%v expected 500, got %d body=%s", enabled, resp.StatusCode, body)
+			}
+			var errEnv struct {
+				Code int    `json:"code"`
+				Msg  string `json:"msg"`
+			}
+			if err := json.Unmarshal(body, &errEnv); err != nil {
+				t.Fatalf("unmarshal error body: %v (%s)", err, body)
+			}
+			if errEnv.Code != http.StatusInternalServerError ||
+				!containsStr(errEnv.Msg, "node-old") ||
+				!containsStr(errEnv.Msg, "Unimplemented") ||
+				!containsStr(errEnv.Msg, "SetContainerEnabled") {
+				t.Fatalf("unexpected 500 error envelope for Unimplemented: %+v", errEnv)
+			}
+		}
+	})
+
+	t.Run("mixed cluster partial success records older node in failed while upgraded node succeeds", func(t *testing.T) {
+		resp, body := doJSONReq(t, http.MethodPut, ts.URL+"/api/containers/mihomo", adminHdr, map[string]any{
+			"target":  "all",
+			"enabled": true,
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("expected 200 on mixed cluster rolling upgrade, got %d body=%s", resp.StatusCode, body)
+		}
+		var parsed SetContainerEnabledResp
+		if err := json.Unmarshal(body, &parsed); err != nil {
+			t.Fatalf("unmarshal mixed cluster response: %v (%s)", err, body)
+		}
+		if len(parsed.Nodes) != 1 || !parsed.Nodes["node-new"].Enabled || parsed.Nodes["node-new"].State != "running" || parsed.Nodes["node-new"].Type != "mihomo" {
+			t.Fatalf("expected node-new succeeded in nodes, got %+v", parsed)
+		}
+		if len(parsed.Failed) != 1 || !containsStr(parsed.Failed["node-old"], "Unimplemented") || !containsStr(parsed.Failed["node-old"], "SetContainerEnabled") {
+			t.Fatalf("expected node-old Unimplemented error in failed, got %+v", parsed.Failed)
 		}
 	})
 }

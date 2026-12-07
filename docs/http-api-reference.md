@@ -1,13 +1,13 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-12-06 (v6 - 新增动态容器启停 PUT /api/containers/:type 与 GET /api/containers?include_disabled=true)
+> 更新时间: 2026-12-07 (v8 - 补齐 CLI 对齐、滚动升级兼容、Hysteria 启动失败清理、AuthHysteria2 Fail-Closed 及端口/控制器校验规则)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
 
 - **框架**: Gin
 - **认证**: JWT Bearer Token + X-Token（向后兼容）
-- **架构**: Center/End Node 集群模式，HTTP Handler → RPC Client → End Node gRPC Server
+- **架构**: 去中心化对等集群模式（Peer-to-Peer End Node），HTTP Handler → RPC Client → Node gRPC Server
 - **AI 接入**: 内嵌 Stateless Streamable HTTP MCP Server（`/mcp`），与 HTTP 接口共享统一 `Endpoint[Req, Resp]` 执行抽象
 
 ---
@@ -50,7 +50,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 值 | 行为 |
 |----|------|
-| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbounds`、`GET /api/containers`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
+| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/containers`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
 | `all` | 所有可用节点 |
 | 节点名 / `node_id` | 指定节点 |
 
@@ -595,7 +595,9 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
   "node1": "{\"container\":\"mihomo\",\"tag\":\"chain-home-sh\",\"protocol\":\"shadowsocks\",\"port\":10001,\"listen_addr\":\"127.0.0.1\",\"transport\":\"tcp\",\"security\":\"none\",\"inbound_type\":\"chain\",\"access_tags\":[\"home-sh\"],\"remark\":\"SH-Home\",\"chain_protocol\":\"hysteria2\",\"chain_target\":\"sh-home.ddns.example:28443\",\"extensions\":{...},\"native\":{...}}"
 }
 ```
-> 注：每个节点的值为序列化的 JSON 字符串（指定 `src_tag` 时为单个 `Detail` 对象，未指定 `src_tag` 时为按 `(container, tag)` 升序排列的 `[]Detail` 数组，无匹配条目时为 `"[]"`）。为兼容 v2.10.2 之前的旧版节点，缺少 `"container"` 字段的单对象响应视为 `"xray"`。
+> 注：每个节点的值为序列化的 JSON 字符串（指定 `src_tag` 时为单个 `Detail` 对象，未指定 `src_tag` 时为按 `(container, tag)` 升序排列的 `[]Detail` 数组，无匹配条目时为 `"[]"`）。
+> - **旧版兼容与滚动升级**：为兼容 v2.10.2 之前的旧版节点，缺少 `"container"` 字段的单对象或数组元素均视为 `"xray"`。混合集群升级期间，若省略 `src_tag` 扇出请求到尚未升级至 `68465dc` 的旧节点并收到 RPC Code `901`（`inbound with tag() is not exist`），已升级节点仍正常通过 `200` 返回且仅记录失败节点错误日志；若目标全部为旧版节点则返回 `500`。
+> - **CLI 对应命令**：交互式 CLI 中可使用 `GetInbound -target <node|all> -src_tag <tag> -container <type>`。
 
 **`Detail` 字段说明:**
 
@@ -1034,7 +1036,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
-| `container` | string | **是** | 所属容器：`xray` \| `snell` \| `hysteria` \| `mihomo` |
+| `container` | string | **是** | 所属容器：`xray` \| `snell` \| `hysteria` \| `mihomo`（经 `NormalizeContainerType` 去空白、小写化并支持 `hysteria2` → `hysteria`） |
 | `name` | string | **是** | inbound tag/名称 |
 | `access_tags` | []string | 否 | 新的 Layer 2 标签数组（全量替换；传入 `[]` 或省略则清空全部标签，恢复对节点可见用户公开）。标签需匹配 `^[a-zA-Z0-9._-]{1,64}$` |
 
@@ -1062,7 +1064,8 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "name": "inbound-tag"
 }
 ```
-- `container` 和 `name` 必填
+- `container` 和 `name` 必填（`container` 经 `NormalizeContainerType` 归一化，支持 `hysteria2` → `hysteria`，**空串直接拒绝，绝不默认映射到 `xray`**）。
+- **Mode A 容器特殊语义（`snell` / `hysteria`）**：删除 `snell-default` / `hysteria-default` 不会停止容器进程，而是持久化 `inboundEnabled=false`（Fail-Closed）并拆除所有活跃用户的转发规则；该禁用状态跨进程重启及容器禁用/重新启用周期均保持 Fail-Closed，直至显式重建启用。
 
 **Response (200):**
 ```json
@@ -1204,9 +1207,10 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 ```
 - `details[].supports_chain`（bool）：标识该容器是否实现 `ChainCapable` 接口、可作为 `POST /api/inbound/fast` 中 `inbound_type="chain"` 的宿主容器（对不支持或未返回能力明细的旧版节点，`details` 可能省略对应条目）。
 - `details[].enabled`（bool）：当前是否启用。
-- `details[].state`（string，可选）：运行态（如 `"running"`、`"stopped"`、`"disabled"`）。
+- `details[].state`（string，可选）：运行态（如 `"running"`、`"starting"`、`"stopped"`、`"disabled"`；其中 `hysteria` 异步等待证书时呈 `"starting"`，终态启动失败会回落为 `"stopped"` 并释放已建 UDP 转发规则）。
 - `details[].version`（string，可选）：已加载容器二进制版本。
 - `details[].source`（string，可选）：当前生效状态来源（`"config"` / `"runtime"` / `"default"`）。
+- **CLI 对应命令**：交互式 CLI 中可使用 `ListContainers -target <node|all> [-include_disabled]`。
 
 ---
 
@@ -1216,12 +1220,22 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 **Path:** `:type` - 容器类型（如 `xray`、`mihomo`、`hysteria`、`hysteria2`、`snell` 等；`hysteria2` 自动归一化为 `hysteria`）
 
-**Request:**
+**Request（禁用示例）:**
 ```json
 {
   "target": "节点名",
-  "enabled": false,
-  "config": {}
+  "enabled": false
+}
+```
+
+**Request（启用并携带安全配置覆盖示例）:**
+```json
+{
+  "target": "节点名",
+  "enabled": true,
+  "config": {
+    "port": 16161
+  }
 }
 ```
 
@@ -1229,11 +1243,12 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 |------|------|------|------|
 | `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
 | `enabled` | bool | **是** | `true` 启用并启动容器；`false` 停用并挂起转发（缺失或为 `null` 返回 `400`） |
-| `config` | object | 否 | 可选容器配置覆盖（仅允许在 `enabled: true` 且容器当前未启用时传入；`enabled: false` 时传入非空 `config` 返回 `400`） |
+| `config` | object | 否 | 可选容器配置覆盖（仅允许在 `enabled: true` 且容器当前未启用时传入；`enabled: false` 时传入非空 `config` 返回 `400`，空 `{}` 等同未传）。安全与校验限制：<br>1. 递归禁止（不区分大小写）设置受限路径/文件键 `binary_path`、`config_file`、`config_file_path`、`data_dir`、`cert_file`、`key_file`，命中将由节点拒绝（Code `601`）；<br>2. 端口字段（`port`/`grpc_port`/`traffic_stats_port`）必须为整数且不超过 `65535`（`hysteria` 额外拒绝 `< 0`，仅 `0` 保留默认）；<br>3. `mihomo` 若将 `external_controller` 绑定到非环回地址，必须同时提供非空 `secret` |
 
 **行为说明:**
 - **禁用（`enabled: false`）**：先将禁用状态持久化至 SQLite `container_states`（Fail-Closed），再停止容器进程、通过无损挂起摘除该容器下活跃用户的 Forward 规则并释放内存 `BindPorts`（**保留持久化 inbound 与用户 `PortMappings`**），同时回收容器后台订阅/goroutine。
-- **启用（`enabled: true`）**：保留预声明管理端口与固定/持久化入站端口不冲突后实例化、启动并恢复全部持久化 inbound，用户自动取回禁用前相同的 Forward 端口。对已启用容器再次调用 `enabled: true`（不带 `config`）幂等返回当前状态且不重启。
+- **启用（`enabled: true`）**：校验 `config` 不含受限键并保留预声明管理端口与固定/持久化入站端口不冲突后实例化、启动并恢复全部持久化 inbound，用户自动取回禁用前相同的 Forward 端口。对已启用容器再次调用 `enabled: true`（不带 `config`）幂等返回当前状态且不重启。
+- **CLI 对应命令**：交互式 CLI 中可使用 `SetContainerEnabled -target <node> -container <type> -enabled <true|false> [-config '{"port":16161}']`。
 
 **Response (200):**
 ```json
@@ -1250,11 +1265,11 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "failed": {}
 }
 ```
-> 若多节点请求中部分成功、部分失败，仍返回 `200` 并在 `nodes` / `failed` 中分别返回结果；若全部目标节点失败则返回 `500`；无可用节点返回 `502`。
+> **集群部分失败与滚动升级说明**：多节点请求中若部分节点失败（含尚未完成集群双向注册的节点记为 `"node not registered with cluster yet"`，或尚未升级至 `9908e2e` 的旧节点返回 gRPC `Unimplemented`），仍返回 `200` 并在 `nodes` / `failed` 中分别返回；若全部目标节点失败（含全部未注册或全部旧版本不支持）则返回 `500`（不会静默返回 `200 {"nodes":{},"failed":{}}`）；无可用节点返回 `502`。
 
 **Error:**
 - `400` `"container type is required"` / `"enabled is required"` / `"config is only supported when enabled is true"`
-- `500` 全部目标节点执行失败（如未知容器、端口冲突、非法配置或启用中传 `config`）
+- `500` 全部目标节点执行失败（如未知容器、端口冲突、传入受限键或非法配置、启用中传 `config`、或目标节点尚未完成集群注册）
 - `502` `"no available node"`
 
 ---
@@ -1489,7 +1504,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 - 成功: `200 {"ok": true, "id": "用户名"}`
 - 失败: `403 {"ok": false}`
 
-> **两层 Tag 门控与 Fail-Closed**：本地鉴权会同步校验 Layer 1（节点组）与 Layer 2（`hysteria-default` 的 `access_tags` ↔ 用户 `inbound_tags`）。若 `hysteria-default` 已禁用、元数据不可用或用户缺少匹配标签，一律 Fail-Closed 返回 `403 {"ok": false}`。
+> **两层 Tag 门控与 Fail-Closed**：当节点已装配 `ContainerMgr` 时，鉴权会强制检查 `hysteria` 容器已启用且实现 `InboundMetaProvider`、`hysteria-default`（或活跃入站）未被禁用，并校验用户的 Layer 1（节点组）与 Layer 2（`access_tags` ↔ 用户 `inbound_tags`）。任一条件不满足均 Fail-Closed 返回 `403 {"ok": false}`。
 
 ---
 
@@ -1517,7 +1532,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
 - **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 34 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
-- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。详见 [mcp-guide.md](mcp-guide.md)。
+- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
 
@@ -1579,5 +1594,5 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/gateway_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
 | 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |
-| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go` |
+| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_containers.go` |
 | Proto 定义 | `pkg/rpc/proto/rpc_server.proto` |

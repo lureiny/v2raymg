@@ -1228,3 +1228,51 @@ func assertXrayMCPSecretsRedacted(t *testing.T, mcpObj map[string]any, proto con
 	}
 	_ = proto
 }
+
+func TestXrayExtra_SensitiveKeysDeepCloneAndToNativeSOCKS5(t *testing.T) {
+	assert.True(t, isSensitiveXrayExtraKey("reality_mldsa65_seed"))
+	assert.True(t, isSensitiveXrayExtraKey("reality_private_key"))
+	assert.True(t, isSensitiveXrayExtraKey("chain_uri"))
+	assert.True(t, isSensitiveXrayExtraKey("chain_outbound_uri"))
+
+	srcExtra := map[string]any{
+		"reality_mldsa65_seed": "secret-seed",
+		"reality_private_key":  "secret-priv",
+		"public_key":           "pub-key",
+		"nested": map[string]any{
+			"reality_mldsa65_seed": "nested-secret",
+			"sni":                  "example.com",
+		},
+	}
+	clonedExtra := cloneExtraMap(srcExtra)
+	assert.NotContains(t, clonedExtra, "reality_mldsa65_seed")
+	assert.NotContains(t, clonedExtra, "reality_private_key")
+	assert.Equal(t, "pub-key", clonedExtra["public_key"])
+	nestedMap, ok := clonedExtra["nested"].(map[string]any)
+	require.True(t, ok)
+	assert.NotContains(t, nestedMap, "reality_mldsa65_seed")
+	assert.Equal(t, "example.com", nestedMap["sni"])
+
+	origFallbacks := []FallbackSpec{
+		{Name: "fb1", Type: "tcp", Dest: "127.0.0.1:8080", Xver: 1},
+	}
+	clonedAny := deepCloneAny(origFallbacks)
+	clonedFallbacks, ok := clonedAny.([]FallbackSpec)
+	require.True(t, ok)
+	require.Len(t, clonedFallbacks, 1)
+	clonedFallbacks[0].Dest = "127.0.0.1:9999"
+	assert.Equal(t, "127.0.0.1:8080", origFallbacks[0].Dest, "deepCloneAny must not alias []FallbackSpec backing array")
+
+	inb := &XrayInbound{
+		tag:        "socks-test",
+		protocol:   contracts.ProtocolSOCKS5,
+		port:       1080,
+		listenAddr: "127.0.0.1",
+	}
+	raw, err := inb.ToNative()
+	require.NoError(t, err)
+	var decoded map[string]any
+	require.NoError(t, json.Unmarshal(raw, &decoded))
+	assert.Equal(t, "socks", decoded["protocol"])
+	assert.Equal(t, "socks-test", decoded["tag"])
+}

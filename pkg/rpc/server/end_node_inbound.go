@@ -47,16 +47,17 @@ func (s *EndNodeServer) getXrayContainer() (container.Container, error) {
 
 // getContainerByType looks up a registered container by type string.
 // Empty string defaults to xray for backward compatibility with older callers
-// that omit container_type. "hysteria2" is normalized to hysteria (legacy alias).
+// that omit container_type. Container names are normalized via
+// contracts.NormalizeContainerType (including "hysteria2" -> "hysteria").
 // Any other value is passed through to the ContainerMgr; unknown or unregistered
 // types surface as "container not found or not enabled".
 func (s *EndNodeServer) getContainerByType(containerType string) (container.Container, error) {
-	ct := contracts.ContainerType(containerType)
-	switch ct {
-	case "":
+	ct := contracts.NormalizeContainerType(containerType)
+	if ct == "" {
 		ct = contracts.ContainerXray
-	case "hysteria2":
-		ct = contracts.ContainerHysteria
+	}
+	if s == nil || s.containerMgr == nil {
+		return nil, fmt.Errorf("container %q (resolved from %q) not found or not enabled", ct, containerType)
 	}
 	c, ok := s.containerMgr.Get(ct)
 	if !ok {
@@ -219,154 +220,182 @@ func (s *EndNodeServer) SetGatewayModel(ctx context.Context, setGatewayModelReq 
 func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *proto.FastAddInboundReq) (*proto.FastAddInboundRsp, error) {
 	fastAddInboundRsp := &proto.FastAddInboundRsp{Code: 0}
 
-	c, err := s.getContainerByType(fastAddInboundReq.GetContainerType())
-	if err != nil {
+	rawContainerType := fastAddInboundReq.GetContainerType()
+	ct := contracts.NormalizeContainerType(rawContainerType)
+	if ct == "" {
+		ct = contracts.ContainerXray
+	}
+	if s == nil || s.containerMgr == nil {
 		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = err.Error()
+		fastAddInboundRsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, rawContainerType)
 		return fastAddInboundRsp, nil
 	}
 
-	var protocol string
-	switch fastAddInboundReq.GetInboundBuilderType() {
-	case proto.BuilderType_VLESSSettingBuilderType:
-		protocol = "vless"
-	case proto.BuilderType_VMESSSettingBuilderType:
-		protocol = "vmess"
-	case proto.BuilderType_TrojanSettingBuilderType:
-		protocol = "trojan"
-	case proto.BuilderType_SSSettingBuilderType:
-		protocol = "shadowsocks"
-	case proto.BuilderType_Hysteria2SettingBuilderType:
-		protocol = "hysteria2"
-	case proto.BuilderType_TUICSettingBuilderType:
-		protocol = "tuic"
-	case proto.BuilderType_AnyTLSSettingBuilderType:
-		protocol = "anytls"
-	default:
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = "unsupport protocol"
-		return fastAddInboundRsp, nil
-	}
-
-	// Resolve transport: prefer new string field, fall back to legacy enum.
-	// QUIC-native (hysteria2, tuic) and TCP-native (anytls) have no pluggable
-	// transport — leave transport empty so downstream protocolparams can
-	// validate correctly instead of rejecting "tcp" as an invalid combination.
-	transport := fastAddInboundReq.GetTransport()
-	if transport == "" {
-		switch protocol {
-		case "hysteria2", "tuic", "anytls":
-			// protocol-native; no transport layer
+	var (
+		protocol    string
+		transport   string
+		security    string
+		inboundType contracts.InboundType
+		chainURI    string
+		accessTags  []string
+		remark      string
+		tag         string
+		preErrCode  int32
+		preErrMsg   string
+	)
+	preErr := s.containerMgr.WithContainer(ct, func(c container.Container) error {
+		switch fastAddInboundReq.GetInboundBuilderType() {
+		case proto.BuilderType_VLESSSettingBuilderType:
+			protocol = "vless"
+		case proto.BuilderType_VMESSSettingBuilderType:
+			protocol = "vmess"
+		case proto.BuilderType_TrojanSettingBuilderType:
+			protocol = "trojan"
+		case proto.BuilderType_SSSettingBuilderType:
+			protocol = "shadowsocks"
+		case proto.BuilderType_Hysteria2SettingBuilderType:
+			protocol = "hysteria2"
+		case proto.BuilderType_TUICSettingBuilderType:
+			protocol = "tuic"
+		case proto.BuilderType_AnyTLSSettingBuilderType:
+			protocol = "anytls"
 		default:
-			switch fastAddInboundReq.GetStreamBuilderType() {
-			case proto.BuilderType_TCPBuilderType:
-				transport = "tcp"
-			case proto.BuilderType_WSBuilderType:
-				transport = "ws"
-			case proto.BuilderType_GrpcBuilderType:
-				transport = "grpc"
-			case proto.BuilderType_HttpBuilderType:
-				transport = "h2"
+			preErrCode = 1020
+			preErrMsg = "unsupport protocol"
+			return fmt.Errorf("%s", preErrMsg)
+		}
+
+		// Resolve transport: prefer new string field, fall back to legacy enum.
+		// QUIC-native (hysteria2, tuic) and TCP-native (anytls) have no pluggable
+		// transport — leave transport empty so downstream protocolparams can
+		// validate correctly instead of rejecting "tcp" as an invalid combination.
+		transport = fastAddInboundReq.GetTransport()
+		if transport == "" {
+			switch protocol {
+			case "hysteria2", "tuic", "anytls":
+				// protocol-native; no transport layer
 			default:
-				transport = "tcp"
-			}
-		}
-	}
-
-	security := "tls"
-	if fastAddInboundReq.GetSecurity() != "" {
-		security = fastAddInboundReq.GetSecurity()
-	} else if fastAddInboundReq.GetIsXtls() {
-		security = "xtls"
-	}
-
-	rawType := strings.TrimSpace(fastAddInboundReq.GetInboundType())
-	chainURI := strings.TrimSpace(fastAddInboundReq.GetChainUri())
-	var inboundType contracts.InboundType
-	if rawType == "" && chainURI != "" {
-		inboundType = contracts.InboundTypeChain
-	} else {
-		inboundType, err = contracts.NormalizeInboundType(rawType)
-		if err != nil {
-			fastAddInboundRsp.Code = 1020
-			fastAddInboundRsp.Msg = err.Error()
-			return fastAddInboundRsp, nil
-		}
-	}
-	if inboundType == contracts.InboundTypeChain && chainURI == "" {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = "chain inbound requires chain_uri"
-		return fastAddInboundRsp, nil
-	}
-	if inboundType == contracts.InboundTypeDirect && chainURI != "" {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = "direct inbound must not specify chain_uri"
-		return fastAddInboundRsp, nil
-	}
-
-	accessTags, err := contracts.NormalizeAccessTags(fastAddInboundReq.GetAccessTags())
-	if err != nil {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = fmt.Sprintf("invalid access_tags: %v", err)
-		return fastAddInboundRsp, nil
-	}
-	remark := strings.TrimSpace(fastAddInboundReq.GetRemark())
-
-	tag := strings.TrimSpace(fastAddInboundReq.GetTag())
-	if tag == "" {
-		tag, err = generateInboundTag(protocol, inboundType)
-		if err != nil {
-			fastAddInboundRsp.Code = 1020
-			fastAddInboundRsp.Msg = fmt.Sprintf("generate inbound tag failed: %v", err)
-			return fastAddInboundRsp, nil
-		}
-	}
-	if err := contracts.ValidateInboundTag(tag); err != nil {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = fmt.Sprintf("invalid tag %q: %v", tag, err)
-		return fastAddInboundRsp, nil
-	}
-	if existingCT, exists, checkErr := s.inboundTagConflictsForFastAdd(tag, c.Type(), inboundType); checkErr != nil {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = fmt.Sprintf("check inbound tag %q failed: %v", tag, checkErr)
-		return fastAddInboundRsp, nil
-	} else if exists {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = fmt.Sprintf("inbound tag %q already exists in container %s", tag, existingCT)
-		return fastAddInboundRsp, nil
-	}
-
-	if inboundType == contracts.InboundTypeChain {
-		for _, listenKey := range []string{"listen", "listen_addr"} {
-			if extraListen, ok := fastAddInboundReq.GetExtraParams()[listenKey]; ok {
-				trimmedListen := strings.TrimSpace(extraListen)
-				if trimmedListen != "" && trimmedListen != "127.0.0.1" {
-					fastAddInboundRsp.Code = 1020
-					fastAddInboundRsp.Msg = fmt.Sprintf("chain inbound %s must be 127.0.0.1, got %q", listenKey, extraListen)
-					return fastAddInboundRsp, nil
+				switch fastAddInboundReq.GetStreamBuilderType() {
+				case proto.BuilderType_TCPBuilderType:
+					transport = "tcp"
+				case proto.BuilderType_WSBuilderType:
+					transport = "ws"
+				case proto.BuilderType_GrpcBuilderType:
+					transport = "grpc"
+				case proto.BuilderType_HttpBuilderType:
+					transport = "h2"
+				default:
+					transport = "tcp"
 				}
 			}
 		}
-		cc, ok := c.(container.ChainCapable)
-		if !ok || !cc.SupportsChainOutbound() {
-			fastAddInboundRsp.Code = 1020
-			fastAddInboundRsp.Msg = fmt.Sprintf("container %s does not support chain outbound", c.Type())
-			return fastAddInboundRsp, nil
+
+		security = "tls"
+		if fastAddInboundReq.GetSecurity() != "" {
+			security = fastAddInboundReq.GetSecurity()
+		} else if fastAddInboundReq.GetIsXtls() {
+			security = "xtls"
 		}
-		spec, err := chain.ParseAndValidate(chainURI, s.buildChainAddressPolicy())
+
+		rawType := strings.TrimSpace(fastAddInboundReq.GetInboundType())
+		chainURI = strings.TrimSpace(fastAddInboundReq.GetChainUri())
+		var err error
+		if rawType == "" && chainURI != "" {
+			inboundType = contracts.InboundTypeChain
+		} else {
+			inboundType, err = contracts.NormalizeInboundType(rawType)
+			if err != nil {
+				preErrCode = 1020
+				preErrMsg = err.Error()
+				return err
+			}
+		}
+		if inboundType == contracts.InboundTypeChain && chainURI == "" {
+			preErrCode = 1020
+			preErrMsg = "chain inbound requires chain_uri"
+			return fmt.Errorf("%s", preErrMsg)
+		}
+		if inboundType == contracts.InboundTypeDirect && chainURI != "" {
+			preErrCode = 1020
+			preErrMsg = "direct inbound must not specify chain_uri"
+			return fmt.Errorf("%s", preErrMsg)
+		}
+
+		accessTags, err = contracts.NormalizeAccessTags(fastAddInboundReq.GetAccessTags())
 		if err != nil {
+			preErrCode = 1020
+			preErrMsg = fmt.Sprintf("invalid access_tags: %v", err)
+			return err
+		}
+		remark = strings.TrimSpace(fastAddInboundReq.GetRemark())
+
+		tag = strings.TrimSpace(fastAddInboundReq.GetTag())
+		if tag == "" {
+			tag, err = generateInboundTag(protocol, inboundType)
+			if err != nil {
+				preErrCode = 1020
+				preErrMsg = fmt.Sprintf("generate inbound tag failed: %v", err)
+				return err
+			}
+		}
+		if err := contracts.ValidateInboundTag(tag); err != nil {
+			preErrCode = 1020
+			preErrMsg = fmt.Sprintf("invalid tag %q: %v", tag, err)
+			return err
+		}
+		if existingCT, exists, checkErr := s.inboundTagConflictsForFastAdd(tag, c.Type(), inboundType); checkErr != nil {
+			preErrCode = 1020
+			preErrMsg = fmt.Sprintf("check inbound tag %q failed: %v", tag, checkErr)
+			return checkErr
+		} else if exists {
+			preErrCode = 1020
+			preErrMsg = fmt.Sprintf("inbound tag %q already exists in container %s", tag, existingCT)
+			return fmt.Errorf("%s", preErrMsg)
+		}
+
+		if inboundType == contracts.InboundTypeChain {
+			for _, listenKey := range []string{"listen", "listen_addr"} {
+				if extraListen, ok := fastAddInboundReq.GetExtraParams()[listenKey]; ok {
+					trimmedListen := strings.TrimSpace(extraListen)
+					if trimmedListen != "" && trimmedListen != "127.0.0.1" {
+						preErrCode = 1020
+						preErrMsg = fmt.Sprintf("chain inbound %s must be 127.0.0.1, got %q", listenKey, extraListen)
+						return fmt.Errorf("%s", preErrMsg)
+					}
+				}
+			}
+			cc, ok := c.(container.ChainCapable)
+			if !ok || !cc.SupportsChainOutbound() {
+				preErrCode = 1020
+				preErrMsg = fmt.Sprintf("container %s does not support chain outbound", c.Type())
+				return fmt.Errorf("%s", preErrMsg)
+			}
+			spec, err := chain.ParseAndValidate(chainURI, s.buildChainAddressPolicy())
+			if err != nil {
+				preErrCode = 1020
+				preErrMsg = fmt.Sprintf("invalid chain_uri (%s): %v", chain.RedactURI(chainURI), err)
+				return err
+			}
+			if err := cc.ValidateChainURI(chainURI); err != nil {
+				preErrCode = 1020
+				preErrMsg = fmt.Sprintf("container %s rejected chain_uri (%s): %v", c.Type(), chain.RedactURI(chainURI), err)
+				return err
+			}
+			if remark == "" {
+				remark = spec.Remark
+			}
+		}
+		return nil
+	})
+	if preErr != nil {
+		if preErrCode != 0 {
+			fastAddInboundRsp.Code = preErrCode
+			fastAddInboundRsp.Msg = preErrMsg
+		} else {
 			fastAddInboundRsp.Code = 1020
-			fastAddInboundRsp.Msg = fmt.Sprintf("invalid chain_uri (%s): %v", chain.RedactURI(chainURI), err)
-			return fastAddInboundRsp, nil
+			fastAddInboundRsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, rawContainerType)
 		}
-		if err := cc.ValidateChainURI(chainURI); err != nil {
-			fastAddInboundRsp.Code = 1020
-			fastAddInboundRsp.Msg = fmt.Sprintf("container %s rejected chain_uri (%s): %v", c.Type(), chain.RedactURI(chainURI), err)
-			return fastAddInboundRsp, nil
-		}
-		if remark == "" {
-			remark = spec.Remark
-		}
+		return fastAddInboundRsp, nil
 	}
 
 	// Cert acquisition: only when domain is provided AND security actually needs a cert (tls/xtls).
@@ -440,41 +469,59 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		reqParams["listen_addr"] = "127.0.0.1"
 	}
 
-	// Container-agnostic normalisation: credential auto-fill + cert-source
-	// resolution. Runs AFTER extra_params merge so caller-supplied values
-	// always win. scratchDir comes from the container when it has a
-	// specific requirement (mihomo: DataDir for SAFE_PATHS compliance),
-	// falling back to os.TempDir for containers without one (xray's own
-	// resolveFastAddCert already handles /tmp → xray-internal temp files).
-	scratchDir := os.TempDir()
-	if p, ok := c.(interface{ CertScratchDir() string }); ok {
-		scratchDir = p.CertScratchDir()
-	}
-	if err := params.FillDefaults(reqParams, protocol, newCertMgrAdapter(s.certManager), scratchDir); err != nil {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = err.Error()
-		return fastAddInboundRsp, nil
-	}
-
-	// Re-check cross-container tag uniqueness and execute container FastAddInbound
-	// under inboundOpMu so concurrent requests targeting different containers with
-	// the same tag cannot race past the early check and overwrite InboundStore.
+	// Re-check cross-container tag uniqueness, resolve defaults, and execute container
+	// FastAddInbound under inboundOpMu + WithContainer so concurrent requests targeting
+	// different containers cannot race past tag uniqueness and concurrent DisableContainer
+	// cannot stop/close the container mid-mutation.
 	s.inboundOpMu.Lock()
 	defer s.inboundOpMu.Unlock()
 
-	if existingCT, exists, checkErr := s.inboundTagConflictsForFastAdd(tag, c.Type(), inboundType); checkErr != nil {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = fmt.Sprintf("check inbound tag %q failed: %v", tag, checkErr)
-		return fastAddInboundRsp, nil
-	} else if exists {
-		fastAddInboundRsp.Code = 1020
-		fastAddInboundRsp.Msg = fmt.Sprintf("inbound tag %q already exists in container %s", tag, existingCT)
-		return fastAddInboundRsp, nil
-	}
+	var (
+		addErrCode int32
+		addErrMsg  string
+	)
+	addErr := s.containerMgr.WithContainer(ct, func(c container.Container) error {
+		if existingCT, exists, checkErr := s.inboundTagConflictsForFastAdd(tag, c.Type(), inboundType); checkErr != nil {
+			addErrCode = 1020
+			addErrMsg = fmt.Sprintf("check inbound tag %q failed: %v", tag, checkErr)
+			return checkErr
+		} else if exists {
+			addErrCode = 1020
+			addErrMsg = fmt.Sprintf("inbound tag %q already exists in container %s", tag, existingCT)
+			return fmt.Errorf("%s", addErrMsg)
+		}
 
-	if err := c.FastAddInbound(tag, reqParams); err != nil {
-		fastAddInboundRsp.Code = 1021
-		fastAddInboundRsp.Msg = err.Error()
+		// Container-agnostic normalisation: credential auto-fill + cert-source
+		// resolution. Runs AFTER extra_params merge so caller-supplied values
+		// always win. scratchDir comes from the container when it has a
+		// specific requirement (mihomo: DataDir for SAFE_PATHS compliance),
+		// falling back to os.TempDir for containers without one (xray's own
+		// resolveFastAddCert already handles /tmp → xray-internal temp files).
+		scratchDir := os.TempDir()
+		if p, ok := c.(interface{ CertScratchDir() string }); ok {
+			scratchDir = p.CertScratchDir()
+		}
+		if err := params.FillDefaults(reqParams, protocol, newCertMgrAdapter(s.certManager), scratchDir); err != nil {
+			addErrCode = 1020
+			addErrMsg = err.Error()
+			return err
+		}
+
+		if err := c.FastAddInbound(tag, reqParams); err != nil {
+			addErrCode = 1021
+			addErrMsg = err.Error()
+			return err
+		}
+		return nil
+	})
+	if addErr != nil {
+		if addErrCode != 0 {
+			fastAddInboundRsp.Code = addErrCode
+			fastAddInboundRsp.Msg = addErrMsg
+		} else {
+			fastAddInboundRsp.Code = 1020
+			fastAddInboundRsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, rawContainerType)
+		}
 	}
 	return fastAddInboundRsp, nil
 }
@@ -580,7 +627,12 @@ func (s *EndNodeServer) ListInbound(ctx context.Context, req *proto.ListInboundR
 func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.DeleteInboundByNameReq) (*proto.InboundOpRsp, error) {
 	rsp := &proto.InboundOpRsp{Code: 0}
 
-	ct := contracts.ContainerType(req.GetContainer())
+	ct := contracts.NormalizeContainerType(req.GetContainer())
+	if ct == "" {
+		rsp.Code = 601
+		rsp.Msg = "container is required"
+		return rsp, nil
+	}
 	name := req.GetName()
 
 	if name == "" {
@@ -589,21 +641,30 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 		return rsp, nil
 	}
 
-	c, ok := s.containerMgr.Get(ct)
-	if !ok {
+	if s == nil || s.containerMgr == nil {
 		rsp.Code = 601
-		rsp.Msg = fmt.Sprintf("container %q not found", req.GetContainer())
+		rsp.Msg = "container manager not initialized"
 		return rsp, nil
 	}
 
 	s.inboundOpMu.Lock()
 	defer s.inboundOpMu.Unlock()
 
-	if err := c.RemoveInboundConfig(name); err != nil {
-		errMsg := fmt.Sprintf("delete inbound failed: %v", err)
-		log.Error("DeleteInboundByName failed", "container", req.GetContainer(), "name", name, "err", err)
+	var removeErr error
+	err := s.containerMgr.WithContainer(ct, func(c container.Container) error {
+		removeErr = c.RemoveInboundConfig(name)
+		return removeErr
+	})
+	if err != nil {
+		if removeErr != nil {
+			errMsg := fmt.Sprintf("delete inbound failed: %v", removeErr)
+			log.Error("DeleteInboundByName failed", "container", req.GetContainer(), "name", name, "err", removeErr)
+			rsp.Code = 601
+			rsp.Msg = errMsg
+			return rsp, nil
+		}
 		rsp.Code = 601
-		rsp.Msg = errMsg
+		rsp.Msg = fmt.Sprintf("container %q not found", req.GetContainer())
 		return rsp, nil
 	}
 
@@ -616,7 +677,8 @@ func (s *EndNodeServer) SetInboundAccessTags(ctx context.Context, req *proto.Set
 	rsp := &proto.InboundOpRsp{Code: 0}
 
 	containerType := strings.TrimSpace(req.GetContainer())
-	if containerType == "" {
+	ct := contracts.NormalizeContainerType(containerType)
+	if ct == "" {
 		rsp.Code = 600
 		rsp.Msg = "container is required"
 		return rsp, nil
@@ -634,21 +696,41 @@ func (s *EndNodeServer) SetInboundAccessTags(ctx context.Context, req *proto.Set
 		return rsp, nil
 	}
 
-	c, err := s.getContainerByType(containerType)
+	if s == nil || s.containerMgr == nil {
+		rsp.Code = 600
+		rsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, containerType)
+		return rsp, nil
+	}
+
+	s.inboundOpMu.Lock()
+	defer s.inboundOpMu.Unlock()
+
+	var (
+		errCode int32
+		errMsg  string
+	)
+	err = s.containerMgr.WithContainer(ct, func(c container.Container) error {
+		updater, ok := c.(container.InboundTagUpdater)
+		if !ok {
+			errCode = 600
+			errMsg = fmt.Sprintf("container %s does not support access tag updates", containerType)
+			return fmt.Errorf("%s", errMsg)
+		}
+		if uErr := updater.SetInboundAccessTags(name, tags); uErr != nil {
+			errCode = 601
+			errMsg = fmt.Sprintf("set inbound access tags failed: %v", uErr)
+			return uErr
+		}
+		return nil
+	})
 	if err != nil {
-		rsp.Code = 600
-		rsp.Msg = err.Error()
-		return rsp, nil
-	}
-	updater, ok := c.(container.InboundTagUpdater)
-	if !ok {
-		rsp.Code = 600
-		rsp.Msg = fmt.Sprintf("container %s does not support access tag updates", containerType)
-		return rsp, nil
-	}
-	if err := updater.SetInboundAccessTags(name, tags); err != nil {
-		rsp.Code = 601
-		rsp.Msg = fmt.Sprintf("set inbound access tags failed: %v", err)
+		if errCode != 0 {
+			rsp.Code = errCode
+			rsp.Msg = errMsg
+		} else {
+			rsp.Code = 600
+			rsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, containerType)
+		}
 		return rsp, nil
 	}
 

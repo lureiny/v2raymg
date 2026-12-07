@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -44,6 +45,9 @@ func (c *dynTestConfig) Decode(cfg map[string]any) error {
 	c.fixedPorts = nil
 	if p := anyToUint32(cfg["mgmt_port"]); p > 0 {
 		c.mgmtPorts = []uint32{p}
+	}
+	if p := anyToUint32(cfg["mgmt_port_2"]); p > 0 {
+		c.mgmtPorts = append(c.mgmtPorts, p)
 	}
 	if p := anyToUint32(cfg["fixed_port"]); p > 0 {
 		c.fixedPorts = []uint32{p}
@@ -91,6 +95,9 @@ type dynTestContainer struct {
 	startCount   atomic.Int32
 	stopCount    atomic.Int32
 	restoreCount atomic.Int32
+	onStart      func() error
+	onStop       func() error
+	onWaitReady  func(ctx context.Context) error
 	onRestore    func(ctx context.Context) error
 }
 
@@ -107,10 +114,20 @@ func (c *dynTestContainer) GetRunFunc() (func() error, func() error) {
 	return func() error {
 			c.recordCall("start")
 			c.startCount.Add(1)
+			if c.onStart != nil {
+				if err := c.onStart(); err != nil {
+					return err
+				}
+			}
 			return c.startErr
 		}, func() error {
 			c.recordCall("stop")
 			c.stopCount.Add(1)
+			if c.onStop != nil {
+				if err := c.onStop(); err != nil {
+					return err
+				}
+			}
 			return c.stopErr
 		}
 }
@@ -129,6 +146,11 @@ func (c *dynTestContainer) Calls() []string {
 
 func (c *dynTestContainer) WaitForAPIReady(ctx context.Context) error {
 	c.recordCall("wait_ready")
+	if c.onWaitReady != nil {
+		if err := c.onWaitReady(ctx); err != nil {
+			return err
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -1071,4 +1093,689 @@ func TestContainerMgr_ConcurrentEnableDisableAndListUnion(t *testing.T) {
 		t.Fatalf("ListContainerStates(true) must be sorted by Type, got %v", names)
 	}
 	_ = fmt.Sprintf("verified %d states", len(all))
+}
+
+func TestDefaultForwardManager_IsPortReservedAndUnreservePort(t *testing.T) {
+	var nilFM *forward.DefaultForwardManager
+	if nilFM.IsPortReserved(25000) {
+		t.Fatal("nil DefaultForwardManager.IsPortReserved must return false")
+	}
+	nilFM.UnreservePort(25000) // must not panic
+
+	fm := newDynForwardManager(t, 25000, 25010)
+	if fm.IsPortReserved(0) {
+		t.Fatal("port 0 must not be reported reserved")
+	}
+	fm.UnreservePort(0) // must not panic
+
+	if err := fm.ReservePort(25005); err != nil {
+		t.Fatalf("ReservePort: %v", err)
+	}
+	if !fm.IsPortReserved(25005) {
+		t.Fatal("expected IsPortReserved(25005) == true")
+	}
+	if err := fm.AllocateSpecificPort(25005); err == nil {
+		t.Fatal("expected reserved port 25005 to block AllocateSpecificPort")
+	}
+
+	fm.UnreservePort(25005)
+	if fm.IsPortReserved(25005) {
+		t.Fatal("expected IsPortReserved(25005) == false after UnreservePort")
+	}
+	if err := fm.AllocateSpecificPort(25005); err != nil {
+		t.Fatalf("expected unreserved port 25005 to be allocatable: %v", err)
+	}
+	fm.ReleasePort(25005)
+}
+
+func TestValidateRuntimeConfigOverride(t *testing.T) {
+	badCases := []struct {
+		name string
+		cfg  map[string]any
+	}{
+		{"binary_path", map[string]any{"binary_path": "/bin/sh"}},
+		{"binary_path upper/space", map[string]any{" BINARY_PATH ": "/bin/sh"}},
+		{"config_file", map[string]any{"config_file": "/etc/passwd"}},
+		{"config_file_path", map[string]any{"Config_File_Path": "/tmp/x"}},
+		{"data_dir", map[string]any{"data_dir": "/var/tmp"}},
+		{"cert_file", map[string]any{"cert_file": "/etc/ssl/site.crt"}},
+		{"cert_file upper/space", map[string]any{" CERT_FILE ": "/etc/ssl/site.crt"}},
+		{"key_file", map[string]any{"key_file": "/etc/ssl/site.key"}},
+		{"nested key_file", map[string]any{"nested": map[string]any{"key_file": "/etc/ssl/site.key"}}},
+		{"nested restricted key", map[string]any{"nested": map[string]any{"binary_path": "/bin/sh"}}},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateRuntimeConfigOverride(tc.cfg); err == nil {
+				t.Fatalf("expected error for restricted override %v", tc.cfg)
+			}
+		})
+	}
+
+	good := map[string]any{
+		"port":       16161,
+		"psk":        "new-psk",
+		"grpc_port":  62790,
+		"secret":     "abc",
+		"custom_str": "ok",
+	}
+	if err := ValidateRuntimeConfigOverride(good); err != nil {
+		t.Fatalf("unexpected error for valid override: %v", err)
+	}
+	if err := ValidateRuntimeConfigOverride(nil); err != nil {
+		t.Fatalf("unexpected error for nil override: %v", err)
+	}
+
+	const ct contracts.ContainerType = "singbox-override-guard"
+	f := &dynTestFactory{}
+	defer registerMgrFactory(ct, f)()
+	mgr := NewContainerMgr(nil, BuildOptions{})
+	if _, err := mgr.EnableContainer(context.Background(), string(ct), map[string]any{"binary_path": "/bin/sh"}); err == nil {
+		t.Fatal("expected EnableContainer to reject binary_path override")
+	}
+	if f.newCalls != 0 {
+		t.Fatalf("factory.New must not be called on rejected override, got %d", f.newCalls)
+	}
+}
+
+func TestContainerMgr_ManagementPortUnreserveOnAllRollbackPaths(t *testing.T) {
+	const ct contracts.ContainerType = "singbox-mgmt-rollback"
+
+	t.Run("ReservePort_failure_unreserves_newly_reserved_but_keeps_preexisting", func(t *testing.T) {
+		fm := newDynForwardManager(t, 25600, 25620)
+		// Pre-reserve 25601 and occupy 25603 as allocated so second ReservePort fails.
+		if err := fm.ReservePort(25601); err != nil {
+			t.Fatalf("ReservePort(25601): %v", err)
+		}
+		if err := fm.AllocateSpecificPort(25603); err != nil {
+			t.Fatalf("AllocateSpecificPort(25603): %v", err)
+		}
+
+		f := &dynTestFactory{}
+		defer registerMgrFactory(ct, f)()
+		mgr := NewContainerMgr(nil, BuildOptions{PortClaimer: fm})
+
+		// First management port 25602 is newly reserved; second 25603 fails ReservePort.
+		_, err := mgr.EnableContainer(context.Background(), string(ct), map[string]any{
+			"mgmt_port":   25602,
+			"mgmt_port_2": 25603,
+		})
+		if err == nil {
+			t.Fatal("expected ReservePort conflict on 25603")
+		}
+		if fm.IsPortReserved(25602) {
+			t.Fatal("newly reserved 25602 must be unreserved on ReservePort failure")
+		}
+		if !fm.IsPortReserved(25601) {
+			t.Fatal("pre-existing reserved 25601 must remain reserved")
+		}
+	})
+
+	t.Run("persistedInboundPortsForContainer_error_unreserves_newly_reserved", func(t *testing.T) {
+		fm := newDynForwardManager(t, 25620, 25640)
+		sm := openDynTestStore(t)
+		if _, err := sm.DB().DB().Exec(`DROP TABLE inbounds`); err != nil {
+			t.Fatalf("DROP TABLE inbounds: %v", err)
+		}
+		if err := fm.ReservePort(25621); err != nil {
+			t.Fatalf("ReservePort(25621): %v", err)
+		}
+
+		f := &dynTestFactory{}
+		defer registerMgrFactory(ct, f)()
+		mgr := NewContainerMgr(sm, BuildOptions{PortClaimer: fm})
+
+		_, err := mgr.EnableContainer(context.Background(), string(ct), map[string]any{
+			"mgmt_port":  25622,
+			"fixed_port": 25623,
+		})
+		if err == nil {
+			t.Fatal("expected error when InboundStore.Load fails")
+		}
+		if fm.IsPortReserved(25622) {
+			t.Fatal("newly reserved 25622 must be unreserved on persistedInboundPorts error")
+		}
+		if !fm.IsPortReserved(25621) {
+			t.Fatal("pre-existing reserved 25621 must remain reserved")
+		}
+	})
+
+	t.Run("ClaimInboundPort_and_factory_New_errors_unreserve_and_release", func(t *testing.T) {
+		for _, mode := range []string{"claim_error", "factory_new_error"} {
+			t.Run(mode, func(t *testing.T) {
+				fm := newDynForwardManager(t, 25640, 25660)
+				if err := fm.ReservePort(25641); err != nil {
+					t.Fatalf("ReservePort(25641): %v", err)
+				}
+				if mode == "claim_error" {
+					if err := fm.AllocateSpecificPort(25645); err != nil {
+						t.Fatalf("AllocateSpecificPort(25645): %v", err)
+					}
+				}
+				f := &dynTestFactory{
+					newFn: func(_ BuildOptions, _ *dynTestConfig) (Container, error) {
+						return nil, errors.New("factory boom")
+					},
+				}
+				defer registerMgrFactory(ct, f)()
+				mgr := NewContainerMgr(nil, BuildOptions{PortClaimer: fm})
+
+				override := map[string]any{
+					"mgmt_port":  25642,
+					"fixed_port": 25644,
+				}
+				if mode == "claim_error" {
+					override["fixed_port_2"] = 25645
+				}
+				if _, err := mgr.EnableContainer(context.Background(), string(ct), override); err == nil {
+					t.Fatal("expected EnableContainer error")
+				}
+				if fm.IsPortReserved(25642) {
+					t.Fatal("newly reserved 25642 must be unreserved")
+				}
+				if err := fm.AllocateSpecificPort(25644); err != nil {
+					t.Fatalf("fixed_port 25644 must be released: %v", err)
+				}
+				if !fm.IsPortReserved(25641) {
+					t.Fatal("pre-existing reserved 25641 must remain reserved")
+				}
+			})
+		}
+	})
+
+	t.Run("Start_WaitForAPIReady_Restore_Upsert_all_unreserve_and_suspend_forwards", func(t *testing.T) {
+		cases := []string{"start", "wait_ready", "restore", "upsert"}
+		for _, failStage := range cases {
+			t.Run(failStage, func(t *testing.T) {
+				fm := newDynForwardManager(t, 25660, 25699)
+				sm := openDynTestStore(t)
+				um, err := usermanager.NewUserManagerWithStore(fm, sm, "node-1")
+				if err != nil {
+					t.Fatalf("NewUserManagerWithStore: %v", err)
+				}
+				if err := um.AddUser(usermanager.AddUserRequest{Username: "eve", Password: "pw"}); err != nil {
+					t.Fatalf("AddUser: %v", err)
+				}
+
+				// Simulate container previously suspended; EnableContainer MUST resume before Start
+				// so Start/WaitForAPIReady/Restore can allocate forward rules, and on failure
+				// rollbackInstance(true) MUST suspend forwards again.
+				if err := um.SuspendContainerForwards(ct); err != nil {
+					t.Fatalf("SuspendContainerForwards: %v", err)
+				}
+
+				// Pre-existing reserved management port must survive rollback.
+				if err := fm.ReservePort(25661); err != nil {
+					t.Fatalf("ReservePort(25661): %v", err)
+				}
+
+				allocateRule := func() {
+					_, _ = um.GetBindPort(usermanager.GetBindPortRequest{
+						Username:      "eve",
+						TargetPort:    25669,
+						ContainerType: ct,
+						InboundTag:    "sb-in",
+						Protocol:      contracts.ProtocolVMess,
+					})
+				}
+
+				f := &dynTestFactory{
+					newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+						c := newDynTestContainer(ct, cfg)
+						switch failStage {
+						case "start":
+							c.onStart = func() error {
+								allocateRule()
+								return errors.New("start boom")
+							}
+						case "wait_ready":
+							c.onWaitReady = func(_ context.Context) error {
+								allocateRule()
+								return errors.New("wait boom")
+							}
+						case "restore":
+							c.onRestore = func(_ context.Context) error {
+								allocateRule()
+								return errors.New("restore boom")
+							}
+						case "upsert":
+							c.onRestore = func(_ context.Context) error {
+								allocateRule()
+								return nil
+							}
+						}
+						return c, nil
+					},
+				}
+				defer registerMgrFactory(ct, f)()
+
+				mgr := NewContainerMgr(sm, BuildOptions{
+					UserManager: um,
+					PortClaimer: fm,
+				})
+				if failStage == "upsert" {
+					mgr.SetStateStoreForTest(&failingStateStore{
+						inner:     sm.ContainerStateStore(),
+						upsertErr: errors.New("upsert boom"),
+					})
+				}
+
+				_, err = mgr.EnableContainer(context.Background(), string(ct), map[string]any{
+					"mgmt_port":  25662,
+					"fixed_port": 25663,
+				})
+				if err == nil {
+					t.Fatalf("expected failure at stage %s", failStage)
+				}
+				if fm.IsPortReserved(25662) {
+					t.Fatalf("newly reserved 25662 leaked at stage %s", failStage)
+				}
+				if !fm.IsPortReserved(25661) {
+					t.Fatalf("pre-existing reserved 25661 was unexpectedly unreserved at stage %s", failStage)
+				}
+				if err := fm.AllocateSpecificPort(25663); err != nil {
+					t.Fatalf("fixed_port 25663 leaked at stage %s: %v", failStage, err)
+				}
+				if r := fm.GetRule(string(ct) + ":sb-in:eve"); r != nil {
+					t.Fatalf("forward rule leaked after rollback at stage %s: %+v", failStage, r)
+				}
+				// UserManager must remain suspended after rollback.
+				if _, gErr := um.GetBindPort(usermanager.GetBindPortRequest{
+					Username:      "eve",
+					TargetPort:    25669,
+					ContainerType: ct,
+					InboundTag:    "sb-in",
+					Protocol:      contracts.ProtocolVMess,
+				}); gErr == nil {
+					t.Fatalf("expected UserManager to be suspended after rollback at stage %s", failStage)
+				}
+			})
+		}
+	})
+}
+
+func TestContainerMgr_LoadFromConfig_DuplicatesClaimedPortsAndEmptyJSONFallback(t *testing.T) {
+	t.Run("rejects duplicate and aliased container types upfront", func(t *testing.T) {
+		const ctX contracts.ContainerType = "xray"
+		const ctH contracts.ContainerType = "hysteria"
+		xrayFac := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctX, cfg), nil
+		}}
+		hyFac := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctH, cfg), nil
+		}}
+		prevX, hadX := GetFactory(ctX)
+		prevH, hadH := GetFactory(ctH)
+		RegisterFactory(ctX, xrayFac)
+		RegisterFactory(ctH, hyFac)
+		t.Cleanup(func() {
+			factoryMapMu.Lock()
+			if hadX {
+				factoryMap[ctX] = prevX
+			} else {
+				delete(factoryMap, ctX)
+			}
+			if hadH {
+				factoryMap[ctH] = prevH
+			} else {
+				delete(factoryMap, ctH)
+			}
+			factoryMapMu.Unlock()
+		})
+
+		mgr := NewContainerMgr(nil, BuildOptions{})
+		err := mgr.LoadFromConfig(ContainerMgrConfig{
+			Containers: []ContainerEntry{
+				{Type: "xray", Enabled: true},
+				{Type: "hysteria", Enabled: true},
+				{Type: "HYSTERIA2", Enabled: false},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "duplicate") {
+			t.Fatalf("expected duplicate container error, got %v", err)
+		}
+		if xrayFac.newCalls != 0 || hyFac.newCalls != 0 {
+			t.Fatalf("upfront duplicate validation must reject before instantiating any container (xray=%d hy=%d)", xrayFac.newCalls, hyFac.newCalls)
+		}
+	})
+
+	t.Run("treats empty JSON object {} as unset for fileTemplates fallback in LoadFromConfig and EnableContainer", func(t *testing.T) {
+		const ctLoad contracts.ContainerType = "singbox-empty-json-load"
+		const ctEnable contracts.ContainerType = "singbox-empty-json-enable"
+
+		fLoad := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctLoad, cfg), nil
+		}}
+		fEnable := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctEnable, cfg), nil
+		}}
+		defer registerMgrFactory(ctLoad, fLoad)()
+		defer registerMgrFactory(ctEnable, fEnable)()
+
+		sm := openDynTestStore(t)
+		if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+			ContainerType: string(ctLoad),
+			Enabled:       true,
+			ConfigJSON:    "{}",
+		}); err != nil {
+			t.Fatalf("Upsert ctLoad: %v", err)
+		}
+		if err := sm.ContainerStateStore().Upsert(&store.ContainerStateRecord{
+			ContainerType: string(ctEnable),
+			Enabled:       false,
+			ConfigJSON:    " { } ",
+		}); err != nil {
+			t.Fatalf("Upsert ctEnable: %v", err)
+		}
+
+		mgr := NewContainerMgr(sm, BuildOptions{})
+		if err := mgr.LoadFromConfig(ContainerMgrConfig{
+			Containers: []ContainerEntry{
+				{
+					Type:    ctLoad,
+					Enabled: false,
+					Config:  map[string]any{"tag": "from-load-tmpl", "fixed_port": 25701},
+				},
+				{
+					Type:    ctEnable,
+					Enabled: false,
+					Config:  map[string]any{"tag": "from-enable-tmpl", "fixed_port": 25702},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("LoadFromConfig: %v", err)
+		}
+
+		if fLoad.lastCfg == nil || fLoad.lastCfg.raw["tag"] != "from-load-tmpl" {
+			t.Fatalf("LoadFromConfig did not fall back to fileTemplates on '{}': %+v", fLoad.lastCfg)
+		}
+		if _, err := mgr.EnableContainer(context.Background(), string(ctEnable), nil); err != nil {
+			t.Fatalf("EnableContainer: %v", err)
+		}
+		if fEnable.lastCfg == nil || fEnable.lastCfg.raw["tag"] != "from-enable-tmpl" {
+			t.Fatalf("EnableContainer did not fall back to fileTemplates on '{ }': %+v", fEnable.lastCfg)
+		}
+	})
+
+	t.Run("LoadFromConfig populates claimedPorts and EnableContainer releases stale ports after Restore+Upsert", func(t *testing.T) {
+		const ct contracts.ContainerType = "singbox-stale-port"
+		fm := newDynForwardManager(t, 25710, 25740)
+		sm := openDynTestStore(t)
+
+		// Persist 25711 as an inbound owned by ct so stale cleanup does NOT release 25711,
+		// while 25712 (only from old config fixed_port_2, not persisted) IS released when changed to 25713.
+		if err := sm.InboundStore().Save(&store.InboundRecord{
+			Tag:           "keep-persisted",
+			ContainerType: string(ct),
+			CertSource:    "none",
+			NativeJSON:    []byte(`{"tag":"keep-persisted","port":25711}`),
+		}); err != nil {
+			t.Fatalf("InboundStore.Save: %v", err)
+		}
+		// Simulate boot pre-claim of 25711 and 25712.
+		if err := fm.AllocateSpecificPort(25711); err != nil {
+			t.Fatalf("AllocateSpecificPort(25711): %v", err)
+		}
+		if err := fm.AllocateSpecificPort(25712); err != nil {
+			t.Fatalf("AllocateSpecificPort(25712): %v", err)
+		}
+
+		f := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ct, cfg), nil
+		}}
+		defer registerMgrFactory(ct, f)()
+
+		mgr := NewContainerMgr(sm, BuildOptions{PortClaimer: fm})
+		if err := mgr.LoadFromConfig(ContainerMgrConfig{
+			Containers: []ContainerEntry{
+				{
+					Type:    ct,
+					Enabled: true,
+					Config: map[string]any{
+						"fixed_port":   25711,
+						"fixed_port_2": 25712,
+					},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("LoadFromConfig: %v", err)
+		}
+
+		if !mgr.claimedPorts[ct][25711] || !mgr.claimedPorts[ct][25712] {
+			t.Fatalf("expected LoadFromConfig to populate claimedPorts, got %+v", mgr.claimedPorts[ct])
+		}
+
+		if _, err := mgr.DisableContainer(context.Background(), string(ct)); err != nil {
+			t.Fatalf("DisableContainer: %v", err)
+		}
+
+		// Re-enable changing fixed_port_2 from 25712 -> 25713 and dropping fixed_port 25711 from config
+		// (25711 stays in InboundStore, so only 25712 should be released!).
+		if _, err := mgr.EnableContainer(context.Background(), string(ct), map[string]any{
+			"fixed_port":   25713,
+			"fixed_port_2": 0,
+		}); err != nil {
+			t.Fatalf("EnableContainer: %v", err)
+		}
+
+		if mgr.claimedPorts[ct][25712] {
+			t.Fatalf("stale port 25712 should be removed from claimedPorts: %+v", mgr.claimedPorts[ct])
+		}
+		if !mgr.claimedPorts[ct][25713] {
+			t.Fatalf("new port 25713 should be in claimedPorts: %+v", mgr.claimedPorts[ct])
+		}
+		if err := fm.AllocateSpecificPort(25712); err != nil {
+			t.Fatalf("stale port 25712 must be released back to allocator: %v", err)
+		}
+		fm.ReleasePort(25712)
+		if err := fm.AllocateSpecificPort(25711); err == nil {
+			t.Fatal("persisted port 25711 must remain claimed")
+		}
+		if err := fm.AllocateSpecificPort(25713); err == nil {
+			t.Fatal("new port 25713 must remain claimed")
+		}
+	})
+}
+
+func TestContainerMgr_WithContainerAndNonStarvingLifecycleOps(t *testing.T) {
+	t.Run("WithContainer guards and serializes against DisableContainer without holding m.mu", func(t *testing.T) {
+		const ct contracts.ContainerType = "hysteria"
+		prev, hadPrev := GetFactory(ct)
+		RegisterFactory(ct, &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ct, cfg), nil
+		}})
+		t.Cleanup(func() {
+			factoryMapMu.Lock()
+			if hadPrev {
+				factoryMap[ct] = prev
+			} else {
+				delete(factoryMap, ct)
+			}
+			factoryMapMu.Unlock()
+		})
+
+		var nilMgr *ContainerMgr
+		if err := nilMgr.WithContainer(ct, func(Container) error { return nil }); err == nil {
+			t.Fatal("expected error for nil ContainerMgr")
+		}
+
+		mgr := NewContainerMgr(nil, BuildOptions{})
+		if err := mgr.WithContainer("", func(Container) error { return nil }); err == nil {
+			t.Fatal("expected error for empty container type")
+		}
+		if err := mgr.WithContainer(ct, nil); err == nil {
+			t.Fatal("expected error for nil callback")
+		}
+		if err := mgr.WithContainer(ct, func(Container) error { return nil }); err == nil {
+			t.Fatal("expected error for disabled/missing container")
+		}
+
+		if _, err := mgr.EnableContainer(context.Background(), "hysteria2", nil); err != nil {
+			t.Fatalf("EnableContainer: %v", err)
+		}
+
+		inCallback := make(chan struct{})
+		releaseCallback := make(chan struct{})
+		disableDone := make(chan error, 1)
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := mgr.WithContainer(" HYSTERIA2 ", func(c Container) error {
+				close(inCallback)
+				// Reading mgr.Get inside fn must NOT deadlock (m.mu is not held across fn).
+				if got, ok := mgr.Get(ct); !ok || got != c {
+					return fmt.Errorf("unexpected Get inside WithContainer: (%v, %v)", got, ok)
+				}
+				<-releaseCallback
+				return nil
+			})
+			if err != nil {
+				t.Errorf("WithContainer: %v", err)
+			}
+		}()
+
+		<-inCallback
+		go func() {
+			_, err := mgr.DisableContainer(context.Background(), string(ct))
+			disableDone <- err
+		}()
+
+		// DisableContainer must wait while WithContainer holds opMu.
+		select {
+		case err := <-disableDone:
+			t.Fatalf("DisableContainer finished before WithContainer released opMu: %v", err)
+		case <-time.After(40 * time.Millisecond):
+		}
+
+		close(releaseCallback)
+		wg.Wait()
+		if err := <-disableDone; err != nil {
+			t.Fatalf("DisableContainer: %v", err)
+		}
+	})
+
+	t.Run("StartAll ResumeContainerForwards and StartAll/RestoreAll/StopAll do not starve m.mu readers", func(t *testing.T) {
+		const ctSlow contracts.ContainerType = "singbox-slow-ops"
+		const ctOther contracts.ContainerType = "singbox-fast-other"
+
+		fm := newDynForwardManager(t, 25750, 25780)
+		sm := openDynTestStore(t)
+		um, err := usermanager.NewUserManagerWithStore(fm, sm, "node-1")
+		if err != nil {
+			t.Fatalf("NewUserManagerWithStore: %v", err)
+		}
+		if err := um.AddUser(usermanager.AddUserRequest{Username: "frank", Password: "pw"}); err != nil {
+			t.Fatalf("AddUser: %v", err)
+		}
+		if err := um.SuspendContainerForwards(ctSlow); err != nil {
+			t.Fatalf("SuspendContainerForwards: %v", err)
+		}
+
+		startEntered := make(chan struct{})
+		startRelease := make(chan struct{})
+		restoreEntered := make(chan struct{})
+		restoreRelease := make(chan struct{})
+		stopEntered := make(chan struct{})
+		stopRelease := make(chan struct{})
+
+		slowInst := newDynTestContainer(ctSlow, &dynTestConfig{})
+		slowInst.onStart = func() error {
+			close(startEntered)
+			<-startRelease
+			return nil
+		}
+		slowInst.onRestore = func(_ context.Context) error {
+			if _, err := um.GetBindPort(usermanager.GetBindPortRequest{
+				Username:      "frank",
+				TargetPort:    25751,
+				ContainerType: ctSlow,
+				InboundTag:    "slow-in",
+				Protocol:      contracts.ProtocolVMess,
+			}); err != nil {
+				return fmt.Errorf("expected StartAll to resume forwards before Start: %w", err)
+			}
+			select {
+			case <-restoreEntered:
+			default:
+				close(restoreEntered)
+			}
+			<-restoreRelease
+			return nil
+		}
+		slowInst.onStop = func() error {
+			close(stopEntered)
+			<-stopRelease
+			return nil
+		}
+
+		defer registerMgrFactory(ctOther, &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctOther, cfg), nil
+		}})()
+
+		mgr := NewContainerMgr(sm, BuildOptions{UserManager: um, PortClaimer: fm})
+		mgr.SetForTest(ctSlow, slowInst)
+
+		startDone := make(chan error, 1)
+		go func() {
+			startDone <- mgr.StartAll(context.Background())
+		}()
+
+		<-startEntered
+		// While StartAll blocks inside ctSlow.Start(), EnableContainer(ctOther) and Get() must NOT block!
+		enableDone := make(chan error, 1)
+		go func() {
+			_, err := mgr.EnableContainer(context.Background(), string(ctOther), nil)
+			enableDone <- err
+		}()
+		select {
+		case err := <-enableDone:
+			if err != nil {
+				t.Fatalf("EnableContainer(ctOther) while StartAll blocked: %v", err)
+			}
+		case <-time.After(1 * time.Second):
+			t.Fatal("EnableContainer(ctOther) starved while StartAll ran slow Start()")
+		}
+		close(startRelease)
+
+		<-restoreEntered
+		if _, ok := mgr.Get(ctSlow); !ok {
+			t.Fatal("Get(ctSlow) failed while Restore blocked")
+		}
+		close(restoreRelease)
+		if err := <-startDone; err != nil {
+			t.Fatalf("StartAll: %v", err)
+		}
+
+		// Verify RestoreAll non-starvation on m.mu too.
+		restoreEntered = make(chan struct{})
+		restoreRelease = make(chan struct{})
+		restoreDone := make(chan error, 1)
+		go func() {
+			restoreDone <- mgr.RestoreAll(context.Background())
+		}()
+		<-restoreEntered
+		if len(mgr.Types()) != 2 {
+			t.Fatal("Types() should respond immediately during RestoreAll")
+		}
+		close(restoreRelease)
+		if err := <-restoreDone; err != nil {
+			t.Fatalf("RestoreAll: %v", err)
+		}
+
+		// Verify StopAll non-starvation on m.mu.
+		stopDone := make(chan error, 1)
+		go func() {
+			stopDone <- mgr.StopAll()
+		}()
+		<-stopEntered
+		if _, err := mgr.DisableContainer(context.Background(), string(ctOther)); err != nil {
+			t.Fatalf("DisableContainer(ctOther) starved during StopAll: %v", err)
+		}
+		close(stopRelease)
+		if err := <-stopDone; err != nil {
+			t.Fatalf("StopAll: %v", err)
+		}
+	})
 }

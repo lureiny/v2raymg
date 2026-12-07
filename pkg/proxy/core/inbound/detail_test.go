@@ -729,3 +729,274 @@ func TestSanitizeDetailJSONForMCP(t *testing.T) {
 		}
 	})
 }
+
+func TestSanitizeDetailJSONForMCP_ExhaustiveBypassRegression(t *testing.T) {
+	cases := []struct {
+		name           string
+		input          string
+		secrets        []string
+		assertNonEmpty func(t *testing.T, parsed map[string]any)
+	}{
+		{
+			name: "tls certificates string key and certificateFile key",
+			input: `{
+				"container":"xray","tag":"tls-str","protocol":"vless","port":443,"listen_addr":"0.0.0.0","inbound_type":"direct",
+				"native":{
+					"tag":"tls-str","port":443,"protocol":"vless",
+					"streamSettings":{
+						"tlsSettings":{
+							"certificates":[
+								{"certificate":"-----BEGIN CERTIFICATE-----\nCERT-KEEP\n-----END CERTIFICATE-----","key":"-----BEGIN PRIVATE KEY-----\nSECRET-PEM-STR\n-----END PRIVATE KEY-----"}
+							]
+						}
+					}
+				}
+			}`,
+			secrets: []string{"SECRET-PEM-STR"},
+			assertNonEmpty: func(t *testing.T, parsed map[string]any) {
+				certs := parsed["native"].(map[string]any)["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)["certificates"].([]any)
+				c0 := certs[0].(map[string]any)
+				if c0["key"] != "[REDACTED]" {
+					t.Errorf("certificates[0].key = %#v, want [REDACTED]", c0["key"])
+				}
+				if !strings.Contains(c0["certificate"].(string), "CERT-KEEP") {
+					t.Errorf("certificate altered: %#v", c0["certificate"])
+				}
+			},
+		},
+		{
+			name: "tls certificates slice string key and standalone certificateFile map",
+			input: `{
+				"container":"xray","tag":"tls-slice","protocol":"vless","port":443,"listen_addr":"0.0.0.0","inbound_type":"direct",
+				"native":{
+					"tag":"tls-slice","port":443,"protocol":"vless",
+					"standaloneCert":{"certificateFile":"/etc/ssl/site.crt","key":["SECRET-PEM-LINE1","SECRET-PEM-LINE2"]},
+					"streamSettings":{
+						"tlsSettings":{
+							"certificates":[
+								{"certificate":["CERT-LINE-KEEP"],"key":["SECRET-ARR-1","SECRET-ARR-2"]},
+								{"certificate":["CERT-EMPTY-KEY"],"key":[]}
+							]
+						}
+					}
+				}
+			}`,
+			secrets: []string{"SECRET-PEM-LINE1", "SECRET-PEM-LINE2", "SECRET-ARR-1", "SECRET-ARR-2"},
+			assertNonEmpty: func(t *testing.T, parsed map[string]any) {
+				native := parsed["native"].(map[string]any)
+				standalone := native["standaloneCert"].(map[string]any)
+				if standalone["key"] != "[REDACTED]" || standalone["certificateFile"] != "/etc/ssl/site.crt" {
+					t.Errorf("standaloneCert mismatch: %+v", standalone)
+				}
+				certs := native["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)["certificates"].([]any)
+				c0 := certs[0].(map[string]any)
+				if c0["key"] != "[REDACTED]" {
+					t.Errorf("certificates[0].key = %#v, want [REDACTED]", c0["key"])
+				}
+				if len(c0["certificate"].([]any)) != 1 || c0["certificate"].([]any)[0] != "CERT-LINE-KEEP" {
+					t.Errorf("certificates[0].certificate altered: %#v", c0["certificate"])
+				}
+				c1 := certs[1].(map[string]any)
+				if keyArr, ok := c1["key"].([]any); !ok || len(keyArr) != 0 {
+					t.Errorf("empty certificates[1].key slice should stay empty, got %#v", c1["key"])
+				}
+			},
+		},
+		{
+			name: "reality mldsa65Seed, private-key, extensions secrets, and non-secrets preserved",
+			input: `{
+				"container":"xray","tag":"vless-pq","protocol":"vless","port":8443,"listen_addr":"127.0.0.1","inbound_type":"direct",
+				"extensions":{
+					"reality_private_key":"EXT-REALITY-PRIV",
+					"reality_mldsa65_seed":"EXT-MLDSA-SEED",
+					"reality_public_key":"EXT-REALITY-PUB-KEEP",
+					"private_key":"EXT-PRIV-KEY",
+					"psk":"EXT-PSK",
+					"password":"EXT-PASSWORD",
+					"seed":"EXT-SEED"
+				},
+				"native":{
+					"tag":"vless-pq","port":8443,"protocol":"vless",
+					"streamSettings":{
+						"realitySettings":{
+							"private-key":"NATIVE-KEBAB-PRIV",
+							"mldsa65Seed":"NATIVE-MLDSA-SEED",
+							"publicKey":"NATIVE-PUB-KEEP",
+							"serverNames":["example.com"],
+							"shortIds":["abcd1234"]
+						}
+					}
+				}
+			}`,
+			secrets: []string{
+				"EXT-REALITY-PRIV", "EXT-MLDSA-SEED", "EXT-PRIV-KEY", "EXT-PSK", "EXT-PASSWORD", "EXT-SEED",
+				"NATIVE-KEBAB-PRIV", "NATIVE-MLDSA-SEED",
+			},
+			assertNonEmpty: func(t *testing.T, parsed map[string]any) {
+				ext := parsed["extensions"].(map[string]any)
+				for _, k := range []string{"reality_private_key", "reality_mldsa65_seed", "private_key", "psk", "password", "seed"} {
+					if ext[k] != "[REDACTED]" {
+						t.Errorf("extensions[%q] = %#v, want [REDACTED]", k, ext[k])
+					}
+				}
+				if ext["reality_public_key"] != "EXT-REALITY-PUB-KEEP" {
+					t.Errorf("reality_public_key altered: %#v", ext["reality_public_key"])
+				}
+				rs := parsed["native"].(map[string]any)["streamSettings"].(map[string]any)["realitySettings"].(map[string]any)
+				if rs["private-key"] != "[REDACTED]" || rs["mldsa65Seed"] != "[REDACTED]" {
+					t.Errorf("realitySettings secrets not redacted: %+v", rs)
+				}
+				if rs["publicKey"] != "NATIVE-PUB-KEEP" {
+					t.Errorf("publicKey altered: %#v", rs["publicKey"])
+				}
+				if sNames := rs["serverNames"].([]any); len(sNames) != 1 || sNames[0] != "example.com" {
+					t.Errorf("serverNames altered: %#v", rs["serverNames"])
+				}
+				if sIDs := rs["shortIds"].([]any); len(sIDs) != 1 || sIDs[0] != "abcd1234" {
+					t.Errorf("shortIds altered: %#v", rs["shortIds"])
+				}
+			},
+		},
+		{
+			name: "settings.accounts[].pass and user+pass map, quicSettings.key, kcpSettings.seed, wireguard secretKey, echServerKeys",
+			input: `{
+				"container":"xray","tag":"multi-bypass","protocol":"socks","port":1080,"listen_addr":"127.0.0.1","inbound_type":"direct",
+				"native":{
+					"tag":"multi-bypass","port":1080,"protocol":"socks",
+					"meta":{"key":"keep-non-secret-key","seed":"keep-non-secret-seed","pass":"keep-non-secret-pass"},
+					"settings":{
+						"secretKey":"WG-SECRET-KEY",
+						"accounts":[
+							{"user":"socks-user-keep","pass":"SOCKS-PASS-SECRET"},
+							{"pass":"PASS-ONLY-IN-ACCOUNTS"}
+						]
+					},
+					"accountPair":{"user":"pair-user-keep","pass":"PAIR-PASS-SECRET"},
+					"streamSettings":{
+						"quicSettings":{"security":"aes-128-gcm","key":"QUIC-KEY-SECRET","header":{"type":"srtp"}},
+						"kcpSettings":{"seed":"KCP-SEED-SECRET","header":{"type":"utp"}},
+						"tlsSettings":{"echServerKeys":["ECH-SERVER-KEY-1","ECH-SERVER-KEY-2"]}
+					}
+				}
+			}`,
+			secrets: []string{
+				"WG-SECRET-KEY", "SOCKS-PASS-SECRET", "PASS-ONLY-IN-ACCOUNTS",
+				"PAIR-PASS-SECRET", "QUIC-KEY-SECRET", "KCP-SEED-SECRET",
+				"ECH-SERVER-KEY-1", "ECH-SERVER-KEY-2",
+			},
+			assertNonEmpty: func(t *testing.T, parsed map[string]any) {
+				if parsed["tag"] != "multi-bypass" || parsed["protocol"] != "socks" || parsed["port"] != float64(1080) {
+					t.Errorf("top-level metadata altered: %+v", parsed)
+				}
+				native := parsed["native"].(map[string]any)
+				meta := native["meta"].(map[string]any)
+				if meta["key"] != "keep-non-secret-key" || meta["seed"] != "keep-non-secret-seed" || meta["pass"] != "keep-non-secret-pass" {
+					t.Errorf("non-contextual metadata key/seed/pass should be preserved: %+v", meta)
+				}
+				settings := native["settings"].(map[string]any)
+				if settings["secretKey"] != "[REDACTED]" {
+					t.Errorf("settings.secretKey = %#v, want [REDACTED]", settings["secretKey"])
+				}
+				accounts := settings["accounts"].([]any)
+				a0 := accounts[0].(map[string]any)
+				a1 := accounts[1].(map[string]any)
+				if a0["user"] != "socks-user-keep" || a0["pass"] != "[REDACTED]" || a1["pass"] != "[REDACTED]" {
+					t.Errorf("accounts redaction mismatch: %+v", accounts)
+				}
+				pair := native["accountPair"].(map[string]any)
+				if pair["user"] != "pair-user-keep" || pair["pass"] != "[REDACTED]" {
+					t.Errorf("accountPair redaction mismatch: %+v", pair)
+				}
+				ss := native["streamSettings"].(map[string]any)
+				qs := ss["quicSettings"].(map[string]any)
+				if qs["key"] != "[REDACTED]" || qs["security"] != "aes-128-gcm" || qs["header"].(map[string]any)["type"] != "srtp" {
+					t.Errorf("quicSettings mismatch: %+v", qs)
+				}
+				ks := ss["kcpSettings"].(map[string]any)
+				if ks["seed"] != "[REDACTED]" || ks["header"].(map[string]any)["type"] != "utp" {
+					t.Errorf("kcpSettings mismatch: %+v", ks)
+				}
+				ts := ss["tlsSettings"].(map[string]any)
+				if ts["echServerKeys"] != "[REDACTED]" {
+					t.Errorf("tlsSettings.echServerKeys = %#v, want [REDACTED]", ts["echServerKeys"])
+				}
+			},
+		},
+		{
+			name: "case and separator insensitive variants (secret_key, secret-key, ech_server_keys, mldsa65_seed)",
+			input: `{
+				"secret_key":"SEC-SNAKE","secret-key":"SEC-KEBAB",
+				"ech_server_keys":"ECH-SNAKE","mldsa65_seed":"MLDSA-SNAKE",
+				"REALITY_MLDSA65_SEED":"REALITY-MLDSA-UPPER",
+				"REALITY-PRIVATE-KEY":"REALITY-PRIV-KEBAB"
+			}`,
+			secrets: []string{
+				"SEC-SNAKE", "SEC-KEBAB", "ECH-SNAKE",
+				"MLDSA-SNAKE", "REALITY-MLDSA-UPPER", "REALITY-PRIV-KEBAB",
+			},
+			assertNonEmpty: func(t *testing.T, parsed map[string]any) {
+				for k, v := range parsed {
+					if v != "[REDACTED]" {
+						t.Errorf("key %q = %#v, want [REDACTED]", k, v)
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := inbound.SanitizeDetailJSONForMCP(tc.input)
+			for _, secret := range tc.secrets {
+				if strings.Contains(got, secret) {
+					t.Fatalf("secret %q leaked in sanitized JSON:\n%s", secret, got)
+				}
+			}
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+				t.Fatalf("sanitized output invalid JSON: %v\n%s", err, got)
+			}
+			tc.assertNonEmpty(t, parsed)
+		})
+	}
+
+	t.Run("BuildDetail preserves adapter-free extensions then SanitizeDetailJSONForMCP redacts them", func(t *testing.T) {
+		inb := &stubInbound{
+			tag:        "vless-adapter-raw",
+			protocol:   contracts.ProtocolVLess,
+			port:       10444,
+			listenAddr: "127.0.0.1",
+			cfg: &inbound.Config{
+				Extensions: map[string]any{
+					"reality_private_key":  "BUILD-EXT-PRIV",
+					"reality_mldsa65_seed": "BUILD-EXT-SEED",
+					"reality_public_key":   "BUILD-EXT-PUB-KEEP",
+					"psk":                  "BUILD-EXT-PSK",
+					"password":             "BUILD-EXT-PW",
+					"seed":                 "BUILD-EXT-RAW-SEED",
+				},
+			},
+			native: []byte(`{"tag":"vless-adapter-raw","streamSettings":{"realitySettings":{"privateKey":"NATIVE-PRIV","mldsa65Seed":"NATIVE-SEED","publicKey":"NATIVE-PUB-KEEP"}}}`),
+		}
+		detail, err := inbound.BuildDetail(contracts.ContainerXray, inb, nil, nil)
+		if err != nil {
+			t.Fatalf("BuildDetail: %v", err)
+		}
+		raw, err := json.Marshal(detail)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		got := inbound.SanitizeDetailJSONForMCP(string(raw))
+		for _, secret := range []string{
+			"BUILD-EXT-PRIV", "BUILD-EXT-SEED", "BUILD-EXT-PSK",
+			"BUILD-EXT-PW", "BUILD-EXT-RAW-SEED", "NATIVE-PRIV", "NATIVE-SEED",
+		} {
+			if strings.Contains(got, secret) {
+				t.Fatalf("secret %q leaked after BuildDetail -> SanitizeDetailJSONForMCP: %s", secret, got)
+			}
+		}
+		if !strings.Contains(got, "BUILD-EXT-PUB-KEEP") || !strings.Contains(got, "NATIVE-PUB-KEEP") {
+			t.Fatalf("public keys should remain intact: %s", got)
+		}
+	})
+}

@@ -1,22 +1,21 @@
 # v2raymg
 
-Proxy node management tool that orchestrates multiple proxy kernels (xray / hysteria / snell / mihomo). Supports multi-node cluster deployment with center/end node architecture.
+Proxy node management tool that orchestrates multiple proxy kernels (xray / hysteria / snell / mihomo). Supports multi-node peer-to-peer cluster deployment with SQLite-backed container and inbound state persistence.
 
 ## Architecture
 
-- **Center Node** — cluster coordinator, handles node discovery and state synchronization
-- **End Node** — runs proxy containers, exposes HTTP management API and gRPC for cluster communication
+- **Peer-to-Peer Cluster Nodes (`end_node`)** — each node runs proxy containers, exposes the HTTP management API (and optional embedded `/mcp` server), and discovers/syncs cluster state with peer nodes over gRPC.
 
 ## Supported Proxy Kernels
 
-| Kernel  | Container | Protocols (MVP)                | Notes |
-|---------|-----------|--------------------------------|-------|
-| xray    | `xray`    | VLESS / VMess / Trojan / Shadowsocks / SOCKS5 / HTTP (plus Reality, ws/grpc/httpupgrade/xhttp transports) | Primary kernel, most feature-complete |
-| hysteria | `hysteria` | Hysteria2 (UDP)              | Single-inbound specialization |
-| snell   | `snell`   | Snell v4                       | Single-inbound kernel |
-| mihomo  | `mihomo`  | VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC | Shared-credential listener per inbound; user-level isolation via the forward layer. Hysteria2 / TUIC use UDP forward rules. Tracks MetaCubeX/mihomo Alpha |
+| Kernel   | Container  | Protocols (MVP) | Notes |
+|----------|------------|-----------------|-------|
+| xray     | `xray`     | VLESS / VMess / Trojan / Shadowsocks / SOCKS5 / HTTP (plus Reality, ws/grpc/httpupgrade/xhttp transports) | Primary kernel, supports `direct` and `chain` inbounds |
+| hysteria | `hysteria` | Hysteria2 (UDP) | Single-inbound specialization (`Mode A`) |
+| snell    | `snell`    | Snell v5 (default `v5.0.1`) | Single-inbound kernel (`Mode A`) |
+| mihomo   | `mihomo`   | VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / AnyTLS | Shared-credential listener per inbound; user-level isolation via the forward layer; supports `direct` and `chain` inbounds. Tracks MetaCubeX/mihomo Alpha |
 
-All kernels plug into the same Container abstraction (`pkg/proxy/core/container`), share the forward layer for user-facing ports (`pkg/proxy/forward`), and are driven by the same HTTP / RPC / subscription / updater surface. Adding a new kernel follows the three principles in `docs/container-design-principles.md`.
+All kernels plug into the same Container abstraction (`pkg/proxy/core/container`), share the forward layer for user-facing ports (`pkg/proxy/forward`), support dynamic runtime enable/disable via `PUT /api/containers/:type` (persisted in SQLite `container_states`), and are driven by the same HTTP / RPC / MCP / subscription / updater surface. Adding a new kernel follows the three principles in [`docs/container-design-principles.md`](docs/container-design-principles.md).
 
 ## Quick Start
 
@@ -50,11 +49,11 @@ v2raymg server --conf config.yaml
 v2raymg cli --conf .v2raymg-tools.yaml
 ```
 
-The interactive CLI provides commands for node, user, inbound, certificate, and statistics management with auto-completion.
+The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `SetInboundTags`, chain/access-tag options), certificate, and statistics management with auto-completion.
 
 ## HTTP API
 
-Public routes (`/sub`, `/api/login`, `/api/authHysteria2`) do not require authentication. All other routes are under `/api` and require JWT or `X-Token` header.
+Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not require authentication. All other `/api/*` and `/mcp` routes require JWT (`Authorization: Bearer <token>`) or `X-Token` header. See [`docs/http-api-reference.md`](docs/http-api-reference.md) for the complete request/response specification.
 
 ### Public (No Auth)
 
@@ -86,6 +85,7 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`) do not require authen
 | PUT | `/api/user` | Update user password/expiry |
 | DELETE | `/api/user` | Delete user |
 | POST | `/api/user/reset` | Reset user proxy key |
+| POST | `/api/user/reset-traffic` | Reset user cumulative persistent traffic counters |
 | PUT | `/api/user/:name/role` | Set user role |
 | PUT | `/api/user/:name/bandwidth` | Set user bandwidth limit |
 | PUT | `/api/user/:name/client-limit` | Set user client limit |
@@ -95,17 +95,20 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`) do not require authen
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/inbound` | Get inbound configuration |
-| POST | `/api/inbound` | Add inbound (raw JSON) |
-| GET | `/api/inbounds` | List all inbounds (all containers) |
-| DELETE | `/api/inbounds` | Delete inbound by container + name |
-| POST | `/api/inbound/fast` | Quick add inbound (protocol + stream selection) |
+| GET | `/api/inbound` | Get unified inbound detail (`Detail` / `[]Detail`) across containers (supports `src_tag` & `container` filters) |
+| POST | `/api/inbound` | Add inbound (raw JSON, `xray` only) |
+| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `access_tags`, redacted chain summary) |
+| PUT | `/api/inbounds/tags` | Dynamically update inbound Layer 2 `access_tags` without restart |
+| DELETE | `/api/inbounds` | Delete inbound by `container` + `name` |
+| POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain` modes & Layer 2 `access_tags`) |
 
 ### Admin — Node & Cluster
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/node` | Get all cluster nodes |
+| GET | `/api/node` | Get all cluster nodes (`node_id`, `duplicate_name`, `groups`) |
+| GET | `/api/containers` | List node containers, chain capability, and runtime states (supports `include_disabled`) |
+| PUT | `/api/containers/:type` | Dynamically enable or disable a container (persisted in SQLite `container_states`) |
 | GET | `/api/node/:name/groups` | Get node groups (cluster mode) |
 | PUT | `/api/node/:name/groups` | Set node groups (cluster mode) |
 | PUT | `/api/gateway` | Enable/disable gateway mode |
@@ -120,18 +123,19 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`) do not require authen
 | POST | `/api/cert/transfer` | Transfer cert to remote node |
 | DELETE | `/api/cert` | Delete certificate |
 
-### Admin — Operations
+### Admin — Operations & MCP
 
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/update` | Update proxy binary version |
-| GET | `/api/metrics` | Prometheus metrics endpoint |
+| GET | `/api/metrics` | Prometheus metrics endpoint (when `enable_prometheus: true`) |
+| POST/GET/DELETE | `/mcp` | Embedded stateless MCP server (when `end_node.mcp.enabled: true`) |
 
 ## Embedded MCP Server
 
-v2raymg includes an embedded **Stateless Streamable HTTP MCP server** mounted at `/mcp` on the HTTP management server (disabled by default via `end_node.mcp.enabled: false`, and read-only by default via `end_node.mcp.read_only: true`). It shares the same `Endpoint` execution functions, authentication (`X-Token` / `Bearer JWT`), and role isolation as the HTTP API, while redacting `auth_token` fields in MCP responses.
+v2raymg includes an embedded **Stateless Streamable HTTP MCP server** mounted at `/mcp` on the HTTP management server (disabled by default via `end_node.mcp.enabled: false`, and read-only by default via `end_node.mcp.read_only: true`). It shares the same `Endpoint` execution functions, authentication (`X-Token` / `Bearer JWT`), and role isolation as the HTTP API, while automatically redacting `auth_token` fields (`list_users`/`get_profile`/`reset_auth_token`), secret/key/seed/password fields in `get_inbound` (`SanitizeDetailJSONForMCP`), and `chain_uri` secrets in `list_inbounds`.
 
-See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, the full 32-tool reference, and developer extension instructions.
+See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 34-tool reference, and developer extension instructions.
 
 ## Configuration
 

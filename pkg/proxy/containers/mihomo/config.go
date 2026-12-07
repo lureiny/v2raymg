@@ -47,23 +47,35 @@ func (c *MihomoConfig) Decode(cfg map[string]any) error {
 	c.ReleaseTag = "latest"
 	c.AutoDownload = true
 
-	if v, ok := cfg["binary_path"].(string); ok {
-		c.BinaryPath = v
+	if err := decodeStringField(cfg, "binary_path", &c.BinaryPath); err != nil {
+		return err
 	}
-	if v, ok := cfg["config_file_path"].(string); ok {
-		c.ConfigFilePath = v
+	if err := decodeStringField(cfg, "config_file_path", &c.ConfigFilePath); err != nil {
+		return err
 	}
-	if v, ok := cfg["data_dir"].(string); ok {
-		c.DataDir = v
+	if raw, exists := cfg["config_file"]; exists && raw != nil {
+		v, ok := raw.(string)
+		if !ok {
+			return fmt.Errorf("mihomo: config_file must be a string")
+		}
+		if strings.TrimSpace(v) == "" {
+			return fmt.Errorf("mihomo: config_file must not be empty")
+		}
+		if _, hasExplicit := cfg["config_file_path"]; !hasExplicit {
+			c.ConfigFilePath = v
+		}
 	}
-	if v, ok := cfg["external_controller"].(string); ok {
-		c.ExternalController = v
+	if err := decodeStringField(cfg, "data_dir", &c.DataDir); err != nil {
+		return err
 	}
-	if v, ok := cfg["secret"].(string); ok {
-		c.Secret = v
+	if err := decodeStringField(cfg, "external_controller", &c.ExternalController); err != nil {
+		return err
 	}
-	if v, ok := cfg["release_tag"].(string); ok {
-		c.ReleaseTag = v
+	if err := decodeStringField(cfg, "secret", &c.Secret); err != nil {
+		return err
+	}
+	if err := decodeStringField(cfg, "release_tag", &c.ReleaseTag); err != nil {
+		return err
 	}
 	if v, ok := cfg["auto_download"].(bool); ok {
 		c.AutoDownload = v
@@ -72,26 +84,56 @@ func (c *MihomoConfig) Decode(cfg map[string]any) error {
 	return c.validate()
 }
 
+func decodeStringField(cfg map[string]any, key string, target *string) error {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("mihomo: %s must be a string", key)
+	}
+	*target = v
+	return nil
+}
+
 func (c *MihomoConfig) validate() error {
-	if c.BinaryPath == "" {
+	if strings.TrimSpace(c.BinaryPath) == "" {
 		return fmt.Errorf("mihomo: binary_path must not be empty")
 	}
-	if c.ConfigFilePath == "" {
+	if strings.TrimSpace(c.ConfigFilePath) == "" {
 		return fmt.Errorf("mihomo: config_file_path must not be empty")
 	}
-	if c.DataDir == "" {
+	if strings.TrimSpace(c.DataDir) == "" {
 		return fmt.Errorf("mihomo: data_dir must not be empty")
 	}
-	if c.ExternalController == "" {
+	if strings.TrimSpace(c.ExternalController) == "" {
 		return fmt.Errorf("mihomo: external_controller must not be empty")
 	}
-	if _, _, err := net.SplitHostPort(c.ExternalController); err != nil {
+	host, portStr, err := net.SplitHostPort(c.ExternalController)
+	if err != nil {
 		return fmt.Errorf("mihomo: external_controller %q is not a valid host:port: %w", c.ExternalController, err)
 	}
-	if c.ReleaseTag == "" {
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port <= 0 || port > 65535 {
+		return fmt.Errorf("mihomo: external_controller %q port must be an integer in 1..65535", c.ExternalController)
+	}
+	if !isLoopbackControllerHost(host) && strings.TrimSpace(c.Secret) == "" {
+		return fmt.Errorf("mihomo: secret must not be empty when external_controller host %q is non-loopback", host)
+	}
+	if strings.TrimSpace(c.ReleaseTag) == "" {
 		return fmt.Errorf("mihomo: release_tag must not be empty")
 	}
 	return nil
+}
+
+func isLoopbackControllerHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 // ManagementPorts returns the REST controller port parsed from ExternalController, if valid.

@@ -160,18 +160,25 @@ type UserManager struct {
 	// nil or empty means "no filtering" (backward compat / fail-open).
 	// Protected by mu.
 	cachedNodeGroups map[string]struct{}
+
+	// suspendedContainers tracks containers whose forwards are suspended
+	// (e.g. via DisableContainer). suspendMu is strictly a leaf lock (never held
+	// across m.mu or forwardMgr calls) so lock order m.mu -> forwardMgr.mu holds.
+	suspendMu           sync.RWMutex
+	suspendedContainers map[contracts.ContainerType]bool
 }
 
 // NewUserManager creates a new user manager (pure in-memory mode, no persistence).
 // localNodeName identifies this node for version stamping; use the node's config name.
 func NewUserManager(fm forward.ForwardManager, localNodeName string) *UserManager {
 	return &UserManager{
-		users:             make(map[string]*contracts.User),
-		forwardMgr:        fm,
-		localNodeName:     localNodeName,
-		eventCh:           make(chan UserEvent, 100), // Buffered channel
-		statsCollector:    newStatsCollector(fm, time.Second),
-		lastSeenUserTotal: make(map[string][2]int64),
+		users:               make(map[string]*contracts.User),
+		forwardMgr:          fm,
+		localNodeName:       localNodeName,
+		eventCh:             make(chan UserEvent, 100), // Buffered channel
+		statsCollector:      newStatsCollector(fm, time.Second),
+		lastSeenUserTotal:   make(map[string][2]int64),
+		suspendedContainers: make(map[contracts.ContainerType]bool),
 	}
 }
 
@@ -180,13 +187,14 @@ func NewUserManager(fm forward.ForwardManager, localNodeName string) *UserManage
 // localNodeName identifies this node for version stamping; use the node's config name.
 func NewUserManagerWithStore(fm forward.ForwardManager, storeMgr *store.StoreManager, localNodeName string) (*UserManager, error) {
 	m := &UserManager{
-		users:             make(map[string]*contracts.User),
-		forwardMgr:        fm,
-		localNodeName:     localNodeName,
-		store:             storeMgr.UserStore(),
-		eventCh:           make(chan UserEvent, 100),
-		statsCollector:    newStatsCollector(fm, time.Second),
-		lastSeenUserTotal: make(map[string][2]int64),
+		users:               make(map[string]*contracts.User),
+		forwardMgr:          fm,
+		localNodeName:       localNodeName,
+		store:               storeMgr.UserStore(),
+		eventCh:             make(chan UserEvent, 100),
+		statsCollector:      newStatsCollector(fm, time.Second),
+		lastSeenUserTotal:   make(map[string][2]int64),
+		suspendedContainers: make(map[contracts.ContainerType]bool),
 	}
 
 	loaded, err := storeMgr.UserStore().Load()
@@ -959,6 +967,9 @@ func (m *UserManager) GetBindPort(req GetBindPortRequest) (uint32, error) {
 	if req.InboundTag == "" {
 		return 0, errors.New(errors.ErrInvalidUserSpec, "inbound tag is required")
 	}
+	if m.isContainerSuspended(req.ContainerType) {
+		return 0, errors.New(errors.ErrContainerNotRunning, fmt.Sprintf("container %s forwards are suspended", contracts.NormalizeContainerType(string(req.ContainerType))))
+	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -976,6 +987,9 @@ func (m *UserManager) GetBindPort(req GetBindPortRequest) (uint32, error) {
 	// ForwardManager handles port allocation - just pass target info
 	if m.forwardMgr == nil {
 		return 0, errors.New(errors.ErrInternal, "forward manager not available")
+	}
+	if m.isContainerSuspended(req.ContainerType) {
+		return 0, errors.New(errors.ErrContainerNotRunning, fmt.Sprintf("container %s forwards are suspended", contracts.NormalizeContainerType(string(req.ContainerType))))
 	}
 
 	// Sync user bandwidth limits to ForwardManager before creating rule
@@ -1037,6 +1051,13 @@ func (m *UserManager) GetBindPort(req GetBindPortRequest) (uint32, error) {
 		} else {
 			return 0, errors.Wrap(errors.ErrInternal, "failed to add forward rule", err)
 		}
+	}
+
+	// Re-check after AddRule in case SuspendContainerForwards marked the
+	// container suspended concurrently; clean up immediately so nothing leaks.
+	if m.isContainerSuspended(req.ContainerType) {
+		_ = m.forwardMgr.RemoveRule(createdRule.RuleKey())
+		return 0, errors.New(errors.ErrContainerNotRunning, fmt.Sprintf("container %s forwards are suspended", contracts.NormalizeContainerType(string(req.ContainerType))))
 	}
 
 	// Update user's bind ports and port mappings
@@ -1108,6 +1129,12 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 	if m.forwardMgr == nil {
 		return 0, errors.New(errors.ErrInternal, "forward manager not available")
 	}
+	suspendedErr := func() error {
+		return errors.New(errors.ErrContainerNotRunning, fmt.Sprintf("container %s forwards are suspended", contracts.NormalizeContainerType(string(containerType))))
+	}
+	if m.isContainerSuspended(containerType) {
+		return 0, suspendedErr()
+	}
 
 	// Step 1: snapshot existing rule fields needed to rebuild the relay
 	ruleKey := string(containerType) + ":" + inboundTag + ":" + username
@@ -1120,6 +1147,10 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 		return 0, errors.New(errors.ErrInternal, fmt.Sprintf("could not parse target port from rule TargetAddr=%s", existingRule.TargetAddr))
 	}
 	oldListenPort := existingRule.ListenPort
+
+	if m.isContainerSuspended(containerType) {
+		return 0, suspendedErr()
+	}
 
 	// Step 2: MAKE — start new relay under a temporary inbound tag to avoid key conflict.
 	// Using a temp tag gives a different RuleKey while pointing to the same TargetAddr.
@@ -1148,6 +1179,10 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 	if err != nil {
 		return 0, errors.Wrap(errors.ErrInternal, "failed to allocate new forward port", err)
 	}
+	if m.isContainerSuspended(containerType) {
+		_ = m.forwardMgr.RemoveRule(createdTmpRule.RuleKey())
+		return 0, suspendedErr()
+	}
 	newPort := createdTmpRule.ListenPort
 
 	// Step 3: BREAK — remove old relay only after new one is confirmed up
@@ -1160,6 +1195,13 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 	// Step 4: replace temp relay with the canonical one under the proper rule key.
 	// Remove temp first, then re-add with the real inbound tag and the exact new port.
 	_ = m.forwardMgr.RemoveRule(tmpRuleKey)
+	if m.isContainerSuspended(containerType) {
+		m.mu.Lock()
+		m.stripUserBindPortLocked(username, oldListenPort)
+		m.mu.Unlock()
+		return 0, suspendedErr()
+	}
+
 	finalRule := forward.ForwardRule{
 		Username:              username,
 		ContainerType:         containerType,
@@ -1185,13 +1227,29 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 		finalRule.ListenPort = 0
 		createdFinalRule, err = m.forwardMgr.AddRule(finalRule)
 		if err != nil {
+			m.mu.Lock()
+			m.stripUserBindPortLocked(username, oldListenPort)
+			m.mu.Unlock()
 			return 0, errors.Wrap(errors.ErrInternal, "failed to finalize forward rule", err)
 		}
 		newPort = createdFinalRule.ListenPort
 	}
+	if m.isContainerSuspended(containerType) {
+		_ = m.forwardMgr.RemoveRule(createdFinalRule.RuleKey())
+		m.mu.Lock()
+		m.stripUserBindPortLocked(username, oldListenPort)
+		m.mu.Unlock()
+		return 0, suspendedErr()
+	}
 
 	// Step 5: update user state now that the new relay is confirmed
 	m.mu.Lock()
+	if m.isContainerSuspended(containerType) {
+		_ = m.forwardMgr.RemoveRule(createdFinalRule.RuleKey())
+		m.stripUserBindPortLocked(username, oldListenPort)
+		m.mu.Unlock()
+		return 0, suspendedErr()
+	}
 	user, exists := m.users[username]
 	if !exists {
 		m.mu.Unlock()
@@ -1611,17 +1669,82 @@ func (m *UserManager) ReleaseInboundPorts(inboundTag string, dstPorts ...uint32)
 	return nil
 }
 
-// SuspendContainerForwards stops and removes all active forward rules owned by
-// containerType and strips their released ListenPorts from affected users'
-// in-memory BindPorts, while preserving user.PortMappings (in memory and
-// SQLite) and persisted inbounds so re-enabling the container restores each
-// user's exact preferred port.
+func (m *UserManager) isContainerSuspended(containerType contracts.ContainerType) bool {
+	if m == nil {
+		return false
+	}
+	ct := contracts.NormalizeContainerType(string(containerType))
+	if ct == "" {
+		return false
+	}
+	m.suspendMu.RLock()
+	suspended := m.suspendedContainers[ct]
+	m.suspendMu.RUnlock()
+	return suspended
+}
+
+func (m *UserManager) setContainerSuspended(containerType contracts.ContainerType, suspended bool) {
+	if m == nil {
+		return
+	}
+	ct := contracts.NormalizeContainerType(string(containerType))
+	if ct == "" {
+		return
+	}
+	m.suspendMu.Lock()
+	if suspended {
+		if m.suspendedContainers == nil {
+			m.suspendedContainers = make(map[contracts.ContainerType]bool)
+		}
+		m.suspendedContainers[ct] = true
+	} else if m.suspendedContainers != nil {
+		delete(m.suspendedContainers, ct)
+	}
+	m.suspendMu.Unlock()
+}
+
+func (m *UserManager) stripUserBindPortLocked(username string, port uint32) {
+	if port == 0 {
+		return
+	}
+	user, exists := m.users[username]
+	if !exists || user == nil || len(user.BindPorts) == 0 {
+		return
+	}
+	kept := make([]uint32, 0, len(user.BindPorts))
+	for _, p := range user.BindPorts {
+		if p != port {
+			kept = append(kept, p)
+		}
+	}
+	user.BindPorts = kept
+}
+
+// ResumeContainerForwards clears the suspended flag for containerType so future
+// GetBindPort and RotateUserPortForInbound calls for that container are allowed.
+// Nil-safe and idempotent.
+func (m *UserManager) ResumeContainerForwards(containerType contracts.ContainerType) {
+	m.setContainerSuspended(containerType, false)
+}
+
+// SuspendContainerForwards marks containerType as suspended, stops and removes all
+// active forward rules owned by containerType, and strips their released ListenPorts
+// from affected users' in-memory BindPorts, while preserving user.PortMappings
+// (in memory and SQLite) and persisted inbounds so re-enabling the container
+// restores each user's exact preferred port.
 func (m *UserManager) SuspendContainerForwards(containerType contracts.ContainerType) error {
-	if m == nil || m.forwardMgr == nil {
+	if m == nil {
 		return nil
 	}
 	ct := contracts.NormalizeContainerType(string(containerType))
 	if ct == "" {
+		return nil
+	}
+
+	// Mark suspended BEFORE tearing down rules so concurrent GetBindPort /
+	// RotateUserPortForInbound calls observe the suspension immediately.
+	m.setContainerSuspended(ct, true)
+	if m.forwardMgr == nil {
 		return nil
 	}
 

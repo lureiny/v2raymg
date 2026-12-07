@@ -4,6 +4,7 @@ const (
 	Login       = "api/login"
 	ListNodeURI = "api/node"
 	ListCert    = "api/getCerts"
+	Containers  = "api/containers"
 
 	Gateway   = "api/gateway"
 	PingCheck = "api/pingCheck"

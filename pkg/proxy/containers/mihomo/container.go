@@ -94,6 +94,9 @@ type MihomoContainer struct {
 	closeWg   sync.WaitGroup
 	closed    bool
 
+	lifecycleMu sync.Mutex
+	session     *mihomoSession
+
 	// safePathRoots feeds mihomo's SAFE_PATHS env var at process start.
 	// mihomo refuses config paths that aren't under $PWD (the -d DataDir)
 	// or under one of these extra roots. Use WithSafePathRoots to include
@@ -189,15 +192,43 @@ type mihomoHooks struct {
 // half-configured. The event handler / reconcile loop are intentionally not
 // torn down on intermediate failure: the goroutines are cheap, and a later
 // Start() retry doesn't need to re-subscribe.
+type mihomoSession struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
 func (h *mihomoHooks) GetRunFunc() (func() error, func() error) {
 	run := func() error {
-		h.c.startUserEventHandler()
-		h.c.startReconcileLoop()
+		s := &mihomoSession{}
+		s.ctx, s.cancel = context.WithCancel(context.Background())
+		h.c.lifecycleMu.Lock()
+		if old := h.c.session; old != nil {
+			old.cancel()
+		}
+		h.c.session = s
+		h.c.lifecycleMu.Unlock()
+
+		h.c.startUserEventHandlerWithSession(s)
+		h.c.startReconcileLoopWithSession(s)
+
+		cleanupSession := func() {
+			h.c.stopReconcileLoop()
+			h.c.lifecycleMu.Lock()
+			if h.c.session == s {
+				h.c.session = nil
+			}
+			h.c.lifecycleMu.Unlock()
+			s.cancel()
+			s.wg.Wait()
+		}
 
 		if err := h.c.startProcess(); err != nil {
+			cleanupSession()
 			return err
 		}
 		if err := h.c.restoreAndPushInbounds(); err != nil {
+			cleanupSession()
 			_ = h.c.stopProcess()
 			return fmt.Errorf("mihomo: restore inbounds after start: %w", err)
 		}
@@ -206,6 +237,14 @@ func (h *mihomoHooks) GetRunFunc() (func() error, func() error) {
 	}
 	stop := func() error {
 		h.c.stopReconcileLoop()
+		h.c.lifecycleMu.Lock()
+		s := h.c.session
+		h.c.session = nil
+		h.c.lifecycleMu.Unlock()
+		if s != nil {
+			s.cancel()
+			s.wg.Wait()
+		}
 		return h.c.stopProcess()
 	}
 	return run, stop
@@ -299,8 +338,19 @@ func (c *MihomoContainer) Close() {
 		c.reconcileStopCh = nil
 		c.mu.Unlock()
 
+		c.lifecycleMu.Lock()
+		s := c.session
+		c.session = nil
+		c.lifecycleMu.Unlock()
+		if s != nil {
+			s.cancel()
+		}
+
 		if reconcileStopCh != nil {
 			close(reconcileStopCh)
+		}
+		if s != nil {
+			s.wg.Wait()
 		}
 		c.reconcileWg.Wait()
 
@@ -312,6 +362,24 @@ func (c *MihomoContainer) Close() {
 		}
 		c.closeWg.Wait()
 	})
+}
+
+func (c *MihomoContainer) isClosed() bool {
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	return closed
+}
+
+func (c *MihomoContainer) ensureSession() *mihomoSession {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	if c.session == nil {
+		s := &mihomoSession{}
+		s.ctx, s.cancel = context.WithCancel(context.Background())
+		c.session = s
+	}
+	return c.session
 }
 
 func (c *MihomoContainer) Init(_ any) error { return nil }
@@ -362,6 +430,9 @@ func (c *MihomoContainer) GetInboundMeta(tag string) (contracts.InboundMeta, boo
 // InboundStore without reloading the mihomo process, then runs bidirectional
 // user reconciliation so ports are allocated or revoked immediately.
 func (c *MihomoContainer) SetInboundAccessTags(tag string, accessTags []string) error {
+	if c.isClosed() {
+		return fmt.Errorf("mihomo: container is closed")
+	}
 	normalized, err := contracts.NormalizeAccessTags(accessTags)
 	if err != nil {
 		return fmt.Errorf("mihomo: %w", err)
@@ -555,6 +626,9 @@ func (c *MihomoContainer) refreshCachedVersionAfterRestart() {
 // mihomo accepts the config and only logs the bind failure, leaving us
 // advertising a listener that never came up.
 func (c *MihomoContainer) FastAddInbound(tag string, params map[string]any) error {
+	if c.isClosed() {
+		return fmt.Errorf("mihomo: container is closed")
+	}
 	if err := contracts.ValidateInboundTag(tag); err != nil {
 		return fmt.Errorf("mihomo: %w", err)
 	}
@@ -824,6 +898,9 @@ func (c *MihomoContainer) addInboundLocked(tag string, inb *MihomoInbound) error
 // pointing at a dead listener if release failed after REST succeeded,
 // and reconcileUsers does not sweep inbound-tag-scoped orphans.
 func (c *MihomoContainer) RemoveInboundConfig(tag string) error {
+	if c.isClosed() {
+		return fmt.Errorf("mihomo: container is closed")
+	}
 	c.inboundsMu.Lock()
 	defer c.inboundsMu.Unlock()
 
@@ -987,8 +1064,12 @@ func (c *MihomoContainer) pushConfigLocked() error {
 // view before committing the delete locally.
 func (c *MihomoContainer) pushConfigWithSnapshot(inbounds []*MihomoInbound) error {
 	c.mu.RLock()
+	closed := c.closed
 	rc := c.restClient
 	c.mu.RUnlock()
+	if closed {
+		return fmt.Errorf("mihomo: container is closed")
+	}
 	if rc == nil {
 		return nil
 	}
@@ -1126,14 +1207,26 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 				dropped = append(dropped, prev)
 			}
 		}
+		snapshot := make([]*MihomoInbound, 0, len(nextInbounds))
+		for _, inb := range nextInbounds {
+			snapshot = append(snapshot, inb)
+		}
+		if err := c.pushConfigWithSnapshot(snapshot); err != nil {
+			c.inboundsMu.Unlock()
+			return err
+		}
 		c.inbounds = nextInbounds
 		c.inboundsMu.Unlock()
 	} else {
-		// No store configured: still clear the map so the restore path is
-		// idempotent across retries.
+		// No store configured: push empty set before clearing c.inbounds so
+		// failed REST pushes never leave partial/cleared state behind.
 		c.inboundsMu.Lock()
 		for _, prev := range c.inbounds {
 			dropped = append(dropped, prev)
+		}
+		if err := c.pushConfigWithSnapshot(nil); err != nil {
+			c.inboundsMu.Unlock()
+			return err
 		}
 		clear(c.inbounds)
 		c.inboundsMu.Unlock()
@@ -1150,7 +1243,7 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 			}
 		}
 	}
-	return c.pushConfig()
+	return nil
 }
 
 // forwardUserEvents drains events from UserManager's subscription channel
@@ -1201,7 +1294,11 @@ func (c *MihomoContainer) forwardUserEvents(source <-chan usermanager.UserEvent)
 // xray's model (long-lived subscription tied to container lifetime, not
 // start/stop cycles).
 func (c *MihomoContainer) startUserEventHandler() {
-	if c.userEventCh == nil {
+	c.startUserEventHandlerWithSession(c.ensureSession())
+}
+
+func (c *MihomoContainer) startUserEventHandlerWithSession(s *mihomoSession) {
+	if c.userEventCh == nil || s == nil {
 		return
 	}
 	c.mu.Lock()
@@ -1211,10 +1308,12 @@ func (c *MihomoContainer) startUserEventHandler() {
 	}
 	c.userEventHandlerStarted = true
 	stopCh := c.forwardStopCh
+	s.wg.Add(1)
 	c.closeWg.Add(1)
 	c.mu.Unlock()
 
-	go func() {
+	go func(ctx context.Context) {
+		defer s.wg.Done()
 		defer c.closeWg.Done()
 		defer func() {
 			c.mu.Lock()
@@ -1223,11 +1322,15 @@ func (c *MihomoContainer) startUserEventHandler() {
 		}()
 		for {
 			select {
+			case <-ctx.Done():
+				return
 			case <-stopCh:
 				return
 			default:
 			}
 			select {
+			case <-ctx.Done():
+				return
 			case <-stopCh:
 				return
 			case event, ok := <-c.userEventCh:
@@ -1237,7 +1340,7 @@ func (c *MihomoContainer) startUserEventHandler() {
 				c.handleUserEvent(event)
 			}
 		}
-	}()
+	}(s.ctx)
 }
 
 // handleUserEvent routes a single user event to every inbound.
@@ -1434,7 +1537,11 @@ func (c *MihomoContainer) reconcileDrift() {
 // stopReconcileLoop nils the channel on exit, so a legitimate Stop+Start
 // cycle still boots a fresh loop.
 func (c *MihomoContainer) startReconcileLoop() {
-	if c.userMgr == nil {
+	c.startReconcileLoopWithSession(c.ensureSession())
+}
+
+func (c *MihomoContainer) startReconcileLoopWithSession(s *mihomoSession) {
+	if c.userMgr == nil || s == nil {
 		return
 	}
 	c.mu.Lock()
@@ -1444,10 +1551,12 @@ func (c *MihomoContainer) startReconcileLoop() {
 	}
 	stopCh := make(chan struct{})
 	c.reconcileStopCh = stopCh
+	s.wg.Add(1)
 	c.reconcileWg.Add(1)
 	c.mu.Unlock()
 
-	go func(stopCh <-chan struct{}) {
+	go func(ctx context.Context, stopCh <-chan struct{}) {
+		defer s.wg.Done()
 		defer c.reconcileWg.Done()
 		ticker := time.NewTicker(reconcileInterval)
 		defer ticker.Stop()
@@ -1457,9 +1566,11 @@ func (c *MihomoContainer) startReconcileLoop() {
 				c.reconcileDrift()
 			case <-stopCh:
 				return
+			case <-ctx.Done():
+				return
 			}
 		}
-	}(stopCh)
+	}(s.ctx, stopCh)
 }
 
 // stopReconcileLoop signals the reconcile goroutine to exit and waits for

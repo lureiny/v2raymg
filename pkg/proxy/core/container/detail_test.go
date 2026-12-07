@@ -279,12 +279,23 @@ func TestContainerMgr_GetInboundDetail_ZeroTouchMock5thContainerAndFilter(t *tes
 		}
 	})
 
-	t.Run("missing or unregistered container filter returns error", func(t *testing.T) {
+	t.Run("missing or unregistered container filter returns error while whitespace filter searches all", func(t *testing.T) {
 		if _, err := mgr.GetInboundDetail("x-vless", contracts.ContainerMihomo, summarizer); err == nil {
 			t.Fatal("expected error for unregistered container mihomo")
 		}
-		if _, err := mgr.GetInboundDetail("x-vless", "   ", summarizer); err == nil {
-			t.Fatal("expected error for whitespace-only container filter")
+		dWS, err := mgr.GetInboundDetail("x-vless", "   ", summarizer)
+		if err != nil {
+			t.Fatalf("expected whitespace-only container filter to act as unfiltered, got err: %v", err)
+		}
+		if dWS.Container != contracts.ContainerXray || dWS.Tag != "x-vless" {
+			t.Fatalf("whitespace filter returned (%q, %q), want (xray, x-vless)", dWS.Container, dWS.Tag)
+		}
+		allWS, err := mgr.ListInboundDetails("  \t ", summarizer)
+		if err != nil {
+			t.Fatalf("ListInboundDetails whitespace filter err: %v", err)
+		}
+		if len(allWS) != 3 {
+			t.Fatalf("ListInboundDetails whitespace filter returned %d details, want 3", len(allWS))
 		}
 	})
 

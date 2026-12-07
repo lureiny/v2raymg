@@ -3,7 +3,10 @@ package hysteria
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 )
 
 // HysteriaConfig holds configuration for the hysteria container.
@@ -39,19 +42,17 @@ func (c *HysteriaConfig) Decode(cfg map[string]any) error {
 	c.TrafficStatsPort = 9999
 	c.Version = "app/v2.7.1"
 
-	if v, ok := cfg["binary_path"].(string); ok {
-		c.BinaryPath = v
+	if err := decodeOptionalPath(cfg, "binary_path", &c.BinaryPath); err != nil {
+		return err
 	}
-	if v, ok := cfg["config_file_path"].(string); ok {
-		c.ConfigFilePath = v
+	if err := decodeOptionalPath(cfg, "config_file_path", &c.ConfigFilePath); err != nil {
+		return err
 	}
 	if v, ok := cfg["listen"].(string); ok {
 		c.Listen = v
 	}
-	if v, ok := cfg["port"].(float64); ok {
-		c.Port = int(v)
-	} else if v, ok := cfg["port"].(int); ok {
-		c.Port = v
+	if err := decodeOptionalPort(cfg, "port", &c.Port); err != nil {
+		return err
 	}
 	if v, ok := cfg["host"].(string); ok {
 		c.Host = v
@@ -59,10 +60,8 @@ func (c *HysteriaConfig) Decode(cfg map[string]any) error {
 	if v, ok := cfg["domain"].(string); ok {
 		c.Domain = v
 	}
-	if v, ok := cfg["traffic_stats_port"].(float64); ok {
-		c.TrafficStatsPort = int(v)
-	} else if v, ok := cfg["traffic_stats_port"].(int); ok {
-		c.TrafficStatsPort = v
+	if err := decodeOptionalPort(cfg, "traffic_stats_port", &c.TrafficStatsPort); err != nil {
+		return err
 	}
 	if v, ok := cfg["cert_file"].(string); ok {
 		c.CertFile = v
@@ -119,4 +118,78 @@ func generateSecret() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(b), nil
+}
+
+func decodeOptionalPath(cfg map[string]any, key string, target *string) error {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("hysteria: %s must be a string", key)
+	}
+	if v == "" {
+		return nil
+	}
+	if strings.TrimSpace(v) == "" {
+		return fmt.Errorf("hysteria: %s must not be whitespace-only", key)
+	}
+	*target = v
+	return nil
+}
+
+func decodeOptionalPort(cfg map[string]any, key string, target *int) error {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return nil
+	}
+	port, err := parseStrictIntPort(key, raw)
+	if err != nil {
+		return err
+	}
+	if port == 0 {
+		return nil
+	}
+	if port < 0 || port > 65535 {
+		return fmt.Errorf("hysteria: %s %d out of range [1, 65535]", key, port)
+	}
+	*target = port
+	return nil
+}
+
+func parseStrictIntPort(key string, raw any) (int, error) {
+	switch v := raw.(type) {
+	case int:
+		return v, nil
+	case int64:
+		if v < -1 || v > 65535 {
+			return 0, fmt.Errorf("hysteria: %s %d out of range [1, 65535]", key, v)
+		}
+		return int(v), nil
+	case uint64:
+		if v > 65535 {
+			return 0, fmt.Errorf("hysteria: %s %d out of range [1, 65535]", key, v)
+		}
+		return int(v), nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, fmt.Errorf("hysteria: %s must be an integer, got %v", key, v)
+		}
+		if v < -1e15 || v > 65535 {
+			return 0, fmt.Errorf("hysteria: %s %v out of range [1, 65535]", key, v)
+		}
+		return int(v), nil
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("hysteria: %s must be an integer: %w", key, err)
+		}
+		if n > 65535 {
+			return 0, fmt.Errorf("hysteria: %s %d out of range [1, 65535]", key, n)
+		}
+		return int(n), nil
+	default:
+		return 0, fmt.Errorf("hysteria: %s must be an integer, got %T", key, raw)
+	}
 }

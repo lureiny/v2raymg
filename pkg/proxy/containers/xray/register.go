@@ -2,7 +2,9 @@
 package xray
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"os"
 	"strconv"
@@ -44,34 +46,17 @@ func (c *ExecutorConfig) Decode(cfg map[string]any) error {
 	c.AutoDownload = true // 默认自动下载 xray 二进制
 
 	// 用配置文件值覆盖
-	if v, ok := cfg["binary_path"].(string); ok && v != "" {
-		if strings.HasPrefix(v, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				v = home + v[1:]
-			}
-		}
-		c.BinaryPath = v
+	if err := decodeOptionalExpandedPath(cfg, "binary_path", &c.BinaryPath); err != nil {
+		return err
 	}
-	if v, ok := cfg["config_file"].(string); ok && v != "" {
-		if strings.HasPrefix(v, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				v = home + v[1:]
-			}
-		}
-		c.ConfigFilePath = v
+	if err := decodeOptionalExpandedPath(cfg, "config_file", &c.ConfigFilePath); err != nil {
+		return err
 	}
-	var grpcPort int
-	switch v := cfg["grpc_port"].(type) {
-	case int:
-		grpcPort = v
-	case int64:
-		grpcPort = int(v)
-	case uint64:
-		grpcPort = int(v)
-	case float64:
-		grpcPort = int(v)
+	grpcPort, hasGRPCPort, err := decodeOptionalGRPCPort(cfg, "grpc_port")
+	if err != nil {
+		return err
 	}
-	if grpcPort > 0 {
+	if hasGRPCPort {
 		c.GRPCAPIAddress = fmt.Sprintf("127.0.0.1:%d", grpcPort)
 	}
 	if v, ok := cfg["debug"].(bool); ok {
@@ -81,6 +66,93 @@ func (c *ExecutorConfig) Decode(cfg map[string]any) error {
 		c.AutoDownload = v
 	}
 	return nil
+}
+
+func decodeOptionalExpandedPath(cfg map[string]any, key string, target *string) error {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return nil
+	}
+	v, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("xray: %s must be a string", key)
+	}
+	if v == "" {
+		return nil
+	}
+	if strings.TrimSpace(v) == "" {
+		return fmt.Errorf("xray: %s must not be whitespace-only", key)
+	}
+	if strings.HasPrefix(v, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			v = home + v[1:]
+		}
+	}
+	*target = v
+	return nil
+}
+
+func decodeOptionalGRPCPort(cfg map[string]any, key string) (int, bool, error) {
+	raw, exists := cfg[key]
+	if !exists || raw == nil {
+		return 0, false, nil
+	}
+	port, err := parseStrictIntPort(key, raw)
+	if err != nil {
+		return 0, false, err
+	}
+	if port <= 0 {
+		return 0, false, nil
+	}
+	if port > 65535 {
+		return 0, false, fmt.Errorf("xray: %s %d out of range [1, 65535]", key, port)
+	}
+	return port, true, nil
+}
+
+func parseStrictIntPort(key string, raw any) (int, error) {
+	switch v := raw.(type) {
+	case int:
+		return v, nil
+	case int64:
+		if v > 65535 {
+			return 0, fmt.Errorf("xray: %s %d out of range [1, 65535]", key, v)
+		}
+		if v < 0 {
+			return -1, nil
+		}
+		return int(v), nil
+	case uint64:
+		if v > 65535 {
+			return 0, fmt.Errorf("xray: %s %d out of range [1, 65535]", key, v)
+		}
+		return int(v), nil
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
+			return 0, fmt.Errorf("xray: %s must be an integer, got %v", key, v)
+		}
+		if v > 65535 {
+			return 0, fmt.Errorf("xray: %s %v out of range [1, 65535]", key, v)
+		}
+		if v < 0 {
+			return -1, nil
+		}
+		return int(v), nil
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("xray: %s must be an integer: %w", key, err)
+		}
+		if n > 65535 {
+			return 0, fmt.Errorf("xray: %s %d out of range [1, 65535]", key, n)
+		}
+		if n < 0 {
+			return -1, nil
+		}
+		return int(n), nil
+	default:
+		return 0, fmt.Errorf("xray: %s must be an integer, got %T", key, raw)
+	}
 }
 
 // ManagementPorts returns the gRPC API port parsed from GRPCAPIAddress, if valid.

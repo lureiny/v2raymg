@@ -59,7 +59,23 @@ func (s *EndNodeServer) SetContainerEnabled(ctx context.Context, req *proto.SetC
 	}
 
 	rawCfg := strings.TrimSpace(req.GetConfigJson())
-	if !req.GetEnabled() && rawCfg != "" {
+	var cfgOverride map[string]any
+	if rawCfg != "" {
+		if err := json.Unmarshal([]byte(rawCfg), &cfgOverride); err != nil {
+			return &proto.SetContainerEnabledRsp{
+				Code: 601,
+				Msg:  fmt.Sprintf("invalid config_json: %v", err),
+			}, nil
+		}
+		if cfgOverride == nil {
+			return &proto.SetContainerEnabledRsp{
+				Code: 601,
+				Msg:  "invalid config_json: must be a JSON object",
+			}, nil
+		}
+	}
+
+	if !req.GetEnabled() && len(cfgOverride) > 0 {
 		return &proto.SetContainerEnabledRsp{
 			Code: 601,
 			Msg:  "config_json is only supported when enabled is true",
@@ -71,18 +87,11 @@ func (s *EndNodeServer) SetContainerEnabled(ctx context.Context, req *proto.SetC
 		err  error
 	)
 	if req.GetEnabled() {
-		var cfgOverride map[string]any
-		if rawCfg != "" {
-			if err := json.Unmarshal([]byte(rawCfg), &cfgOverride); err != nil {
+		if len(cfgOverride) > 0 {
+			if err := container.ValidateRuntimeConfigOverride(cfgOverride); err != nil {
 				return &proto.SetContainerEnabledRsp{
 					Code: 601,
-					Msg:  fmt.Sprintf("invalid config_json: %v", err),
-				}, nil
-			}
-			if cfgOverride == nil {
-				return &proto.SetContainerEnabledRsp{
-					Code: 601,
-					Msg:  "invalid config_json: must be a JSON object",
+					Msg:  err.Error(),
 				}, nil
 			}
 		}

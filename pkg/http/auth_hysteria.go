@@ -89,6 +89,10 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 				c.JSON(403, gin.H{"ok": false})
 				return
 			}
+		} else {
+			// hysteria container does not expose InboundMetaProvider -> Fail-Closed.
+			c.JSON(403, gin.H{"ok": false})
+			return
 		}
 	}
 	for name, passwd := range ul.ListUsersWithPasswd() {

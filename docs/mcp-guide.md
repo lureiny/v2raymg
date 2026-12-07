@@ -73,7 +73,10 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=9 user_tools=3
 1. **只读优先默认值**：`end_node.mcp.enabled` 默认 `false`，`end_node.mcp.read_only` 默认 `true`，即使开启也不允许 AI 执行任何变更操作，需显式配置 `read_only: false` 才开放写工具。
 2. **代理凭据脱敏（`MCPSanitize` 与后端脱敏摘要）**：
    - `list_users`、`get_profile` 与 `reset_auth_token` 返回前会在 MCP 适配层深拷贝响应，并将非空的 `auth_token` 统一替换为 `"[REDACTED]"`，避免代理明文密钥进入大模型上下文（原生 HTTP API 行为保持不变，仍返回明文）。
-   - `get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）深拷贝响应并对每个节点的 `Detail` / `[]Detail`（及旧版原生 JSON 对象）递归脱敏 `native` 与 `extensions` 中的凭据键（`password`、`psk`、`privateKey`、`private_key`、`obfs_password`、`obfs-password`、`traffic_stats_secret`、`auth_token`、`chain_uri`、`chain_outbound_uri`、`uuid`、`clients[].id` 以及 `users` map/slice 条目），将非空值替换为 `"[REDACTED]"`；原生 HTTP Admin `GET /api/inbound` 仍返回完整未脱敏的 `Detail`（且无论 HTTP 还是 MCP，服务端构建阶段均不会暴露原始 `chain_uri`/`chain_outbound_uri` 与 hysteria `traffic_stats_secret`）。
+   - `get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）深拷贝响应并对每个节点的 `Detail` / `[]Detail`（及旧版原生 JSON 对象）递归脱敏 `native` 与 `extensions` 中的凭据字段，将非空值替换为 `"[REDACTED]"`（键名归一化忽略下划线、短横线与大小写），覆盖：
+     - 通用凭据与密钥：`password`、`psk`、`privateKey` / `private_key`、`realityPrivateKey` / `reality_private_key`、`mldsa65Seed` / `mldsa65_seed`、`reality_mldsa65_seed` / `realityMldsa65Seed`、`secretKey`、`echServerKeys`、`obfs_password` / `obfs-password`、`traffic_stats_secret`、`auth_token`、`chain_uri`、`chain_outbound_uri`、`uuid`；
+     - 列表与上下文敏感字段：`clients[].id`、`users`（map/slice 条目）、`certificates[].key`（及含 `certificate`/`certificateFile` 字段的证书对象内 `key`）、`quicSettings.key`、`kcpSettings.seed`（及 `extensions.seed`）、`settings.accounts[].pass`（及含 `user`/`username` 与 `pass` 的账号对象内 `pass`）。
+     - 原生 HTTP Admin `GET /api/inbound` 仍返回完整未脱敏的 `Detail`（且无论 HTTP 还是 MCP，服务端构建阶段均不会暴露原始 `chain_uri`/`chain_outbound_uri` 与 hysteria `traffic_stats_secret`）。
    - `list_inbounds`（及 `GET /api/inbounds`）对 `chain` 入站仅返回脱敏后的 `chain_protocol` 与 `chain_target`（`host:port`），绝不返回包含后端密钥/密码的原始 `chain_uri`。
 3. **高危注解（`ToolAnnotations`）**：
    - 所有 9 个只读工具标记 `ReadOnlyHint: true`。
@@ -201,7 +204,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `list_nodes` | `GET /api/node` | `ScopeAdmin` | 无 | 获取集群节点目录（含 `node_id`、`duplicate_name`、`groups`） |
 | `list_containers` | `GET /api/containers` | `ScopeAdmin` | `target?`（默认 `"all"`）、`include_disabled?`（默认 `false`） | 获取目标节点已启用的 container 类型（`nodes`，始终仅含已启用项）及能力/状态详情（`details.<node>[]` 含 `type`、`supports_chain`、`enabled`、`state`、`version`、`source`；`include_disabled=true` 时包含已禁用/未加载容器） |
 | `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户标签过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`access_tags`、`remark` 及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
-| `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（`""` 或 `"all"` 查全部；支持 `"hysteria2"`→`"hysteria"` 归一化） | 跨全部容器（`xray`/`mihomo`/`snell`/`hysteria` 等）获取统一 `Detail` / `[]Detail` 详细配置；省略 `src_tag` 返回全量数组；传 `src_tag` + `container` 时校验归属并拒绝跨容器误匹配（兼容无 `"container"` 的旧版 xray 节点响应）；MCP 返回自动脱敏所有凭据为 `"[REDACTED]"` |
+| `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（`""` 或 `"all"` 查全部；支持 `"hysteria2"`→`"hysteria"` 归一化） | 跨全部容器（`xray`/`mihomo`/`snell`/`hysteria` 等）获取统一 `Detail` / `[]Detail` 详细配置；省略 `src_tag` 返回全量数组；传 `src_tag` + `container` 时校验归属并拒绝跨容器误匹配（兼容无 `"container"` 的旧版单对象与数组响应；混合集群部分节点失败含旧版 Code `901` 仅记日志并返回其余节点数据）；MCP 返回自动脱敏所有凭据为 `"[REDACTED]"` |
 | `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息 |
 | `get_node_groups` | `GET /api/node/:name/groups` | `ScopeAdmin`（集群启用） | `name`（必填） | 获取指定节点所属 group 列表 |
 
@@ -240,7 +243,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `apply_cert` | `POST /api/cert` | `ScopeAdmin` | 否 | `domain`（必填）、`target?`；申请 TLS 证书 |
 | `transfer_cert` | `POST /api/cert/transfer` | `ScopeAdmin` | 否 | `domain`（必填）、`target?`；将本机已有证书传输到指定 peer 节点 |
 | `delete_cert` | `DELETE /api/cert` | `ScopeAdmin` | **是** | `domain`（必填）、`target?`；删除 TLS 证书 |
-| `set_container_enabled` | `PUT /api/containers/:type` | `ScopeAdmin` | **是** | `type`（必填，如 `xray`/`mihomo`/`hysteria`/`snell`）、`enabled`（必填 `bool`）、`config?`（仅 `enabled=true` 且容器当前未启用时支持）、`target?`；动态启停容器并持久化到 SQLite `container_states`（配置文件 `containers:` 切换方式已废弃；禁用会停服并无损挂起用户转发端口而保留配置与 `PortMappings`） |
+| `set_container_enabled` | `PUT /api/containers/:type` | `ScopeAdmin` | **是** | `type`（必填，如 `xray`/`mihomo`/`hysteria`/`snell`）、`enabled`（必填 `bool`）、`config?`（仅 `enabled=true` 且容器当前未启用时支持；禁止传入 `binary_path`/`config_file`/`config_file_path`/`data_dir`/`cert_file`/`key_file`，并校验端口 `<=65535` 及非环回 `mihomo.external_controller` 必填 `secret`）、`target?`；动态启停容器并持久化到 SQLite `container_states`（配置文件 `containers:` 切换方式已废弃；禁用会停服并无损挂起用户转发端口而保留配置与 `PortMappings`；未完成集群注册或不支持该 RPC 的旧版节点将计入 `failed`） |
 | `set_node_groups` | `PUT /api/node/:name/groups` | `ScopeAdmin`（集群启用） | 否 | `name`（必填）、`groups`（必填 `[]string`）；替换节点所属 groups |
 | `set_gateway` | `PUT /api/gateway` | `ScopeAdmin` | 否 | `enable_gateway_model`（必填 `bool`）、`target?`；切换 `only_gateway` 运行状态 |
 | `set_ping_check` | `PUT /api/pingCheck` | `ScopeAdmin` | 否 | `enable_ping_check`（必填 `bool`）、`target?`；启停节点 Ping 探测 |

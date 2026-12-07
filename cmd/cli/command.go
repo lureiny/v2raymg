@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -118,6 +120,11 @@ func InitPromptAndRegister() *prompt.Prompt {
 		prompt.WithSuggests([]prompt.Suggest{
 			targetSuggest,
 			srcTagSuggest,
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("optional container filter: xray / snell / hysteria / mihomo / all (empty = all)"),
+			),
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -144,6 +151,29 @@ func InitPromptAndRegister() *prompt.Prompt {
 			containerSuggest,
 			inboundNameSuggest,
 			getSuggestWithTemplate(accessTagsSuggest, WihtDescription("comma-separated Layer 2 access tags (empty clears tags)")),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	// --- Container ---
+	m.RegisterHandler(listContainers, "ListContainers",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("all")),
+			includeDisabledSuggest,
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(setContainerEnabled, "SetContainerEnabled",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("")),
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("container type: xray / snell / hysteria / mihomo (required)"),
+			),
+			enabledSuggest,
+			configJSONSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -489,8 +519,8 @@ func addInbound(target, boundRawString string) error {
 	return nil
 }
 
-func getInbound(target, srcTag string) error {
-	result, err := client.GetInBound(getHost(), getAuthToken(), target, srcTag)
+func getInbound(target, srcTag, container string) error {
+	result, err := client.GetInBound(getHost(), getAuthToken(), target, srcTag, container)
 	if err != nil {
 		return err
 	}
@@ -558,6 +588,116 @@ func parseCSVStrings(raw string) []string {
 		}
 	}
 	return out
+}
+
+// ---- Container ----
+
+func listContainers(target string, includeDisabled bool) error {
+	result, err := client.ListContainers(getHost(), getAuthToken(), target, includeDisabled)
+	if err != nil {
+		return err
+	}
+
+	var data struct {
+		Nodes   map[string][]string `json:"nodes"`
+		Failed  map[string]string   `json:"failed"`
+		Details map[string][]struct {
+			Type          string `json:"type"`
+			SupportsChain bool   `json:"supports_chain"`
+			Enabled       bool   `json:"enabled"`
+			State         string `json:"state"`
+			Version       string `json:"version"`
+			Source        string `json:"source"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal([]byte(result), &data); err != nil || (data.Nodes == nil && data.Details == nil && data.Failed == nil) {
+		fmt.Println(result)
+		return nil
+	}
+
+	nodeNames := make([]string, 0, len(data.Nodes))
+	seen := make(map[string]bool, len(data.Nodes))
+	for name := range data.Nodes {
+		nodeNames = append(nodeNames, name)
+		seen[name] = true
+	}
+	for name := range data.Details {
+		if !seen[name] {
+			nodeNames = append(nodeNames, name)
+			seen[name] = true
+		}
+	}
+	sort.Strings(nodeNames)
+
+	for _, node := range nodeNames {
+		fmt.Printf("=== %s ===\n", node)
+		if details := data.Details[node]; len(details) > 0 {
+			for _, d := range details {
+				line := fmt.Sprintf("  %-10s enabled=%-5t supports_chain=%-5t", d.Type, d.Enabled, d.SupportsChain)
+				if d.State != "" {
+					line += fmt.Sprintf(" state=%s", d.State)
+				}
+				if d.Version != "" {
+					line += fmt.Sprintf(" version=%s", d.Version)
+				}
+				if d.Source != "" {
+					line += fmt.Sprintf(" source=%s", d.Source)
+				}
+				fmt.Println(line)
+			}
+			continue
+		}
+		fmt.Printf("  containers=%v\n", data.Nodes[node])
+	}
+
+	if len(data.Failed) > 0 {
+		failedNames := make([]string, 0, len(data.Failed))
+		for name := range data.Failed {
+			failedNames = append(failedNames, name)
+		}
+		sort.Strings(failedNames)
+		fmt.Println("=== Failed Nodes ===")
+		for _, name := range failedNames {
+			fmt.Printf("  %s: %s\n", name, data.Failed[name])
+		}
+	}
+	return nil
+}
+
+func setContainerEnabled(target, containerType, enabledRaw, configJSON string) error {
+	ct := strings.TrimSpace(containerType)
+	if ct == "" {
+		return fmt.Errorf("container type is required")
+	}
+
+	enabledStr := strings.TrimSpace(enabledRaw)
+	if enabledStr == "" {
+		return fmt.Errorf("enabled is required (true or false)")
+	}
+	enabled, err := strconv.ParseBool(enabledStr)
+	if err != nil {
+		return fmt.Errorf("invalid enabled value %q: must be true or false", enabledRaw)
+	}
+
+	var cfg map[string]any
+	if trimmedCfg := strings.TrimSpace(configJSON); trimmedCfg != "" {
+		if err := json.Unmarshal([]byte(trimmedCfg), &cfg); err != nil {
+			return fmt.Errorf("invalid config JSON: %w", err)
+		}
+		if cfg == nil {
+			return fmt.Errorf("config must be a JSON object")
+		}
+		if !enabled && len(cfg) > 0 {
+			return fmt.Errorf("config is only supported when enabled is true")
+		}
+	}
+
+	result, err := client.SetContainerEnabled(getHost(), getAuthToken(), target, ct, enabled, cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
 }
 
 // ---- User ----

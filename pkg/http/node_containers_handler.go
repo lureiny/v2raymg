@@ -92,7 +92,7 @@ func (s *HttpServer) containersEndpoint() Endpoint[ContainersReq, ContainersResp
 					if len(cs) == 0 && len(resp.GetContainerInfos()) > 0 {
 						cs = make([]string, 0, len(resp.GetContainerInfos()))
 						for _, info := range resp.GetContainerInfos() {
-							if info.GetEnabled() || (info.GetState() == "" && !req.IncludeDisabled) {
+							if info.GetEnabled() || info.GetState() == "" {
 								cs = append(cs, info.GetType())
 							}
 						}
@@ -231,6 +231,22 @@ func (s *HttpServer) setContainerEnabledEndpoint() Endpoint[SetContainerEnabledR
 
 			if failedList == nil {
 				failedList = map[string]string{}
+			}
+			for _, n := range nodes {
+				if n == nil || n.Node == nil {
+					continue
+				}
+				nodeName := n.GetName()
+				if nodeName == "" {
+					nodeName = fmt.Sprintf("%s:%d", n.GetHost(), n.GetPort())
+				}
+				if _, ok := succList[n.Name]; ok {
+					continue
+				}
+				if _, ok := failedList[n.Name]; ok {
+					continue
+				}
+				failedList[nodeName] = "node not registered with cluster yet"
 			}
 			nodesResp := make(map[string]ContainerDetail, len(succList))
 			for nodeName, v := range succList {

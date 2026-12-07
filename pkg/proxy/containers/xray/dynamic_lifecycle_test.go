@@ -1,6 +1,8 @@
 package xray
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -11,7 +13,11 @@ import (
 	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	errs "github.com/lureiny/v2raymg/pkg/proxy/errors"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
+	"github.com/lureiny/v2raymg/pkg/store"
+	"github.com/lureiny/v2raymg/pkg/store/migrations"
 )
 
 func waitXrayGoroutinesSettled(t *testing.T, baseline int) {
@@ -271,5 +277,191 @@ func TestXray_KillProcessOnPort_SkipsSelf(t *testing.T) {
 	case <-accepted:
 	case <-time.After(time.Second):
 		t.Fatal("self listener did not accept connection after killProcessOnPort")
+	}
+}
+
+func freeLocalGRPCAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen tcp4: %v", err)
+	}
+	addr := ln.Addr().String()
+	_ = ln.Close()
+	return addr
+}
+
+func TestExecutor_BaseContainerCoherenceAndReload(t *testing.T) {
+	dir := t.TempDir()
+	bin, cfgPath := writeFakeXrayBinaryAndConfig(t, dir)
+	um := usermanager.NewUserManager(nil, "node-test")
+
+	noUmExec, err := NewExecutor(ExecutorConfig{
+		BinaryPath:     bin,
+		ConfigFilePath: cfgPath,
+		GRPCAPIAddress: freeLocalGRPCAddr(t),
+		AutoDownload:   false,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor(no um): %v", err)
+	}
+	defer noUmExec.Close()
+	if err := noUmExec.Start(); err == nil || !errs.HasCode(err, errs.ErrUserManagerRequired) {
+		t.Fatalf("Start without userMgr err = %v, want ErrUserManagerRequired", err)
+	}
+
+	exec, err := NewExecutor(ExecutorConfig{
+		BinaryPath:     bin,
+		ConfigFilePath: cfgPath,
+		GRPCAPIAddress: freeLocalGRPCAddr(t),
+		AutoDownload:   false,
+		UserManager:    um,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer func() {
+		_ = exec.Stop()
+		exec.Close()
+	}()
+
+	if err := exec.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !exec.IsRunning() || !exec.BaseContainer.IsRunning() {
+		t.Fatalf("expected IsRunning=%v BaseContainer.IsRunning=%v after Start", exec.IsRunning(), exec.BaseContainer.IsRunning())
+	}
+	if got := exec.State(); got != container.ContainerStateRunning {
+		t.Fatalf("State() after Start = %v, want Running", got)
+	}
+	if got := exec.Version(); got != "Xray 1.8.0-test" {
+		t.Fatalf("Version() = %q, want %q (trimmed)", got, "Xray 1.8.0-test")
+	}
+
+	// Simulate unexpected subprocess exit while BaseContainer still thinks Running.
+	if err := exec.Runner.Stop(); err != nil {
+		t.Fatalf("Runner.Stop: %v", err)
+	}
+	if exec.IsRunning() {
+		t.Fatal("IsRunning() must be false after runner process exited")
+	}
+	if got := exec.State(); got != container.ContainerStateStopped {
+		t.Fatalf("State() after runner process exit = %v, want Stopped", got)
+	}
+
+	// Reload delegates to Restart() and recovers running state & Version().
+	if err := exec.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if !exec.IsRunning() || exec.State() != container.ContainerStateRunning {
+		t.Fatalf("expected running after Reload (isRunning=%v, state=%v)", exec.IsRunning(), exec.State())
+	}
+	if got := exec.Version(); got != "Xray 1.8.0-test" {
+		t.Fatalf("Version() after Reload = %q, want %q", got, "Xray 1.8.0-test")
+	}
+
+	if err := exec.Stop(); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if exec.IsRunning() || exec.BaseContainer.IsRunning() {
+		t.Fatalf("expected not running after Stop (isRunning=%v, base=%v)", exec.IsRunning(), exec.BaseContainer.IsRunning())
+	}
+	if got := exec.State(); got != container.ContainerStateStopped {
+		t.Fatalf("State() after Stop = %v, want Stopped", got)
+	}
+	if got := exec.Version(); got != "" {
+		t.Fatalf("Version() after Stop = %q, want empty", got)
+	}
+}
+
+func TestExecutorConfig_Decode_Validation(t *testing.T) {
+	t.Run("accepts numeric grpc_port and empty defaults", func(t *testing.T) {
+		var cfg ExecutorConfig
+		if err := cfg.Decode(map[string]any{"grpc_port": json.Number("26278")}); err != nil {
+			t.Fatalf("Decode json.Number: %v", err)
+		}
+		if cfg.GRPCAPIAddress != "127.0.0.1:26278" {
+			t.Fatalf("GRPCAPIAddress = %q, want 127.0.0.1:26278", cfg.GRPCAPIAddress)
+		}
+
+		var defCfg ExecutorConfig
+		if err := defCfg.Decode(map[string]any{"binary_path": "", "config_file": "", "grpc_port": 0}); err != nil {
+			t.Fatalf("Decode empty paths / zero grpc_port: %v", err)
+		}
+		if defCfg.BinaryPath == "" || defCfg.ConfigFilePath == "" || defCfg.GRPCAPIAddress != "127.0.0.1:62789" {
+			t.Fatalf("defaults clobbered: %+v", defCfg)
+		}
+	})
+
+	t.Run("rejects invalid grpc_port and paths", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			raw  map[string]any
+		}{
+			{name: "grpc_port 70000", raw: map[string]any{"grpc_port": 70000}},
+			{name: "grpc_port uint64 > 65535", raw: map[string]any{"grpc_port": uint64(65536)}},
+			{name: "grpc_port fractional", raw: map[string]any{"grpc_port": 62789.5}},
+			{name: "grpc_port string", raw: map[string]any{"grpc_port": "62789"}},
+			{name: "whitespace binary_path", raw: map[string]any{"binary_path": "   "}},
+			{name: "non-string binary_path", raw: map[string]any{"binary_path": 123}},
+			{name: "whitespace config_file", raw: map[string]any{"config_file": "\t"}},
+			{name: "non-string config_file", raw: map[string]any{"config_file": true}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var cfg ExecutorConfig
+				if err := cfg.Decode(tc.raw); err == nil {
+					t.Fatalf("expected error for %s, got nil", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestExecutor_Restore_CleansUpTempCertFilesOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	certTmpDir := t.TempDir()
+	t.Setenv("TMPDIR", certTmpDir)
+
+	bin, cfgPath := writeFakeXrayBinaryAndConfig(t, dir)
+	sm, err := store.NewStoreManager(filepath.Join(dir, "xray.db"), migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	// Persist a self_signed TLS inbound; Restore will generate temp cert files,
+	// fail on unreachable gRPC API during AddInbound, and must remove them.
+	native := []byte(`{"tag":"ss-fail","protocol":"vless","port":35443,"listen":"127.0.0.1","settings":{"clients":[{"id":"11111111-1111-1111-1111-111111111111"}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"example.com","certificates":[{"certificateFile":"/old/cert.pem","keyFile":"/old/key.pem"}]}}}`)
+	if err := sm.InboundStore().Save(&store.InboundRecord{
+		Tag:           "ss-fail",
+		ContainerType: string(contracts.ContainerXray),
+		CertSource:    "self_signed",
+		NativeJSON:    native,
+		InboundType:   string(contracts.InboundTypeDirect),
+	}); err != nil {
+		t.Fatalf("InboundStore.Save: %v", err)
+	}
+
+	exec, err := NewExecutor(ExecutorConfig{
+		BinaryPath:     bin,
+		ConfigFilePath: cfgPath,
+		GRPCAPIAddress: freeLocalGRPCAddr(t),
+		AutoDownload:   false,
+		StoreMgr:       sm,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer exec.Close()
+
+	if err := exec.Restore(context.Background()); err == nil {
+		t.Fatal("expected Restore to fail when gRPC API is unreachable")
+	}
+	entries, err := os.ReadDir(certTmpDir)
+	if err != nil {
+		t.Fatalf("ReadDir(certTmpDir): %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected temp cert files cleaned up after Restore failure, found %d leftover entries", len(entries))
 	}
 }

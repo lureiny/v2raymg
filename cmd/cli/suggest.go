@@ -335,6 +335,24 @@ var (
 		Description: "optional inbound remark",
 		Default:     "",
 	}
+
+	includeDisabledSuggest = prompt.Suggest{
+		Text:        "include_disabled",
+		Description: "include disabled and registered-but-unloaded containers",
+		Default:     false,
+	}
+
+	enabledSuggest = prompt.Suggest{
+		Text:        "enabled",
+		Description: "enable or disable container: true | false (required)",
+		Default:     "",
+	}
+
+	configJSONSuggest = prompt.Suggest{
+		Text:        "config",
+		Description: "optional container config override as compact JSON object (only when enabled=true)",
+		Default:     "",
+	}
 )
 
 type SetSuggestOption func(*prompt.Suggest)
@@ -402,6 +420,10 @@ func GetSuggest(h *prompt.HandlerInfo, input string) ([]prompt.Suggest, error) {
 		if isInputInboundName(lastFlag, h.SuggestPrefix) {
 			return getInboundNameSuggest(getTargetParam(input), getContainerParam(input), currentInput)
 		}
+
+		if isInputEnabledFlag(lastFlag, h.SuggestPrefix) {
+			return getBoolStringSuggest(currentInput)
+		}
 	}
 
 	return []prompt.Suggest{}, nil
@@ -421,6 +443,10 @@ func isInputUserName(lastFlag, suggestPrefix, handlerName string) bool {
 
 func isInputContainerName(lastFlag, suggestPrefix string) bool {
 	return lastFlag == suggestPrefix+containerSuggest.Text
+}
+
+func isInputEnabledFlag(lastFlag, suggestPrefix string) bool {
+	return lastFlag == suggestPrefix+enabledSuggest.Text
 }
 
 func isInputInboundName(lastFlag, suggestPrefix string) bool {
@@ -523,6 +549,19 @@ func getContainerSuggest(currentInput string) ([]prompt.Suggest, error) {
 		if prompt.IsMatch(currentInput, ct) {
 			results = append(results, prompt.Suggest{
 				Text:        ct,
+				SuggestType: prompt.SuggestOfHandler,
+			})
+		}
+	}
+	return results, nil
+}
+
+func getBoolStringSuggest(currentInput string) ([]prompt.Suggest, error) {
+	results := []prompt.Suggest{}
+	for _, v := range []string{"true", "false"} {
+		if prompt.IsMatch(currentInput, v) {
+			results = append(results, prompt.Suggest{
+				Text:        v,
 				SuggestType: prompt.SuggestOfHandler,
 			})
 		}

@@ -1244,3 +1244,91 @@ func TestInboundGet_MultiContainer_HTTPAndMCP(t *testing.T) {
 		}
 	})
 }
+
+func TestInboundGet_MCPRedactsAllP0SecretFields(t *testing.T) {
+	const clusterToken = "mcp-p0-redaction-token-123"
+
+	p0Secrets := []string{
+		"cert-key-pem-secret",
+		"mldsa65-seed-native-secret",
+		"ext-reality-mldsa65-seed-secret",
+		"ext-reality-priv-key-secret",
+		"socks-account-pass-secret",
+		"quic-settings-key-secret",
+		"kcp-settings-seed-secret",
+		"wg-secret-key-secret",
+		"tls-ech-server-keys-secret",
+	}
+
+	detailPayload := `{"container":"xray","tag":"p0-in","protocol":"vless","port":10443,"listen_addr":"127.0.0.1","inbound_type":"direct","extensions":{"reality_mldsa65_seed":"ext-reality-mldsa65-seed-secret","reality_private_key":"ext-reality-priv-key-secret","reality_public_key":"ext-pub-ok"},"native":{"tag":"p0-in","settings":{"secretKey":"wg-secret-key-secret","accounts":[{"user":"socks-user-ok","pass":"socks-account-pass-secret"}]},"streamSettings":{"tlsSettings":{"certificates":[{"certificateFile":"/etc/ssl/cert.pem","key":"cert-key-pem-secret"}],"echServerKeys":"tls-ech-server-keys-secret"},"realitySettings":{"privateKey":"native-priv-secret","mldsa65Seed":"mldsa65-seed-native-secret","publicKey":"native-pub-ok"},"quicSettings":{"key":"quic-settings-key-secret"},"kcpSettings":{"seed":"kcp-settings-seed-secret"}}}}`
+	listPayload := `[` + detailPayload + `]`
+
+	stub := &stubEndNodeRPCServer{
+		getInboundFn: func(ctx context.Context, req *proto.GetInboundReq) (*proto.GetInboundRsp, error) {
+			if strings.TrimSpace(req.GetTag()) == "" {
+				return &proto.GetInboundRsp{Code: 0, Data: listPayload}, nil
+			}
+			return &proto.GetInboundRsp{Code: 0, Data: detailPayload}, nil
+		},
+	}
+
+	nodeA := startTestEndNode(t, "node-a", "id-a", clusterToken, stub)
+	s := newInboundsTestServer(t, clusterToken, nodeA)
+	s.MCPReadOnly = true
+	adminGroup := s.RestfulServer.Group("/api", auth.AuthMiddleware(s.token, s.jwtSecret), auth.AdminOnly())
+	registerEndpoint(s, adminGroup, s.inboundGetEndpoint())
+	RegisterMCP(s)
+
+	ts := httptest.NewServer(s.RestfulServer)
+	defer ts.Close()
+
+	// HTTP Admin must preserve verbatim secrets.
+	reqHTTP, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/inbound?target=node-a&src_tag=p0-in", nil)
+	reqHTTP.Header.Set("X-Token", s.token)
+	httpResp, err := ts.Client().Do(reqHTTP)
+	if err != nil {
+		t.Fatalf("HTTP GET /api/inbound: %v", err)
+	}
+	defer httpResp.Body.Close()
+	var httpMap map[string]string
+	if err := json.NewDecoder(httpResp.Body).Decode(&httpMap); err != nil {
+		t.Fatalf("decode HTTP map: %v", err)
+	}
+	for _, sec := range p0Secrets {
+		if !strings.Contains(httpMap["node-a"], sec) {
+			t.Fatalf("HTTP GET /api/inbound missing verbatim secret %q", sec)
+		}
+	}
+
+	// MCP get_inbound must redact EVERY P0 #1 secret field in both single-object and array responses.
+	ctx := context.Background()
+	adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
+	for _, args := range []map[string]any{
+		{"target": "node-a", "src_tag": "p0-in"},
+		{"target": "node-a"},
+	} {
+		mcpRes, err := adminSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "get_inbound",
+			Arguments: args,
+		})
+		if err != nil || mcpRes.IsError {
+			t.Fatalf("MCP get_inbound(%v) failed: err=%v res=%+v", args, err, mcpRes)
+		}
+		var mcpMap map[string]string
+		if err := json.Unmarshal([]byte(extractText(t, mcpRes)), &mcpMap); err != nil {
+			t.Fatalf("unmarshal MCP map: %v", err)
+		}
+		sanitized := mcpMap["node-a"]
+		for _, sec := range p0Secrets {
+			if strings.Contains(sanitized, sec) {
+				t.Errorf("SECURITY: MCP get_inbound(%v) leaked P0 secret %q in %s", args, sec, sanitized)
+			}
+		}
+		// Non-secret fields must remain intact.
+		for _, keep := range []string{"ext-pub-ok", "socks-user-ok", "/etc/ssl/cert.pem", "native-pub-ok", "[REDACTED]"} {
+			if !strings.Contains(sanitized, keep) {
+				t.Errorf("MCP get_inbound(%v) unexpectedly stripped %q in %s", args, keep, sanitized)
+			}
+		}
+	}
+}
