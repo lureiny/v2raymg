@@ -4,6 +4,26 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-08 — v2.14.0 新增 Mode B Sing-box 容器
+
+本次版本基于官方 `SagerNet/sing-box`（实机验证 `v1.14.8`）新增 **Mode B 多入站容器 `singbox`**（支持 `"sing-box"` 别名归一化），完整支持 7 种入站协议族、10 种链式出站、集群内联动下游 `chain_target`、免重启分组控制与二进制自更新，并与既有容器和数据库保持 100% 向后兼容。
+
+### Highlights
+
+#### 1. Mode B `singbox` 容器实现（`pkg/proxy/containers/singbox/` + `cmd/server.go`）
+- **7 种入站协议与安全/传输矩阵**：支持 `vless`、`vmess`、`trojan`、`shadowsocks`（含原生 companion `shadowtls` v1–v3 + `detour` 转至 `127.0.0.1` TCP 无端口 `<tag>__ss`）、`hysteria2`（UDP 转发）、`tuic`（UDP 转发）与 `anytls`；支持 `tcp` / `ws` / `grpc` / `httpupgrade` / `h2` 传输层，TLS（强制 `cert_file`+`key_file`、支持 `min_version` `1.0`..`1.3`）与 Reality（单 SNI、`max_time_difference`）。
+- **配置生成与平滑重启回滚**：确定性生成 `sing-box v1.14.8` JSON（新版 `dns` + `route.default_domain_resolver: "local"`、去除 v1.13 移除的 inbound `sniff`、`vmess` camelCase `alterId`）；运行时增删入站先通过 `sing-box check -c <tmp> -D <dataDir>` pre-flight 校验，再以 `0600` 原子写入并平滑重启（`WaitReady` 探活失败自动回滚上一版配置与旧进程），失败增删同步回滚 SQLite、`PortClaimer` 与引用计数自有证书。
+- **免重启分组控制与幂等恢复**：`SetInboundGroups`（`PUT /api/inbounds/groups`）仅更新内存、`InboundStore` 与 `ForwardManager`，**不重启 `sing-box` 进程**；`Restore` 在渲染配置无变化时跳过重启；支持 `ChainRelayEndpointProvider`（全 7 种直连入站可作集群 `chain_target` 出口）；`Updater` 支持 `linux/amd64` 与 `linux/arm64` GitHub Release `digest` SHA-256 校验、安全 `.tar.gz` 解包与原子替换回滚。
+
+#### 2. 链式出站渲染与最小框架衔接
+- **10 种链式出站**（`pkg/proxy/core/chain/render_singbox.go`）：实现 `RenderSingboxOutbounds`，支持 `vless`、`vmess`、`trojan`、`shadowsocks`（含 companion `shadowtls` + `detour`、内置 `obfs-local`/`v2ray-plugin`）、`hysteria2`（`salamander` / `gecko` 混淆与 Base64 SPKI `certificate_public_key_sha256`）、`tuic`、`anytls`、`socks5`、`http`/`https` 与 `snell`（v4/v6）；`chain` 入站强制绑定 `127.0.0.1` 并生成 fail-closed 路由规则。
+- **共享层与 API 脱敏**（`contracts`、`protocolparams`、`mihomo`、`http`、`cli`、`detail.go`）：注册 `ContainerSingbox` 与 `"sing-box"` 归一化；将原共享 `protocolparams` 中 `mihomo` 专属的 `httpupgrade`/`h2` 拒绝下沉至 `mihomo/inbound.go`，释放 `singbox` 原生支持；移除 `fastAddInbound_handler.go` 对 `chain_target.container` 的 4 容器硬编码白名单；补充 `passwd`（含 `plugin_opts.passwd`）及 `certificate_path`/`tls`/`ech` 密钥的 MCP 脱敏。
+- **全链路验证**：覆盖 Go 单元测试、实机 `sing-box check` 校验，以及 `SINGBOX_BIN`（搭配 `XRAY_BIN` / `MIHOMO_BIN`）真实 13 组协议矩阵、双跳 Fail-Closed 链式代理与跨容器双向 `chain_target` 集群 E2E 测试。
+
+### ⚠️ 升级注意 / 原生限制说明
+- **完全向后兼容**：无需迁移 SQLite 表结构，原有 `xray` / `mihomo` / `snell` / `hysteria` 行为与既有 HTTP/MCP/RPC/CLI 接口结构保持不变。
+- **`sing-box` 内核原生限制（校验/渲染期明确拒绝）**：不支持 `xhttp`/`splithttp` 传输、VLESS 非 `none` 后量子 `encryption`/`decryption` 与 legacy `xtls`、非 TCP+TLS/Reality 的 VLESS `flow`、Trojan `flow`、VMess 出站非 `none` `header_type`、TLS `reject_unknown_sni`、Reality 多 `server_names` 与 `min_client_ver`、Shadowsocks 入站 SIP003 插件（`obfs-local`/`v2ray-plugin`/`kcptun`；`shadow-tls` 已原生支持）、Hysteria2 非 32 字节 Base64 SPKI `pinSHA256`、Snell 出站 v1–v3/v5/v6 混淆，以及无重启热增删 listener（`SetInboundGroups` 改组仍为零重启）。详情见 `docs/singbox-container.md`。
+
 ## 2026-12-08 — v2.13.1 Inbound 覆盖 Node 分组、集群空节点分组严格 Fail-Closed 与内部 `Group` 命名统一
 
 本次版本在不改动任何外部 HTTP / MCP / CLI / gRPC 接口结构的前提下，将同节点的分组权限判定从“Node 组 ∩ Inbound 组”调整为更灵活的 **Inbound `groups` 覆盖 Node 默认分组** 模型，并彻底关闭集群模式下空 `node.groups` 的 fail-open 遗留分支，同时将领域模型命名统一为 `Group`。
