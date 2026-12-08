@@ -46,5 +46,7 @@ end_node:
   jwt_secret: test-jwt-secret-key-for-testing-only
   jwt_expire_hours: 24
   enable_prometheus: false
-  enable_ping_check: false
+  ping:
+    enable_icmp_ping: false
+    enable_tcp_ping: false
   only_gateway: false

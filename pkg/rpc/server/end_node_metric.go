@@ -10,11 +10,13 @@ import (
 
 func (s *EndNodeServer) SetPingCheck(ctx context.Context, setPingCheckReq *proto.SetPingCheckReq) (*proto.SetPingCheckRsp, error) {
 	setPingCheckRsp := &proto.SetPingCheckRsp{Code: 0}
-	if !setPingCheckReq.GetEnablePingCheck() && s.pingCollector != nil {
-		s.pingCollector.StopPing()
+	if s.pingCollector != nil {
+		if setPingCheckReq.GetEnablePingCheck() {
+			s.pingCollector.StartPing()
+		} else {
+			s.pingCollector.StopPing()
+		}
 	}
-	s.cfg.EnablePingCheck = setPingCheckReq.GetEnablePingCheck()
-	s.cfg.Ping.EnableICMPPing = setPingCheckReq.GetEnablePingCheck()
 	return setPingCheckRsp, nil
 }
 

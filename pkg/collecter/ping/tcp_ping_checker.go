@@ -30,8 +30,11 @@ func newTcpPingerInfo(nodeInfo *PingNodeInfo, pingChecker string, interval, time
 	}
 }
 
-func (pi *tcpPingerInfo) start(resultChan chan<- *PingResult) error {
-	pi.ctx, pi.cancel = context.WithCancel(context.Background())
+func (pi *tcpPingerInfo) start(parentCtx context.Context, resultChan chan<- *PingResult) error {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	pi.ctx, pi.cancel = context.WithCancel(parentCtx)
 	pi.wg.Add(1)
 	go pi.pingLoop(resultChan)
 	return nil
@@ -47,6 +50,28 @@ func (pi *tcpPingerInfo) stop() {
 func (pi *tcpPingerInfo) pingLoop(ch chan<- *PingResult) {
 	defer pi.wg.Done()
 
+	probeAndSend := func() bool {
+		if pi.ctx.Err() != nil {
+			return false
+		}
+		result := pi.doPing()
+		if pi.ctx.Err() != nil {
+			return false
+		}
+		select {
+		case ch <- result:
+			return true
+		case <-pi.ctx.Done():
+			return false
+		}
+	}
+
+	if !probeAndSend() {
+		log.Debug("stop tcp ping", "geo", pi.nodeInfo.Geo, "isp", pi.nodeInfo.ISP,
+			"host", pi.nodeInfo.Host, "port", pi.nodeInfo.Port)
+		return
+	}
+
 	ticker := time.NewTicker(pi.interval)
 	defer ticker.Stop()
 
@@ -57,10 +82,9 @@ func (pi *tcpPingerInfo) pingLoop(ch chan<- *PingResult) {
 				"host", pi.nodeInfo.Host, "port", pi.nodeInfo.Port)
 			return
 		case <-ticker.C:
-			result := pi.doPing()
-			select {
-			case ch <- result:
-			case <-pi.ctx.Done():
+			if !probeAndSend() {
+				log.Debug("stop tcp ping", "geo", pi.nodeInfo.Geo, "isp", pi.nodeInfo.ISP,
+					"host", pi.nodeInfo.Host, "port", pi.nodeInfo.Port)
 				return
 			}
 		}
@@ -71,8 +95,14 @@ func (pi *tcpPingerInfo) doPing() *PingResult {
 	addr := fmt.Sprintf("%s:%d", pi.nodeInfo.Host, pi.nodeInfo.Port)
 	result := NewPingResult(pi.nodeInfo.Geo, pi.nodeInfo.ISP, addr, pi.pingChecker)
 
+	ctx := pi.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	start := time.Now()
-	conn, err := net.DialTimeout("tcp", addr, pi.timeout)
+	dialer := &net.Dialer{Timeout: pi.timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		result.Update(-2) // loss
 		log.Debug("tcp ping failed", "addr", addr, "err", err)
@@ -89,6 +119,8 @@ type TcpPingChecker struct {
 	*basePingChecker
 	pingerMap   map[string]*tcpPingerInfo // key: host:port
 	mu          sync.Mutex
+	stateMu     sync.Mutex
+	reconcileWg sync.WaitGroup
 	nodeManager NodeManager
 	interval    int // seconds, default 5
 	timeout     int // seconds, default 1
@@ -98,6 +130,7 @@ type TcpPingChecker struct {
 func NewTcpPingChecker() *TcpPingChecker {
 	return &TcpPingChecker{
 		basePingChecker: newBasePingChecker(),
+		pingerMap:       make(map[string]*tcpPingerInfo),
 		interval:        5,
 		timeout:         1,
 	}
@@ -116,13 +149,23 @@ func (tpc *TcpPingChecker) Init(opts ...OptionFunc) {
 
 // Start begins the TCP ping probing loop.
 func (tpc *TcpPingChecker) Start() {
-	if !tpc.isRunning.CompareAndSwap(false, true) {
+	tpc.stateMu.Lock()
+	if tpc.isRunning.Load() || tpc.ctx.Err() != nil {
+		tpc.stateMu.Unlock()
 		return
 	}
-
-	tpc.pingerMap = make(map[string]*tcpPingerInfo)
+	tpc.isRunning.Store(true)
+	tpc.reconcileWg.Add(1)
+	tpc.stateMu.Unlock()
 
 	go func() {
+		defer tpc.reconcileWg.Done()
+		defer tpc.stopAllPingers()
+
+		if tpc.ctx.Err() == nil {
+			tpc.updatePingers()
+		}
+
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 
@@ -130,7 +173,6 @@ func (tpc *TcpPingChecker) Start() {
 			select {
 			case <-tpc.ctx.Done():
 				log.Debug("stop tcp ping collector")
-				tpc.stopAllPingers()
 				return
 			case <-ticker.C:
 				tpc.updatePingers()
@@ -140,8 +182,19 @@ func (tpc *TcpPingChecker) Start() {
 }
 
 func (tpc *TcpPingChecker) updatePingers() {
+	if tpc.ctx.Err() != nil {
+		return
+	}
+
 	tpc.mu.Lock()
 	defer tpc.mu.Unlock()
+
+	if tpc.ctx.Err() != nil {
+		return
+	}
+	if tpc.pingerMap == nil {
+		tpc.pingerMap = make(map[string]*tcpPingerInfo)
+	}
 
 	// Get nodes for TCP ping
 	var nodes []*PingNodeInfo
@@ -177,9 +230,12 @@ func (tpc *TcpPingChecker) updatePingers() {
 
 	// Start pingers for new nodes
 	for addr, node := range currentAddrs {
+		if tpc.ctx.Err() != nil {
+			return
+		}
 		if _, exists := tpc.pingerMap[addr]; !exists {
 			pinger := newTcpPingerInfo(node, tpc.Name(), interval, timeout)
-			if err := pinger.start(tpc.resultChan); err != nil {
+			if err := pinger.start(tpc.ctx, tpc.resultChan); err != nil {
 				log.Error("start tcp pinger failed", "addr", addr, "err", err)
 				continue
 			}
@@ -199,10 +255,14 @@ func (tpc *TcpPingChecker) stopAllPingers() {
 	tpc.pingerMap = nil
 }
 
-// Stop stops the TCP ping checker.
+// Stop stops the TCP ping checker and waits for reconcile and probe goroutines to exit.
 func (tpc *TcpPingChecker) Stop() {
-	if tpc.cancel != nil && tpc.isRunning.Load() {
+	tpc.stateMu.Lock()
+	if tpc.cancel != nil {
 		tpc.cancel()
-		tpc.isRunning.Store(false)
 	}
+	tpc.isRunning.Store(false)
+	tpc.stateMu.Unlock()
+
+	tpc.reconcileWg.Wait()
 }

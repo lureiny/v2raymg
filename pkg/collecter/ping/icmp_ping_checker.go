@@ -362,6 +362,8 @@ func (pi *pingerInfo) pingLoop(ch chan<- *PingResult, initialPinger *ping.Pinger
 type IcmpPingChecker struct {
 	*basePingChecker
 	pingerMap   map[string]*pingerInfo // ip -> pinger info
+	stateMu     sync.Mutex
+	reconcileWg sync.WaitGroup
 	getNodeFunc getNodeFunc
 	nodeManager NodeManager // alternative to getNodeFunc
 	interval    int         // seconds, default 5
@@ -372,6 +374,7 @@ type IcmpPingChecker struct {
 func NewIcmpPingChecker() *IcmpPingChecker {
 	return &IcmpPingChecker{
 		basePingChecker: newBasePingChecker(),
+		pingerMap:       make(map[string]*pingerInfo),
 		interval:        pingInterval,
 		timeout:         int(pingTimeout.Seconds()),
 	}
@@ -389,10 +392,28 @@ func (ipc *IcmpPingChecker) Init(opts ...OptionFunc) {
 }
 
 func (ipc *IcmpPingChecker) Start() {
-	if !ipc.isRunning.CompareAndSwap(false, true) {
+	ipc.stateMu.Lock()
+	if ipc.isRunning.Load() || ipc.ctx.Err() != nil {
+		ipc.stateMu.Unlock()
 		return
 	}
+	ipc.isRunning.Store(true)
+	ipc.reconcileWg.Add(1)
+	ipc.stateMu.Unlock()
+
 	go func() {
+		defer ipc.reconcileWg.Done()
+		defer func() {
+			for _, p := range ipc.pingerMap {
+				p.stop()
+			}
+			ipc.pingerMap = nil
+		}()
+
+		if ipc.ctx.Err() == nil {
+			ipc.reconcilePingers()
+		}
+
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 
@@ -400,54 +421,72 @@ func (ipc *IcmpPingChecker) Start() {
 			select {
 			case <-ipc.ctx.Done():
 				log.Debug("stop icmp ping collector")
-				for _, p := range ipc.pingerMap {
-					p.stop()
-				}
-				ipc.pingerMap = nil
 				return
 			case <-ticker.C:
-				oldPingerMap := ipc.pingerMap
-				ipc.pingerMap = make(map[string]*pingerInfo)
-				// update pinger info
-				var nodes []*PingNodeInfo
-				if ipc.nodeManager != nil {
-					nodes = ipc.nodeManager.ListByUsage("icmp")
-				} else if ipc.getNodeFunc != nil {
-					nodes = ipc.getNodeFunc()
-				}
-				// calculate interval and timeout
-				interval := time.Second * time.Duration(ipc.interval)
-				if interval <= 0 {
-					interval = time.Second * time.Duration(pingInterval)
-				}
-				timeout := time.Second * time.Duration(ipc.timeout)
-				if timeout <= 0 {
-					timeout = pingTimeout
-				}
-				// add new node
-				for _, node := range nodes {
-					if pinger, ok := oldPingerMap[node.Host]; ok {
-						// transfor pinger info
-						ipc.pingerMap[node.Host] = pinger
-						delete(oldPingerMap, node.Host)
-					} else {
-						// create new pinger info
-						pi := newPingerInfo(node, ipc.Name(), interval, timeout)
-						if err := pi.start(ipc); err != nil {
-							log.Error("start ping failed", "geo", node.Geo, "isp", node.ISP, "host", node.Host)
-							continue
-						}
-						ipc.pingerMap[node.Host] = pi
-					}
-				}
-
-				// stop all deleted pinger
-				for _, deletedPinger := range oldPingerMap {
-					deletedPinger.stop()
-				}
+				ipc.reconcilePingers()
 			}
 		}
 	}()
+}
+
+func (ipc *IcmpPingChecker) reconcilePingers() {
+	if ipc.ctx.Err() != nil {
+		return
+	}
+	oldPingerMap := ipc.pingerMap
+	ipc.pingerMap = make(map[string]*pingerInfo)
+	// update pinger info
+	var nodes []*PingNodeInfo
+	if ipc.nodeManager != nil {
+		nodes = ipc.nodeManager.ListByUsage("icmp")
+	} else if ipc.getNodeFunc != nil {
+		nodes = ipc.getNodeFunc()
+	}
+	// calculate interval and timeout
+	interval := time.Second * time.Duration(ipc.interval)
+	if interval <= 0 {
+		interval = time.Second * time.Duration(pingInterval)
+	}
+	timeout := time.Second * time.Duration(ipc.timeout)
+	if timeout <= 0 {
+		timeout = pingTimeout
+	}
+	// add new node
+	for _, node := range nodes {
+		if ipc.ctx.Err() != nil {
+			break
+		}
+		if pinger, ok := oldPingerMap[node.Host]; ok {
+			// transfer pinger info
+			ipc.pingerMap[node.Host] = pinger
+			delete(oldPingerMap, node.Host)
+		} else {
+			// create new pinger info
+			pi := newPingerInfo(node, ipc.Name(), interval, timeout)
+			if err := pi.start(ipc); err != nil {
+				log.Error("start ping failed", "geo", node.Geo, "isp", node.ISP, "host", node.Host)
+				continue
+			}
+			ipc.pingerMap[node.Host] = pi
+		}
+	}
+
+	// stop all deleted pinger
+	for _, deletedPinger := range oldPingerMap {
+		deletedPinger.stop()
+	}
+}
+
+// Stop stops the ICMP ping checker and waits for reconcile and probe goroutines to exit.
+func (ipc *IcmpPingChecker) Stop() {
+	ipc.stateMu.Lock()
+	if ipc.cancel != nil {
+		ipc.cancel()
+	}
+	ipc.isRunning.Store(false)
+	ipc.stateMu.Unlock()
+
+	ipc.reconcileWg.Wait()
 }
 
 type PingPacketInfo struct {

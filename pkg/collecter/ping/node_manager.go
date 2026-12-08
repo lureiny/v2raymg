@@ -39,15 +39,24 @@ func NewNodeManager() NodeManager {
 
 // LoadFromSources loads nodes from all configured sources.
 func (nm *nodeManagerImpl) LoadFromSources(sources []appconfig.PingNodeSource) error {
-	nm.mu.Lock()
+	// Extract and stop any prior reloaders outside nm.mu so an in-flight
+	// reload callback calling nm.updateNodes cannot deadlock against wg.Wait.
+	for {
+		nm.mu.Lock()
+		oldStops := nm.stopFuncs
+		nm.stopFuncs = nil
+		if len(oldStops) == 0 {
+			break
+		}
+		nm.mu.Unlock()
+		for _, stop := range oldStops {
+			stop()
+		}
+	}
 	defer nm.mu.Unlock()
 
-	// Clear existing nodes and stop functions
+	// Clear existing nodes
 	nm.nodes = make(map[string]*PingNodeInfo)
-	for _, stop := range nm.stopFuncs {
-		stop()
-	}
-	nm.stopFuncs = nil
 
 	for _, src := range sources {
 		var loader NodeLoader
@@ -207,7 +216,7 @@ func hasUsage(node *PingNodeInfo, usage string) bool {
 // notifyChange calls all registered callbacks.
 func (nm *nodeManagerImpl) notifyChange() {
 	nm.mu.RLock()
-	callbacks := nm.callbacks
+	callbacks := append([]func(){}, nm.callbacks...)
 	nm.mu.RUnlock()
 
 	for _, cb := range callbacks {
@@ -251,9 +260,11 @@ func (nm *nodeManagerImpl) OnChange(callback func()) {
 // Stop stops all reload goroutines.
 func (nm *nodeManagerImpl) Stop() {
 	nm.mu.Lock()
-	defer nm.mu.Unlock()
-	for _, stop := range nm.stopFuncs {
+	stopFuncs := nm.stopFuncs
+	nm.stopFuncs = nil
+	nm.mu.Unlock()
+
+	for _, stop := range stopFuncs {
 		stop()
 	}
-	nm.stopFuncs = nil
 }

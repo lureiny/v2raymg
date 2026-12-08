@@ -112,8 +112,8 @@ func migrateLegacyConfig(old *legacyConfig) *AppConfig {
 	cfg.EndNode.RpcPort = old.Server.Rpc.Port
 	cfg.EndNode.HttpPort = old.Server.Http.Port
 	cfg.EndNode.HttpToken = old.Server.Http.Token
-	cfg.EndNode.EnablePingCheck = old.Server.PingCheck || old.Server.IcmpPingCheck
 	cfg.EndNode.Ping.EnableICMPPing = old.Server.IcmpPingCheck
+	cfg.EndNode.Ping.EnableTCPPing = old.Server.PingCheck
 	cfg.EndNode.EnablePrometheus = old.Server.Http.SupportPrometheus
 	cfg.EndNode.OnlyGateway = old.Server.Rpc.OnlyGateway
 
@@ -398,6 +398,9 @@ func WarnRemovedConfig(raw map[string]any) []string {
 		add("center_node: — the center node was removed; this section is ignored.")
 	}
 	if endNode, ok := raw["end_node"].(map[string]any); ok {
+		if _, ok := endNode["enable_ping_check"]; ok {
+			add("end_node.enable_ping_check — removed; ping probing is now enabled by default and controlled directly by end_node.ping.enable_icmp_ping / end_node.ping.enable_tcp_ping (both default true), or toggled dynamically at runtime via PUT /api/pingCheck.")
+		}
 		if cl, ok := endNode["cluster"].(map[string]any); ok {
 			for _, key := range []string{"center_node_host", "center_node_port", "center_token"} {
 				if _, ok := cl[key]; ok {

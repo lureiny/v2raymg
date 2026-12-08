@@ -17,7 +17,8 @@ type RemoteLoader struct {
 	client  *http.Client
 	mu      sync.Mutex
 	running bool
-	stopCh  chan struct{}
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
 }
 
 // NewRemoteLoader creates a new RemoteLoader.
@@ -27,13 +28,19 @@ func NewRemoteLoader(url string) *RemoteLoader {
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 		},
-		stopCh: make(chan struct{}),
 	}
 }
 
 // Load fetches and parses the YAML from the remote URL.
 func (l *RemoteLoader) Load() ([]*PingNodeInfo, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return l.loadWithContext(context.Background())
+}
+
+func (l *RemoteLoader) loadWithContext(parentCtx context.Context) ([]*PingNodeInfo, error) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, l.url, nil)
@@ -77,26 +84,33 @@ func (l *RemoteLoader) Name() string {
 // StartReload starts a goroutine that periodically reloads nodes.
 func (l *RemoteLoader) StartReload(interval time.Duration, onChange func([]*PingNodeInfo)) (stop func()) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
-
 	if l.running {
+		l.mu.Unlock()
 		return func() {}
 	}
 
+	reloadCtx, reloadCancel := context.WithCancel(context.Background())
 	l.running = true
-	l.stopCh = make(chan struct{})
+	l.cancel = reloadCancel
+	l.wg.Add(1)
+	l.mu.Unlock()
 
 	go func() {
+		defer l.wg.Done()
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-l.stopCh:
+			case <-reloadCtx.Done():
 				log.Debug("remote loader stopped", "url", l.url)
 				return
 			case <-ticker.C:
-				nodes, err := l.Load()
+				nodes, err := l.loadWithContext(reloadCtx)
+				if reloadCtx.Err() != nil {
+					log.Debug("remote loader stopped", "url", l.url)
+					return
+				}
 				if err != nil {
 					log.Error("reload ping nodes failed", "url", l.url, "err", err)
 					continue
@@ -111,10 +125,13 @@ func (l *RemoteLoader) StartReload(interval time.Duration, onChange func([]*Ping
 
 	return func() {
 		l.mu.Lock()
-		defer l.mu.Unlock()
 		if l.running {
-			close(l.stopCh)
 			l.running = false
+			if l.cancel != nil {
+				l.cancel()
+			}
 		}
+		l.mu.Unlock()
+		l.wg.Wait()
 	}
 }

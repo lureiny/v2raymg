@@ -195,18 +195,19 @@ end_node:
   mcp:
     enabled: false               # mount /mcp on the HTTP management server. Default: false.
     read_only: true              # restrict MCP tools to read-only operations. Default: true.
-  # Master switch for active ICMP/TCP ping probing and ping_nodes loading. Default: false.
-  enable_ping_check: false
   only_gateway: false
   # Allow chain proxy backend URIs targeting loopback (127.0.0.0/8, ::1, localhost),
   # e.g. for local frps port-forwarding tunnels. Local management and allocated ports
   # are still unconditionally blocked. Default: false.
   allow_loopback_chain_target: false
   ping:
-    enable_icmp_ping: true       # requires root/cap_net_raw
+    # Both ICMP and TCP probing are enabled by default (true).
+    # Disable individually at startup via enable_icmp_ping / enable_tcp_ping,
+    # or start/stop dynamically at runtime via PUT /api/pingCheck.
+    enable_icmp_ping: true       # requires root/cap_net_raw; default: true
     icmp_ping_interval: 5        # seconds
     icmp_ping_timeout: 1         # seconds
-    enable_tcp_ping: true
+    enable_tcp_ping: true        # default: true
     tcp_ping_interval: 5         # seconds
     tcp_ping_timeout: 1          # seconds
     node_sources:

@@ -2,6 +2,7 @@ package appconfig
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // makeContainers returns n enabled ContainerEntry values (type=xray).
@@ -715,7 +717,7 @@ end_node:
 	assert.Equal(t, int32(9090), seeds[1].Port)
 }
 
-func TestLoadFromFile_EnablePingCheck(t *testing.T) {
+func TestLoadFromFile_PingConfig(t *testing.T) {
 	writeYAML := func(t *testing.T, body string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "config.yaml")
@@ -723,7 +725,7 @@ func TestLoadFromFile_EnablePingCheck(t *testing.T) {
 		return path
 	}
 
-	t.Run("defaults_to_false_when_unset", func(t *testing.T) {
+	t.Run("defaults_to_true_when_unset", func(t *testing.T) {
 		path := writeYAML(t, `
 node_type: end
 end_node:
@@ -734,11 +736,46 @@ end_node:
 `)
 		cfg, err := LoadFromFile(path)
 		require.NoError(t, err)
-		assert.False(t, cfg.EndNode.EnablePingCheck)
+		assert.True(t, cfg.EndNode.Ping.EnableICMPPing)
+		assert.True(t, cfg.EndNode.Ping.EnableTCPPing)
 	})
 
-	t.Run("respects_explicit_false_and_true", func(t *testing.T) {
-		pathFalse := writeYAML(t, `
+	t.Run("respects_explicit_false_and_true_overrides", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			icmpPing bool
+			tcpPing  bool
+		}{
+			{name: "both_false", icmpPing: false, tcpPing: false},
+			{name: "icmp_false_tcp_true", icmpPing: false, tcpPing: true},
+			{name: "icmp_true_tcp_false", icmpPing: true, tcpPing: false},
+			{name: "both_true", icmpPing: true, tcpPing: true},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body := fmt.Sprintf(`
+node_type: end
+end_node:
+  listen: 127.0.0.1
+  rpc_port: 9090
+  http_port: 8080
+  jwt_secret: test-jwt-secret-key-at-least-32-bytes-long
+  ping:
+    enable_icmp_ping: %t
+    enable_tcp_ping: %t
+`, tc.icmpPing, tc.tcpPing)
+				path := writeYAML(t, body)
+				cfg, err := LoadFromFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, tc.icmpPing, cfg.EndNode.Ping.EnableICMPPing)
+				assert.Equal(t, tc.tcpPing, cfg.EndNode.Ping.EnableTCPPing)
+			})
+		}
+	})
+
+	t.Run("leftover_enable_ping_check_ignored_and_warns", func(t *testing.T) {
+		body := `
 node_type: end
 end_node:
   listen: 127.0.0.1
@@ -746,61 +783,108 @@ end_node:
   http_port: 8080
   jwt_secret: test-jwt-secret-key-at-least-32-bytes-long
   enable_ping_check: false
-`)
-		cfgFalse, err := LoadFromFile(pathFalse)
+`
+		path := writeYAML(t, body)
+		cfg, err := LoadFromFile(path)
 		require.NoError(t, err)
-		assert.False(t, cfgFalse.EndNode.EnablePingCheck)
+		assert.True(t, cfg.EndNode.Ping.EnableICMPPing)
+		assert.True(t, cfg.EndNode.Ping.EnableTCPPing)
 
-		pathTrue := writeYAML(t, `
-node_type: end
-end_node:
-  listen: 127.0.0.1
-  rpc_port: 9090
-  http_port: 8080
-  jwt_secret: test-jwt-secret-key-at-least-32-bytes-long
-  enable_ping_check: true
-`)
-		cfgTrue, err := LoadFromFile(pathTrue)
-		require.NoError(t, err)
-		assert.True(t, cfgTrue.EndNode.EnablePingCheck)
+		var raw map[string]any
+		require.NoError(t, yaml.Unmarshal([]byte(body), &raw))
+		warnings := WarnRemovedConfig(raw)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "end_node.enable_ping_check")
 	})
 
-	t.Run("legacy_migration_maps_ping_check", func(t *testing.T) {
-		pathLegacyTrue := writeYAML(t, `
-server:
-  type: end
-  listen: 127.0.0.1
-  ping_check: true
-  icmp_ping_check: false
-  rpc:
-    port: 9090
-  http:
-    port: 8080
-proxy:
-  host: 127.0.0.1
-`)
-		cfg, err := LoadFromFile(pathLegacyTrue)
+	t.Run("example_config_loads_enabled_without_removed_warnings", func(t *testing.T) {
+		examplePath := filepath.Join("..", "..", "..", "config", "config.example.yaml")
+		cfg, err := LoadFromFileWithValidate(examplePath)
 		require.NoError(t, err)
-		assert.True(t, cfg.EndNode.EnablePingCheck)
-		assert.False(t, cfg.EndNode.Ping.EnableICMPPing)
+		assert.True(t, cfg.EndNode.Ping.EnableICMPPing)
+		assert.True(t, cfg.EndNode.Ping.EnableTCPPing)
 
-		pathLegacyFalse := writeYAML(t, `
+		data, err := os.ReadFile(examplePath)
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, yaml.Unmarshal(data, &raw))
+		assert.Empty(t, WarnRemovedConfig(raw))
+	})
+
+	t.Run("test_endnode_config_loads_disabled_without_removed_warnings", func(t *testing.T) {
+		testEndnodePath := filepath.Join("..", "..", "..", "config", "test-endnode.yaml")
+		cfg, err := LoadFromFile(testEndnodePath)
+		require.NoError(t, err)
+		assert.False(t, cfg.EndNode.Ping.EnableICMPPing)
+		assert.False(t, cfg.EndNode.Ping.EnableTCPPing)
+
+		data, err := os.ReadFile(testEndnodePath)
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, yaml.Unmarshal(data, &raw))
+		assert.Empty(t, WarnRemovedConfig(raw))
+	})
+
+	t.Run("legacy_migration_maps_ping_fields", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			pingCheck    bool
+			icmpCheck    bool
+			wantTCPPing  bool
+			wantICMPPing bool
+		}{
+			{
+				name:         "tcp_true_icmp_false",
+				pingCheck:    true,
+				icmpCheck:    false,
+				wantTCPPing:  true,
+				wantICMPPing: false,
+			},
+			{
+				name:         "both_false",
+				pingCheck:    false,
+				icmpCheck:    false,
+				wantTCPPing:  false,
+				wantICMPPing: false,
+			},
+			{
+				name:         "tcp_false_icmp_true",
+				pingCheck:    false,
+				icmpCheck:    true,
+				wantTCPPing:  false,
+				wantICMPPing: true,
+			},
+			{
+				name:         "both_true",
+				pingCheck:    true,
+				icmpCheck:    true,
+				wantTCPPing:  true,
+				wantICMPPing: true,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				body := fmt.Sprintf(`
 server:
   type: end
   listen: 127.0.0.1
-  ping_check: false
-  icmp_ping_check: false
+  ping_check: %t
+  icmp_ping_check: %t
   rpc:
     port: 9090
   http:
     port: 8080
 proxy:
   host: 127.0.0.1
-`)
-		cfgOff, err := LoadFromFile(pathLegacyFalse)
-		require.NoError(t, err)
-		assert.False(t, cfgOff.EndNode.EnablePingCheck)
-		assert.False(t, cfgOff.EndNode.Ping.EnableICMPPing)
+`, tc.pingCheck, tc.icmpCheck)
+				path := writeYAML(t, body)
+				cfg, err := LoadFromFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantTCPPing, cfg.EndNode.Ping.EnableTCPPing)
+				assert.Equal(t, tc.wantICMPPing, cfg.EndNode.Ping.EnableICMPPing)
+			})
+		}
 	})
 }
 

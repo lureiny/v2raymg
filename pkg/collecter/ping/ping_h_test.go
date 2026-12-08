@@ -3,10 +3,18 @@ package ping
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/lureiny/v2raymg/pkg/proxy/appconfig"
 	probing "github.com/prometheus-community/pro-bing"
 )
 
@@ -294,4 +302,358 @@ func TestTcpPingerInfo_StopDoesNotDeadlockOnFullResultChan(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("tcpPingerInfo.pingLoop deadlocked on full result channel during cancel")
 	}
+}
+
+func TestTcpPingChecker_StartStopAndImmediateSample(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			conn.Close()
+		}
+	}()
+
+	port := ln.Addr().(*net.TCPAddr).Port
+	yamlPath := filepath.Join(t.TempDir(), "nodes.yaml")
+	yamlBody := fmt.Sprintf("nodes:\n  - host: 127.0.0.1\n    port: %d\n    geo: us\n    isp: att\n    usage:\n      - tcp\n", port)
+	if err := os.WriteFile(yamlPath, []byte(yamlBody), 0600); err != nil {
+		t.Fatalf("write yaml failed: %v", err)
+	}
+
+	nm := NewNodeManager()
+	defer nm.Stop()
+	if err := nm.LoadFromSources([]appconfig.PingNodeSource{{Type: "file", Source: yamlPath}}); err != nil {
+		t.Fatalf("LoadFromSources failed: %v", err)
+	}
+
+	tpc := NewTcpPingChecker()
+	tpc.Init(WithNodeManager(nm), WithTCPPingInterval(10), WithTCPPingTimeout(1))
+
+	tpc.Start()
+	tpc.Start() // idempotent
+	if !tpc.IsRunning() {
+		t.Fatal("expected TcpPingChecker to be running after Start")
+	}
+
+	// Immediate startup probe must emit without waiting for the 10s interval.
+	select {
+	case res := <-tpc.GetChan():
+		if res.PingChecker != "tcp_ping" {
+			t.Fatalf("unexpected PingChecker %q", res.PingChecker)
+		}
+		if res.GetLatestDelay() < 0 {
+			t.Fatalf("expected non-loss TCP sample, got delay=%v", res.GetLatestDelay())
+		}
+	case <-time.After(2 * time.Second):
+		tpc.Stop()
+		t.Fatal("timed out waiting for immediate TCP ping sample")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		tpc.Stop()
+		tpc.Stop() // idempotent
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("TcpPingChecker.Stop timed out")
+	}
+
+	if tpc.IsRunning() {
+		t.Fatal("expected IsRunning false after Stop")
+	}
+	if tpc.GetContext().Err() == nil {
+		t.Fatal("expected context cancelled after Stop")
+	}
+
+	// Start after Stop must remain stopped.
+	tpc.Start()
+	if tpc.IsRunning() {
+		t.Fatal("expected Start after Stop to remain stopped")
+	}
+}
+
+func TestTcpPingChecker_StopUnstartedSafe(t *testing.T) {
+	tpc := NewTcpPingChecker()
+	tpc.Stop()
+	tpc.Stop()
+
+	if tpc.IsRunning() {
+		t.Fatal("unstarted TcpPingChecker must not be running after Stop")
+	}
+	if tpc.GetContext().Err() == nil {
+		t.Fatal("expected context cancelled after Stop")
+	}
+
+	tpc.Start()
+	if tpc.IsRunning() {
+		t.Fatal("Start after Stop on never-started TcpPingChecker must be a no-op")
+	}
+}
+
+func TestTcpPingerInfo_DialContextCancellationAbortsPromptly(t *testing.T) {
+	// 1. Cancelled parent context must immediately abort DialContext without emitting loss samples.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	defer ln.Close()
+
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	parentCancel()
+
+	ch := make(chan *PingResult, 4)
+	pi := newTcpPingerInfo(&PingNodeInfo{
+		Geo:  "us",
+		ISP:  "att",
+		Host: "127.0.0.1",
+		Port: int32(ln.Addr().(*net.TCPAddr).Port),
+	}, "tcp_ping", 10*time.Second, 5*time.Second)
+
+	if err := pi.start(parentCtx, ch); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	pi.stop()
+
+	if len(ch) != 0 {
+		t.Fatalf("expected 0 samples when cancelled before probe, got %d", len(ch))
+	}
+
+	// 2. Cancelling an in-flight dial with a long timeout must return promptly via DialContext.
+	slowCtx, slowCancel := context.WithCancel(context.Background())
+	defer slowCancel()
+
+	piSlow := newTcpPingerInfo(&PingNodeInfo{
+		Geo:  "us",
+		ISP:  "att",
+		Host: "192.0.2.1", // TEST-NET-1
+		Port: 81,
+	}, "tcp_ping", 10*time.Second, 30*time.Second)
+
+	if err := piSlow.start(slowCtx, ch); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+
+	stopped := make(chan struct{})
+	go func() {
+		piSlow.stop()
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tcpPingerInfo.stop did not abort 30s dial promptly via DialContext")
+	}
+}
+
+func TestIcmpPingChecker_StopIdempotentAndWaitsForReconcile(t *testing.T) {
+	// Never-started Stop idempotency.
+	unstarted := NewIcmpPingChecker()
+	unstarted.Stop()
+	unstarted.Stop()
+	if unstarted.IsRunning() {
+		t.Fatal("unstarted IcmpPingChecker must not be running after Stop")
+	}
+	if unstarted.GetContext().Err() == nil {
+		t.Fatal("expected context cancelled after Stop")
+	}
+	unstarted.Start()
+	if unstarted.IsRunning() {
+		t.Fatal("Start after Stop must remain stopped")
+	}
+
+	// Started Stop waits for reconcile goroutine to finish and is idempotent.
+	ipc := NewIcmpPingChecker()
+	inReconcile := make(chan struct{})
+	releaseReconcile := make(chan struct{})
+	var reconcileDone atomic.Bool
+	var once sync.Once
+
+	ipc.Init(WithGetNodeFunc(func() []*PingNodeInfo {
+		once.Do(func() {
+			close(inReconcile)
+			<-releaseReconcile
+			reconcileDone.Store(true)
+		})
+		return nil
+	}))
+
+	ipc.Start()
+	ipc.Start() // idempotent
+	if !ipc.IsRunning() {
+		t.Fatal("expected IcmpPingChecker to be running after Start")
+	}
+
+	select {
+	case <-inReconcile:
+	case <-time.After(2 * time.Second):
+		close(releaseReconcile)
+		ipc.Stop()
+		t.Fatal("timed out waiting for initial reconcile pass")
+	}
+
+	stopReturned := make(chan struct{})
+	go func() {
+		ipc.Stop()
+		close(stopReturned)
+	}()
+
+	select {
+	case <-stopReturned:
+		close(releaseReconcile)
+		t.Fatal("Stop returned before active reconcile pass finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	close(releaseReconcile)
+
+	select {
+	case <-stopReturned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for IcmpPingChecker.Stop")
+	}
+
+	if !reconcileDone.Load() {
+		t.Fatal("expected reconcile pass to have completed before Stop returned")
+	}
+	ipc.Stop() // repeated Stop must be safe
+	if ipc.IsRunning() {
+		t.Fatal("expected IsRunning false after Stop")
+	}
+}
+
+func TestRemoteLoader_StartReloadCancelsInFlightRequest(t *testing.T) {
+	inFlight := make(chan struct{})
+	var reqCount atomic.Int32
+	var cbCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if reqCount.Add(1) == 1 {
+			close(inFlight)
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte("nodes: []\n"))
+	}))
+	defer srv.Close()
+
+	loader := NewRemoteLoader(srv.URL)
+	stop := loader.StartReload(10*time.Millisecond, func([]*PingNodeInfo) {
+		cbCount.Add(1)
+	})
+	// Duplicate StartReload while running must return a no-op stop func.
+	dupStop := loader.StartReload(10*time.Millisecond, nil)
+	dupStop()
+
+	select {
+	case <-inFlight:
+	case <-time.After(2 * time.Second):
+		stop()
+		t.Fatal("timed out waiting for reload tick HTTP request")
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		stop()
+		stop() // idempotent
+		close(stopped)
+	}()
+
+	select {
+	case <-stopped:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RemoteLoader stop hung during in-flight HTTP reload")
+	}
+
+	if cbCount.Load() != 0 {
+		t.Fatalf("expected cancelled reload not to invoke onChange, got %d calls", cbCount.Load())
+	}
+}
+
+func TestNodeManager_StopDuringConcurrentReloadCallbackNoDeadlock(t *testing.T) {
+	var reqCount atomic.Int32
+	cbEntered := make(chan struct{})
+	cbRelease := make(chan struct{})
+	var cbOnce sync.Once
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := reqCount.Add(1)
+		if n == 1 {
+			_, _ = w.Write([]byte("nodes:\n  - host: 1.1.1.1\n    port: 80\n    geo: us\n    isp: cf\n"))
+			return
+		}
+		_, _ = w.Write([]byte("nodes:\n  - host: 2.2.2.2\n    port: 443\n    geo: jp\n    isp: ntt\n"))
+	}))
+	defer srv.Close()
+
+	nm := NewNodeManager().(*nodeManagerImpl)
+	nm.OnChange(func() {
+		cbOnce.Do(func() {
+			close(cbEntered)
+			<-cbRelease
+		})
+		// Must not deadlock with Stop() (Stop releases nm.mu before calling stopFuncs).
+		_ = nm.ListAll()
+	})
+
+	// Initial load via LoadFromSources, then attach a fast-ticking RemoteLoader to exercise
+	// Stop() racing with reload callback -> nm.updateNodes() -> nm.notifyChange().
+	if err := nm.LoadFromSources([]appconfig.PingNodeSource{{Type: "remote", Source: srv.URL}}); err != nil {
+		t.Fatalf("LoadFromSources failed: %v", err)
+	}
+
+	rl := NewRemoteLoader(srv.URL)
+	stopReload := rl.StartReload(10*time.Millisecond, func(nodes []*PingNodeInfo) {
+		if nm.updateNodes(nodes) {
+			nm.notifyChange()
+		}
+	})
+	nm.mu.Lock()
+	nm.stopFuncs = append(nm.stopFuncs, stopReload)
+	nm.mu.Unlock()
+
+	select {
+	case <-cbEntered:
+	case <-time.After(2 * time.Second):
+		close(cbRelease)
+		nm.Stop()
+		t.Fatal("timed out waiting for reload callback")
+	}
+
+	stopDone := make(chan struct{})
+	go func() {
+		nm.Stop()
+		close(stopDone)
+	}()
+
+	// Give Stop() a moment to enter wg.Wait() while callback is active, then release callback.
+	time.Sleep(20 * time.Millisecond)
+	close(cbRelease)
+
+	select {
+	case <-stopDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("NodeManager.Stop deadlocked with concurrent reload callback")
+	}
+
+	// LoadFromSources must also cleanly stop prior reloaders without deadlocking.
+	if err := nm.LoadFromSources([]appconfig.PingNodeSource{{Type: "remote", Source: srv.URL, UpdateInterval: 1}}); err != nil {
+		t.Fatalf("second LoadFromSources failed: %v", err)
+	}
+	if err := nm.LoadFromSources([]appconfig.PingNodeSource{{Type: "remote", Source: srv.URL}}); err != nil {
+		t.Fatalf("third LoadFromSources failed: %v", err)
+	}
+	nm.Stop()
 }

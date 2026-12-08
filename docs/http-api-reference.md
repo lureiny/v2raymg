@@ -1415,6 +1415,8 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### PUT /api/pingCheck - 设置 Ping 检测
 
+> 支持运行期动态启停 ICMP/TCP Ping 探测（节点启动时默认开启，由 `end_node.ping.enable_icmp_ping` / `end_node.ping.enable_tcp_ping` 控制；设为 `false` 停止探测时会清空已缓存的 Ping 指标）。
+
 **Request:**
 ```json
 {

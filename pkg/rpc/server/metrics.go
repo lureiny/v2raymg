@@ -17,6 +17,8 @@ type BandwidthStatsCollector interface {
 type PingCollector interface {
 	// GetPingResults returns the latest ping results keyed by node name.
 	GetPingResults() []*proto.PingResult
+	// StartPing enables periodic ping checks.
+	StartPing()
 	// StopPing disables periodic ping checks.
 	StopPing()
 }

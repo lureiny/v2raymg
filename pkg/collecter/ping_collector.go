@@ -22,12 +22,16 @@ type PingCollector struct {
 	pingCheckers     map[string]ping.PingChecker
 	pingResultMap    map[string]pingResults
 	mu               sync.RWMutex
+	lifecycleMu      sync.Mutex
+	running          bool
+	consumerWg       sync.WaitGroup
 	enableICMPPing   bool
 	enableTCPPing    bool
 	icmpPingInterval int
 	icmpPingTimeout  int
 	tcpPingInterval  int
 	tcpPingTimeout   int
+	nodeSources      []appconfig.PingNodeSource
 	nodeManager      ping.NodeManager
 }
 
@@ -43,7 +47,7 @@ type PingCollectorConfig struct {
 	NodeSources      []appconfig.PingNodeSource
 }
 
-// NewPingCollector creates and starts a PingCollector.
+// NewPingCollector creates and starts a PingCollector when at least one checker is enabled.
 func NewPingCollector(cfg PingCollectorConfig) *PingCollector {
 	pc := &PingCollector{
 		host:             cfg.Host,
@@ -55,30 +59,42 @@ func NewPingCollector(cfg PingCollectorConfig) *PingCollector {
 		icmpPingTimeout:  cfg.ICMPPingTimeout,
 		tcpPingInterval:  cfg.TCPPingInterval,
 		tcpPingTimeout:   cfg.TCPPingTimeout,
+		nodeSources:      append([]appconfig.PingNodeSource(nil), cfg.NodeSources...),
 	}
 
-	if !cfg.EnableICMPPing && !cfg.EnableTCPPing {
-		return pc
+	if cfg.EnableICMPPing || cfg.EnableTCPPing {
+		pc.StartPing()
 	}
-
-	// Initialize NodeManager
-	nm := ping.NewNodeManager()
-	if err := nm.LoadFromSources(cfg.NodeSources); err != nil {
-		log.Error("load ping nodes failed", "err", err)
-	}
-
-	// Register callback for node changes (cleanup stale results)
-	nm.OnChange(func() {
-		pc.cleanupStaleResults(nm.ListAll())
-	})
-
-	pc.nodeManager = nm
-	pc.init()
 	return pc
 }
 
-func (pc *PingCollector) init() {
-	if pc.enableICMPPing {
+// StartPing initializes node sources and starts configured ping checkers.
+// Calling StartPing when already running is a no-op.
+func (pc *PingCollector) StartPing() {
+	pc.lifecycleMu.Lock()
+	defer pc.lifecycleMu.Unlock()
+
+	if pc.running {
+		return
+	}
+
+	enableICMP, enableTCP := pc.enableICMPPing, pc.enableTCPPing
+	if !enableICMP && !enableTCP {
+		enableICMP, enableTCP = true, true
+	}
+
+	nm := ping.NewNodeManager()
+	nm.OnChange(func() {
+		pc.cleanupStaleResults(nm.ListAll())
+	})
+	if err := nm.LoadFromSources(pc.nodeSources); err != nil {
+		log.Error("load ping nodes failed", "err", err)
+	}
+
+	pc.nodeManager = nm
+	pc.pingCheckers = make(map[string]ping.PingChecker)
+
+	if enableICMP {
 		checker := ping.NewIcmpPingChecker()
 		pc.pingCheckers[checker.Name()] = checker
 		opts := []ping.OptionFunc{
@@ -93,7 +109,7 @@ func (pc *PingCollector) init() {
 		checker.Init(opts...)
 		pc.startChecker(checker)
 	}
-	if pc.enableTCPPing {
+	if enableTCP {
 		checker := ping.NewTcpPingChecker()
 		pc.pingCheckers[checker.Name()] = checker
 		opts := []ping.OptionFunc{
@@ -108,16 +124,23 @@ func (pc *PingCollector) init() {
 		checker.Init(opts...)
 		pc.startChecker(checker)
 	}
+
+	pc.running = true
 }
 
 func (pc *PingCollector) startChecker(checker ping.PingChecker) {
+	pc.consumerWg.Add(1)
 	go func(ctx context.Context, ch <-chan *ping.PingResult, name string) {
+		defer pc.consumerWg.Done()
 		for {
 			select {
 			case <-ctx.Done():
 				log.Info("ping checker stopped", "name", name)
 				return
 			case result := <-ch:
+				if ctx.Err() != nil {
+					return
+				}
 				nodeName := fmt.Sprintf("%s_%s_%s", result.Geo, result.ISP, result.PingIp)
 				pc.mu.Lock()
 				if _, ok := pc.pingResultMap[name]; !ok {
@@ -215,15 +238,35 @@ func (pc *PingCollector) GetPingResults() []*proto.PingResult {
 	return results
 }
 
-// StopPing stops all ping checkers.
+// StopPing stops all ping checkers and reloaders and clears cached results.
+// Calling StopPing when already stopped is idempotent.
 // Implements pkg/rpc/server.PingCollector interface.
 func (pc *PingCollector) StopPing() {
-	pc.mu.RLock()
-	defer pc.mu.RUnlock()
-	for _, checker := range pc.pingCheckers {
+	pc.lifecycleMu.Lock()
+	defer pc.lifecycleMu.Unlock()
+
+	checkers := pc.pingCheckers
+	pc.pingCheckers = make(map[string]ping.PingChecker)
+	nm := pc.nodeManager
+	pc.nodeManager = nil
+	pc.running = false
+
+	for _, checker := range checkers {
 		checker.Stop()
 	}
-	if pc.nodeManager != nil {
-		pc.nodeManager.Stop()
+	if nm != nil {
+		nm.Stop()
 	}
+	pc.consumerWg.Wait()
+
+	pc.mu.Lock()
+	pc.pingResultMap = make(map[string]pingResults)
+	pc.mu.Unlock()
+}
+
+// IsRunning reports whether ping probing is currently active.
+func (pc *PingCollector) IsRunning() bool {
+	pc.lifecycleMu.Lock()
+	defer pc.lifecycleMu.Unlock()
+	return pc.running
 }

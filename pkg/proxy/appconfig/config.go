@@ -232,14 +232,19 @@ type PingNodeSource struct {
 }
 
 // PingConfig holds ping checker configuration.
+// Probing is enabled by default at startup (both EnableICMPPing and EnableTCPPing
+// default to true) and can be started or stopped dynamically at runtime via
+// PUT /api/pingCheck.
 type PingConfig struct {
-	// EnableICMPPing enables local ICMP ping probing (requires root/privileges).
+	// EnableICMPPing enables local ICMP ping probing at startup (requires root/privileges).
+	// Default: true. Runtime probing can also be started/stopped via PUT /api/pingCheck.
 	EnableICMPPing bool `yaml:"enable_icmp_ping" json:"enable_icmp_ping"`
 	// ICMPPingInterval is the interval between ICMP pings in seconds. Default: 5.
 	ICMPPingInterval int `yaml:"icmp_ping_interval" json:"icmp_ping_interval"`
 	// ICMPPingTimeout is the ICMP ping timeout in seconds. Default: 1.
 	ICMPPingTimeout int `yaml:"icmp_ping_timeout" json:"icmp_ping_timeout"`
-	// EnableTCPPing enables TCP-based latency probing.
+	// EnableTCPPing enables TCP-based latency probing at startup.
+	// Default: true. Runtime probing can also be started/stopped via PUT /api/pingCheck.
 	EnableTCPPing bool `yaml:"enable_tcp_ping" json:"enable_tcp_ping"`
 	// TCPPingInterval is the interval between TCP pings in seconds. Default: 5.
 	TCPPingInterval int `yaml:"tcp_ping_interval" json:"tcp_ping_interval"`
@@ -268,9 +273,6 @@ type EndNodeConfig struct {
 	// OnlyGateway enables gateway-only mode: the node forwards traffic but does not
 	// expose proxy services itself.
 	OnlyGateway bool `yaml:"only_gateway" json:"only_gateway"`
-	// EnablePingCheck is the master switch controlling whether ICMP/TCP ping
-	// probing and ping node source loading are started. Default: false.
-	EnablePingCheck bool `yaml:"enable_ping_check" json:"enable_ping_check"`
 	// Ping holds ping checker configuration.
 	Ping PingConfig `yaml:"ping" json:"ping"`
 	// ReverseProxy declares that this node sits behind a reverse proxy. See
