@@ -31,6 +31,7 @@ type chainTestRPCServer struct {
 	mu                 sync.Mutex
 	fastAddReqs        []*proto.FastAddInboundReq
 	setTagsReqs        []*proto.SetInboundGroupsReq
+	getUsersReqs       []*proto.GetUsersReq
 	addUserReqs        []*proto.UserOpReq
 	updateUserReqs     []*proto.UserOpReq
 	users              []*proto.User
@@ -76,9 +77,10 @@ func (s *chainTestRPCServer) GetContainers(_ context.Context, _ *proto.GetContai
 	}, nil
 }
 
-func (s *chainTestRPCServer) GetUsers(_ context.Context, _ *proto.GetUsersReq) (*proto.GetUsersRsp, error) {
+func (s *chainTestRPCServer) GetUsers(_ context.Context, req *proto.GetUsersReq) (*proto.GetUsersRsp, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.getUsersReqs = append(s.getUsersReqs, req)
 	return &proto.GetUsersRsp{Code: 0, Users: s.users}, nil
 }
 
@@ -391,7 +393,11 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		addedBob := rpcA.addUserReqs[0].GetUsers()[0]
 		keptBob := rpcA.updateUserReqs[0].GetUsers()[0]
 		setBob := rpcA.updateUserReqs[1].GetUsers()[0]
+		copyGetUsersReq := rpcA.getUsersReqs[0]
 		rpcA.mu.Unlock()
+		if !copyGetUsersReq.GetIncludeAll() {
+			t.Fatalf("copyUserBetweenNodes must request GetUsers with IncludeAll=true, got %+v", copyGetUsersReq)
+		}
 		if addedBob.GetGroup() != "vip" {
 			t.Fatalf("AddUsers group=%q, want vip", addedBob.GetGroup())
 		}
@@ -454,11 +460,11 @@ func (m *memNodeGroupsStub) Close() error            { return nil }
 
 func TestAuthHysteria2_AccessIsolationGating(t *testing.T) {
 	um := usermanager.NewUserManager(nil, "node-a")
-	um.EnableClusterSync("default", &memNodeGroupsStub{groups: []string{"hy-vip", "basic"}})
+	um.EnableClusterSync("default", &memNodeGroupsStub{groups: []string{"basic"}})
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "allowed", Password: "pw", TargetGroup: "hy-vip"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "wrongtag", Password: "pw", TargetGroup: "basic"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "wronggroup", Password: "pw", TargetGroup: "isolated"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "allowed", Password: "pw", Group: "hy-vip"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "wrongtag", Password: "pw", Group: "basic"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "wronggroup", Password: "pw", Group: "isolated"})
 
 	uAllowed, _ := um.GetUser("allowed")
 	uWrongTag, _ := um.GetUser("wrongtag")
@@ -487,14 +493,27 @@ func TestAuthHysteria2_AccessIsolationGating(t *testing.T) {
 		return w.Code
 	}
 
+	// "allowed" (group="hy-vip") is NOT in node.groups=["basic"] yet matches hysteria-default groups=["hy-vip"] override.
 	if code := postAuth(uAllowed.AuthToken); code != http.StatusOK {
-		t.Fatalf("expected visible+tag-matched user allowed (200), got %d", code)
+		t.Fatalf("expected inbound-groups-override user allowed (200), got %d", code)
 	}
 	if code := postAuth(uWrongTag.AuthToken); code != http.StatusForbidden {
-		t.Fatalf("expected tag-mismatched user rejected (403), got %d", code)
+		t.Fatalf("expected node-only user excluded by inbound groups override (403), got %d", code)
 	}
 	if code := postAuth(uWrongGroup.AuthToken); code != http.StatusForbidden {
-		t.Fatalf("expected Layer-1 hidden user rejected (403), got %d", code)
+		t.Fatalf("expected user in neither node.groups nor inbound.groups rejected (403), got %d", code)
+	}
+
+	// When ContainerMgr is nil, InboundAccessChecker still enforces node.groups=["basic"].
+	s.SetContainerMgr(nil)
+	if code := postAuth(uWrongTag.AuthToken); code != http.StatusOK {
+		t.Fatalf("expected node.groups user allowed (200) when cm==nil, got %d", code)
+	}
+	if code := postAuth(uAllowed.AuthToken); code != http.StatusForbidden {
+		t.Fatalf("expected non-node-group user rejected (403) when cm==nil, got %d", code)
+	}
+	if code := postAuth(uWrongGroup.AuthToken); code != http.StatusForbidden {
+		t.Fatalf("expected unrelated user rejected (403) when cm==nil, got %d", code)
 	}
 
 	// Disabled hysteria-default (registered container with hasMeta=false and empty ListInboundConfigs)

@@ -27,7 +27,7 @@ const fastAddInboundHelp = `POST /api/inbound/fast
 	inbound_type: direct(默认) 或 chain (仅 127.0.0.1 本地链式代理入口; container 需支持 chain outbound)
 	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, snell://, vless://, trojan://); direct 时禁止填写, 与 chain_target 互斥
 	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定, 与 chain_uri 互斥, 禁止自环与链式嵌套
-	groups: Layer 2 允许访问的用户分组数组 (必须与 user.group 匹配；空数组表示继承节点 group 限制)
+	groups: 允许访问的用户分组数组 (必须与 user.group 匹配；非空时覆盖节点 groups，空数组表示继承节点 group 限制，集群模式下空节点 groups 为 Fail-Closed)
 	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment 或出口节点-入站名)
 	reality_target, reality_server_names, reality_short_ids: Reality 参数
 	flow: VLESS flow, 一般为 "xtls-rprx-vision" (配合 reality 使用)
@@ -115,11 +115,11 @@ type FastAddInboundReq struct {
 	IdleSessionCheckIntervalSeconds int    `json:"idle_session_check_interval_seconds,omitempty" jsonschema:"AnyTLS client-only idle session check interval in seconds (0 uses runtime default)"`
 	IdleSessionTimeoutSeconds       int    `json:"idle_session_timeout_seconds,omitempty" jsonschema:"AnyTLS client-only idle session timeout in seconds (0 uses runtime default)"`
 	MinIdleSession                  int    `json:"min_idle_session,omitempty" jsonschema:"AnyTLS client-only minimum idle session count (0 uses runtime default)"`
-	// Chain proxy & Layer 2 access isolation fields.
+	// Chain proxy & inbound group access isolation fields.
 	InboundType string           `json:"inbound_type,omitempty" jsonschema:"Inbound exposure mode: 'direct' (default) or 'chain' (loopback-only local relay bound to 127.0.0.1)"`
 	ChainURI    string           `json:"chain_uri,omitempty" jsonschema:"Upstream proxy URI for 'chain' inbounds (mutually exclusive with chain_target; forbidden when 'direct')"`
 	ChainTarget *ChainTargetSpec `json:"chain_target,omitempty" jsonschema:"Cluster-internal exit node inbound target for 'chain' inbounds; automatically provisions a relay on the exit node (mutually exclusive with chain_uri; forbidden when 'direct')"`
-	Groups      []string         `json:"groups,omitempty" jsonschema:"Layer 2 allowed user groups matching user.group (empty inherits node group visibility)"`
+	Groups      []string         `json:"groups,omitempty" jsonschema:"Allowed user groups matching user.group (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode)"`
 	Remark      string           `json:"remark,omitempty" jsonschema:"Optional human-readable remark (chain inbounds default to the URI fragment if omitted)"`
 }
 
@@ -184,7 +184,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 		Scope:          ScopeAdmin,
 		Help:           fastAddInboundHelp,
 		MCPName:        "fast_add_inbound",
-		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and Layer 2 groups options. Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
+		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and inbound groups options (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode). Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
 		Execute: func(ctx context.Context, caller Caller, req FastAddInboundReq) (map[string]any, error) {

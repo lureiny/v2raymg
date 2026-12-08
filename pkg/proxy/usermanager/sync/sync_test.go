@@ -52,7 +52,7 @@ func TestComputeHash_Deterministic(t *testing.T) {
 		AuthToken:   "secret",
 		ExpiryTime:  time.Unix(1700000000, 0),
 		Role:        "normal",
-		TargetGroup: "default",
+		Group:       "default",
 		UpdatedAtUs: 12345678,
 	}
 	h1 := ComputeHash(u)
@@ -106,11 +106,11 @@ func TestComputeHash_OriginNode_NotIncluded(t *testing.T) {
 	}
 }
 
-func TestComputeHash_DifferentTargetGroup_DifferentHash(t *testing.T) {
-	u1 := &contracts.User{Username: "alice", AuthToken: "pw", TargetGroup: "default", UpdatedAtUs: 1}
-	u2 := &contracts.User{Username: "alice", AuthToken: "pw", TargetGroup: "vip", UpdatedAtUs: 1}
+func TestComputeHash_DifferentGroup_DifferentHash(t *testing.T) {
+	u1 := &contracts.User{Username: "alice", AuthToken: "pw", Group: "default", UpdatedAtUs: 1}
+	u2 := &contracts.User{Username: "alice", AuthToken: "pw", Group: "vip", UpdatedAtUs: 1}
 	if ComputeHash(u1) == ComputeHash(u2) {
-		t.Error("different TargetGroups should produce different hashes")
+		t.Error("different Groups should produce different hashes")
 	}
 }
 

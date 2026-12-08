@@ -63,7 +63,7 @@ func scanUserRow(scanner interface{ Scan(dest ...any) error }, caller string) (*
 		&portMappingsStr,
 		&u.TrafficTotalUplink, &u.TrafficTotalDownlink,
 		&u.Role, &u.LoginPassword,
-		&u.TargetGroup, &u.UpdatedAtUs, &u.OriginNode, &u.Hash,
+		&u.Group, &u.UpdatedAtUs, &u.OriginNode, &u.Hash,
 		&u.DeletionState,
 	); err != nil {
 		return nil, err
@@ -157,7 +157,7 @@ func (s *SQLiteUserStore) Save(user *contracts.User) error {
 		portMappingsJSON,
 		user.TrafficTotalUplink, user.TrafficTotalDownlink,
 		role, user.LoginPassword,
-		user.TargetGroup, user.UpdatedAtUs, user.OriginNode, user.Hash,
+		user.Group, user.UpdatedAtUs, user.OriginNode, user.Hash,
 		user.DeletionState,
 	)
 	if err != nil {

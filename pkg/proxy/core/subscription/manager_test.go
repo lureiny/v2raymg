@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -27,9 +28,10 @@ func (m *mockUserGetter) GetUser(username string) (*contracts.UserSpec, error) {
 
 // mockContainer implements container.Container for testing.
 type mockContainer struct {
-	kind contracts.ContainerType
-	subs []contracts.SubscriptionSpec
-	err  error
+	kind   contracts.ContainerType
+	subs   []contracts.SubscriptionSpec
+	err    error
+	called bool
 }
 
 func (c *mockContainer) Init(_ any) error                                   { return nil }
@@ -51,6 +53,7 @@ func (c *mockContainer) Update(_ context.Context, _ container.UpdateRequest) (*c
 	return nil, nil
 }
 func (c *mockContainer) GetUserSubscriptions(req contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
+	c.called = true
 	return c.subs, c.err
 }
 
@@ -189,46 +192,71 @@ func TestGetSubscription_toleratesContainerError(t *testing.T) {
 	}
 }
 
-func TestGetSubscription_respectsLayer1Visibility(t *testing.T) {
-	spec1 := contracts.SubscriptionSpec{InboundTag: "in1", Protocol: contracts.ProtocolVLess}
+func TestGetSubscription_delegatesPerInboundAccessWhenNotNodeVisible(t *testing.T) {
+	specOverride := contracts.SubscriptionSpec{InboundTag: "in-vip", Protocol: contracts.ProtocolVLess}
 
 	cs := newMockContainerSource()
-	cs.containers[contracts.ContainerXray] = &mockContainer{
+	xrayC := &mockContainer{
 		kind: contracts.ContainerXray,
-		subs: []contracts.SubscriptionSpec{spec1},
+		subs: []contracts.SubscriptionSpec{specOverride},
 	}
+	emptyC := &mockContainer{
+		kind: contracts.ContainerMihomo,
+		subs: nil,
+	}
+	cs.containers[contracts.ContainerXray] = xrayC
+	cs.containers[contracts.ContainerMihomo] = emptyC
 
-	// Invisible user -> returns nil, nil
+	// Even when IsUserVisible returns false, Manager must NOT short-circuit;
+	// containers evaluate per-inbound access (allowing explicit inbound overrides).
 	ugHidden := &mockUserGetterWithVisibility{
-		user:    &contracts.UserSpec{Username: "alice", TargetGroup: "other"},
+		user:    &contracts.UserSpec{Username: "alice", Group: "vip"},
 		visible: false,
 	}
-	mHidden := newTestManager(cs, ugHidden)
-	specs, err := mHidden.GetSubscription(contracts.SubscriptionRequest{
+	m := newTestManager(cs, ugHidden)
+	specs, err := m.GetSubscription(contracts.SubscriptionRequest{
 		User: contracts.UserSpec{Username: "alice"},
 		Host: "example.com",
 	})
 	if err != nil {
-		t.Fatalf("unexpected error for hidden user: %v", err)
+		t.Fatalf("unexpected error for non-node-visible user: %v", err)
+	}
+	if !xrayC.called || !emptyC.called {
+		t.Fatalf("expected all containers queried for per-inbound filtering, called xray=%v mihomo=%v", xrayC.called, emptyC.called)
+	}
+	if len(specs) != 1 || specs[0].InboundTag != "in-vip" {
+		t.Errorf("expected [in-vip] from inbound-override container, got %v", specs)
+	}
+}
+
+func TestGetSubscription_userExpiredReturnsNil(t *testing.T) {
+	cs := newMockContainerSource()
+	xrayC := &mockContainer{
+		kind: contracts.ContainerXray,
+		subs: []contracts.SubscriptionSpec{{InboundTag: "in1", Protocol: contracts.ProtocolVLess}},
+	}
+	cs.containers[contracts.ContainerXray] = xrayC
+
+	ug := &mockUserGetter{
+		user: &contracts.UserSpec{
+			Username:   "expired-u",
+			Group:      "vip",
+			ExpiryTime: time.Now().Add(-time.Hour),
+		},
+	}
+	m := newTestManager(cs, ug)
+
+	specs, err := m.GetSubscription(contracts.SubscriptionRequest{
+		User: contracts.UserSpec{Username: "expired-u"},
+		Host: "example.com",
+	})
+	if err != nil {
+		t.Fatalf("expected nil error for expired user, got %v", err)
 	}
 	if specs != nil {
-		t.Errorf("expected nil specs for invisible user, got %v", specs)
+		t.Errorf("expected nil specs for expired user, got %v", specs)
 	}
-
-	// Visible user -> aggregates normally
-	ugVisible := &mockUserGetterWithVisibility{
-		user:    &contracts.UserSpec{Username: "alice", TargetGroup: "vip"},
-		visible: true,
-	}
-	mVisible := newTestManager(cs, ugVisible)
-	specs, err = mVisible.GetSubscription(contracts.SubscriptionRequest{
-		User: contracts.UserSpec{Username: "alice"},
-		Host: "example.com",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error for visible user: %v", err)
-	}
-	if len(specs) != 1 || specs[0].InboundTag != "in1" {
-		t.Errorf("expected [in1] for visible user, got %v", specs)
+	if xrayC.called {
+		t.Error("expected expired user to short-circuit before querying containers")
 	}
 }

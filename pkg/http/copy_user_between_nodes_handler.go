@@ -64,7 +64,7 @@ func (s *HttpServer) copyUserBetweenNodesEndpoint() Endpoint[CopyUserBetweenNode
 			}
 
 			succList, failedList, _ := srcNodeRpcClient.ReqToMultiEndNodeServer(
-				ctx, client.GetUsersReqType, &proto.GetUsersReq{}, s.GetClusterToken())
+				ctx, client.GetUsersReqType, &proto.GetUsersReq{IncludeAll: true}, s.GetClusterToken())
 			if len(failedList) > 0 {
 				errDetail := failedList[srcNode]
 				if errDetail == "" {

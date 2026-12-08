@@ -37,18 +37,22 @@ func (s *EndNodeServer) GetProfile(ctx context.Context, req *proto.GetProfileReq
 		Downlink:      user.TrafficTotalDownlink,
 		ProxyPassword: user.AuthToken,
 	}
-	if !user.IsDeleting() && !user.IsExpired() && s.userMgr.IsUserVisible(user) {
+	if !user.IsDeleting() && !user.IsExpired() {
 		if fm := s.userMgr.GetForwardManager(); fm != nil {
 			rules := fm.GetRulesByUser(user.Username)
 			for _, r := range rules {
+				var inboundGroups []string
 				if s.containerMgr != nil {
 					if c, ok := s.containerMgr.Get(r.ContainerType); ok {
 						if mp, ok := c.(container.InboundMetaProvider); ok {
-							if meta, found := mp.GetInboundMeta(r.InboundTag); found && !s.userMgr.CanUserAccessInbound(user, meta.Groups) {
-								continue
+							if meta, found := mp.GetInboundMeta(r.InboundTag); found {
+								inboundGroups = meta.Groups
 							}
 						}
 					}
+				}
+				if !s.userMgr.CanUserAccessInbound(user, inboundGroups) {
+					continue
 				}
 				rsp.Inbounds = append(rsp.Inbounds, &proto.ProfileInbound{
 					Tag:       r.InboundTag,
@@ -86,11 +90,11 @@ func (s *EndNodeServer) AddUsers(ctx context.Context, addUsersReq *proto.UserOpR
 			ttl = time.Until(time.Unix(user.ExpireTime, 0))
 		}
 		err := s.userMgr.AddUser(usermanager.AddUserRequest{
-			Username:    user.Name,
-			Password:    user.Passwd,
-			TTL:         ttl,
-			Role:        user.Role,
-			TargetGroup: user.Group,
+			Username: user.Name,
+			Password: user.Passwd,
+			TTL:      ttl,
+			Role:     user.Role,
+			Group:    user.Group,
 		})
 		if err != nil {
 			log.Error("add user failed", "err", err.Error(), "user", user.Name)

@@ -183,16 +183,16 @@ func TestQA_HysteriaModeA_ChainRelayAndAuthHTTPFlow(t *testing.T) {
 
 	um := usermanager.NewUserManager(fm, "exit-hy")
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "AlicePass123!",
-		Role:        "normal",
-		TargetGroup: "vip",
+		Username: "alice",
+		Password: "AlicePass123!",
+		Role:     "normal",
+		Group:    "vip",
 	}))
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{
-		Username:    "bob",
-		Password:    "BobPass123!",
-		Role:        "normal",
-		TargetGroup: "std",
+		Username: "bob",
+		Password: "BobPass123!",
+		Role:     "normal",
+		Group:    "std",
 	}))
 	aliceUser, err := um.GetUser("alice")
 	require.NoError(t, err)

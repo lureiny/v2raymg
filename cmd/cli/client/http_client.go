@@ -207,7 +207,7 @@ type FastAddInboundRequest struct {
 	IdleSessionCheckIntervalSeconds int
 	IdleSessionTimeoutSeconds       int
 	MinIdleSession                  int
-	// Chain & Layer 2 isolation
+	// Chain & inbound group isolation
 	InboundType string
 	ChainURI    string
 	ChainTarget *ChainTargetSpec

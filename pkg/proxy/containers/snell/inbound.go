@@ -185,7 +185,7 @@ func (i *SnellInbound) ConfiguredListen() string {
 	return i.configuredListen
 }
 
-// Groups returns a defensive clone of the inbound's Layer 2 visibility groups.
+// Groups returns a defensive clone of the inbound's access groups.
 func (i *SnellInbound) Groups() []string {
 	if i == nil {
 		return nil
@@ -205,7 +205,7 @@ func (i *SnellInbound) Remark() string {
 	return i.remark
 }
 
-// Meta returns a defensive snapshot of the inbound's Layer 2 metadata.
+// Meta returns a defensive snapshot of the inbound's routing and access metadata.
 func (i *SnellInbound) Meta() contracts.InboundMeta {
 	if i == nil {
 		return contracts.InboundMeta{InboundType: contracts.InboundTypeDirect}
@@ -321,7 +321,7 @@ func (i *SnellInbound) SetConfiguredListen(listen string) {
 	i.configuredListen = listen
 }
 
-// SetGroups atomically replaces the Layer 2 visibility groups with a clone.
+// SetGroups atomically replaces the inbound's access groups with a clone.
 func (i *SnellInbound) SetGroups(groups []string) {
 	if i == nil {
 		return

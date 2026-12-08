@@ -154,10 +154,10 @@ func TestUserStore_ListByGroup(t *testing.T) {
 
 	// Save users in different groups.
 	for _, u := range []*contracts.User{
-		{Username: "alice", AuthToken: "tok-a", TargetGroup: "groupA", DeletionState: ""},
-		{Username: "bob", AuthToken: "tok-b", TargetGroup: "groupA", DeletionState: "deleting"},
-		{Username: "carol", AuthToken: "tok-c", TargetGroup: "groupB"},
-		{Username: "dave", AuthToken: "tok-d", TargetGroup: ""},
+		{Username: "alice", AuthToken: "tok-a", Group: "groupA", DeletionState: ""},
+		{Username: "bob", AuthToken: "tok-b", Group: "groupA", DeletionState: "deleting"},
+		{Username: "carol", AuthToken: "tok-c", Group: "groupB"},
+		{Username: "dave", AuthToken: "tok-d", Group: ""},
 	} {
 		if err := s.Save(u); err != nil {
 			t.Fatalf("Save(%s): %v", u.Username, err)
@@ -243,9 +243,9 @@ func TestUserStore_LegacyInboundTagsColumnIgnored(t *testing.T) {
 	s := store.NewSQLiteUserStore(db)
 
 	alice := &contracts.User{
-		Username:    "alice",
-		AuthToken:   "tok-a",
-		TargetGroup: "vip",
+		Username:  "alice",
+		AuthToken: "tok-a",
+		Group:     "vip",
 	}
 	if err := s.Save(alice); err != nil {
 		t.Fatalf("Save alice: %v", err)
@@ -259,11 +259,11 @@ func TestUserStore_LegacyInboundTagsColumnIgnored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Get alice with legacy inbound_tags: %v", err)
 	}
-	if gotAlice == nil || gotAlice.TargetGroup != "vip" {
-		t.Fatalf("Get alice TargetGroup = %+v, want vip", gotAlice)
+	if gotAlice == nil || gotAlice.Group != "vip" {
+		t.Fatalf("Get alice Group = %+v, want vip", gotAlice)
 	}
 	loaded, err := s.Load()
-	if err != nil || len(loaded) != 1 || loaded[0].TargetGroup != "vip" {
+	if err != nil || len(loaded) != 1 || loaded[0].Group != "vip" {
 		t.Fatalf("Load with legacy inbound_tags failed: loaded=%+v err=%v", loaded, err)
 	}
 	byGroup, err := s.ListByGroup("vip")
@@ -276,11 +276,11 @@ func TestUserStore_LegacyInboundTagsColumnIgnored(t *testing.T) {
 		t.Fatalf("seed malformed inbound_tags: %v", err)
 	}
 	gotAlice2, err := s.Get("alice")
-	if err != nil || gotAlice2 == nil || gotAlice2.TargetGroup != "vip" {
+	if err != nil || gotAlice2 == nil || gotAlice2.Group != "vip" {
 		t.Fatalf("Get alice with malformed legacy inbound_tags failed: %+v err=%v", gotAlice2, err)
 	}
 	loaded2, err := s.Load()
-	if err != nil || len(loaded2) != 1 || loaded2[0].TargetGroup != "vip" {
+	if err != nil || len(loaded2) != 1 || loaded2[0].Group != "vip" {
 		t.Fatalf("Load with malformed legacy inbound_tags failed: loaded=%+v err=%v", loaded2, err)
 	}
 	if err := s.Save(alice); err != nil {

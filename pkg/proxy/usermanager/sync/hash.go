@@ -46,7 +46,7 @@ func ComputeHash(u *contracts.User) string {
 	writeField(u.AuthToken)
 	writeField(expireStr)
 	writeField(u.Role)
-	writeField(u.TargetGroup)
+	writeField(u.Group)
 	writeField(deleted)
 	writeField(strconv.FormatInt(u.UpdatedAtUs, 10))
 	writeField(strconv.FormatInt(u.BandwidthUploadBps, 10))

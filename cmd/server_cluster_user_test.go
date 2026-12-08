@@ -94,8 +94,8 @@ func TestStartupWiring_BackfillClusterFields(t *testing.T) {
 }
 
 // TestInitClusterSync_SeedsDefaultGroupBeforeEnableClusterSync guards against
-// the first-boot fail-open bug where EnableClusterSync saw an empty
-// local_node_groups table and left cachedNodeGroups empty until restart.
+// leaving local_node_groups unseeded on first boot, which would otherwise keep
+// cachedNodeGroups empty (failing closed for node default visibility) until restart.
 func TestInitClusterSync_SeedsDefaultGroupBeforeEnableClusterSync(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "test.db")
 	sm, err := store.NewStoreManager(dsn, migrations.All)
@@ -117,9 +117,9 @@ func TestInitClusterSync_SeedsDefaultGroupBeforeEnableClusterSync(t *testing.T) 
 	}
 	initClusterSync(cfg, sm, mgr)
 
-	vipUser := &contracts.User{Username: "vip-only", TargetGroup: "vip"}
-	defaultUser := &contracts.User{Username: "def-user", TargetGroup: "default"}
-	emptyUser := &contracts.User{Username: "empty-user", TargetGroup: ""}
+	vipUser := &contracts.User{Username: "vip-only", Group: "vip"}
+	defaultUser := &contracts.User{Username: "def-user", Group: "default"}
+	emptyUser := &contracts.User{Username: "empty-user", Group: ""}
 	if mgr.IsUserVisible(vipUser) {
 		t.Fatal("cross-group user must NOT be visible on first boot when local_node_groups was seeded to default")
 	}
@@ -131,7 +131,7 @@ func TestInitClusterSync_SeedsDefaultGroupBeforeEnableClusterSync(t *testing.T) 
 	}
 }
 
-func TestInitClusterSync_BackfillsEmptyTargetGroupEvenWhenUpdatedAtSet(t *testing.T) {
+func TestInitClusterSync_BackfillsEmptyGroupEvenWhenUpdatedAtSet(t *testing.T) {
 	dsn := filepath.Join(t.TempDir(), "test.db")
 	sm, err := store.NewStoreManager(dsn, migrations.All)
 	if err != nil {
@@ -139,11 +139,11 @@ func TestInitClusterSync_BackfillsEmptyTargetGroupEvenWhenUpdatedAtSet(t *testin
 	}
 	t.Cleanup(func() { _ = sm.Close() })
 
-	// Seed an active user with UpdatedAtUs != 0 but empty TargetGroup.
+	// Seed an active user with UpdatedAtUs != 0 but empty Group.
 	if err := sm.UserStore().Save(&contracts.User{
 		Username:    "legacy-empty-group",
 		AuthToken:   "11111111-1111-4111-8111-111111111111",
-		TargetGroup: "",
+		Group:       "",
 		UpdatedAtUs: 12345,
 		OriginNode:  "node-old",
 	}); err != nil {
@@ -167,10 +167,43 @@ func TestInitClusterSync_BackfillsEmptyTargetGroupEvenWhenUpdatedAtSet(t *testin
 	if got == nil {
 		t.Fatal("legacy-empty-group missing")
 	}
-	if got.TargetGroup != "default" {
-		t.Fatalf("TargetGroup = %q, want default after backfill", got.TargetGroup)
+	if got.Group != "default" {
+		t.Fatalf("Group = %q, want default after backfill", got.Group)
 	}
 	if !mgr.IsUserVisible(got) {
 		t.Fatal("backfilled user should be visible on default node")
+	}
+}
+
+func TestInitClusterSync_EmptyNodeGroupsFailClosed(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	sm, err := store.NewStoreManager(dsn, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	mgr, err := usermanager.NewUserManagerWithStore(nil, sm, "node-test")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore: %v", err)
+	}
+
+	cfg := &appconfig.AppConfig{
+		ClusterUser: appconfig.ClusterUserConfig{
+			Enabled:      true,
+			DefaultGroup: "",
+		},
+	}
+	initClusterSync(cfg, sm, mgr)
+
+	vipUser := &contracts.User{Username: "vip-u", Group: "vip"}
+	if mgr.IsUserVisible(vipUser) {
+		t.Fatal("empty node groups must fail closed for IsUserVisible in cluster mode")
+	}
+	if mgr.CanUserAccessInbound(vipUser, nil) {
+		t.Fatal("empty node groups must fail closed for inbound with empty groups")
+	}
+	if !mgr.CanUserAccessInbound(vipUser, []string{"vip"}) {
+		t.Fatal("explicit inbound groups must still override empty node groups")
 	}
 }

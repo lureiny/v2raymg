@@ -25,8 +25,9 @@ func (c *BandwidthStatsCollector) DrainStats() []*proto.Stats {
 		return nil
 	}
 
-	// Get all active users
-	users := c.mgr.ListUsers()
+	// Get all active users (including users outside node default groups who may
+	// have traffic via explicit inbound group overrides).
+	users := c.mgr.ListAllUsers()
 	if len(users) == 0 {
 		return nil
 	}
@@ -40,12 +41,16 @@ func (c *BandwidthStatsCollector) DrainStats() []*proto.Stats {
 		deltaMap[d.Username] = append(deltaMap[d.Username], d)
 	}
 
-	// Build result: all users, including those with zero traffic
+	// Build result: visible users (with 0-value row if no traffic) and
+	// invisible users only when they have delta traffic entries.
 	stats := make([]*proto.Stats, 0, len(users))
 	for _, u := range users {
 		userDeltas, hasDelta := deltaMap[u.Username]
 		if !hasDelta {
-			// User has no traffic at all, return a single 0-value entry
+			if !c.mgr.IsUserVisible(u) {
+				continue
+			}
+			// Visible user has no traffic at all, return a single 0-value entry
 			stats = append(stats, &proto.Stats{
 				Name:      u.Username,
 				Type:      "user",

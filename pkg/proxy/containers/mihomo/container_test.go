@@ -775,13 +775,12 @@ func (s *memNodeGroupsStore) Set(groups []string) error {
 }
 
 func TestHandleUserEvent_Update_VisibilityFlip(t *testing.T) {
-	// UserEventUpdate where the user is visible → syncUserToInbound;
-	// where the user is not visible → removeUserFromInbounds. Visibility
-	// is driven by cluster sync + node group membership: we enable
-	// cluster sync with node groups = ["alpha"], then toggle the user's
-	// TargetGroup between "alpha" (visible) and "gamma" (invisible).
+	// UserEventUpdate where the user passes CanUserAccessInbound → syncUserToInbound;
+	// where the user is denied → removeUserFromInbounds (forward rule removed).
+	// Visibility on an inbound with groups=[] is driven by cluster sync + node
+	// default group membership: we enable cluster sync with node.groups=["alpha"],
+	// then toggle the user's Group between "alpha" (allowed) and "gamma" (denied).
 	c, um, fwdMgr := newTestContainerWithUserMgr(t)
-	_ = fwdMgr
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
@@ -790,20 +789,26 @@ func TestHandleUserEvent_Update_VisibilityFlip(t *testing.T) {
 	_ = c.FastAddInbound("vmess-a", map[string]any{"protocol": "vmess", "port": 10001, "uuid": "u"})
 	_ = um.AddUserForTest("alice", nil)
 	user := um.GetUserIncludingDeleting("alice")
-	user.TargetGroup = "alpha" // visible under cluster + cached groups
+	user.Group = "alpha" // matches node.groups for groups=[] inbound
 
-	// Visible path: Update adds.
+	// Allowed path: Update adds tracking and forward rule.
 	c.handleUserEvent(usermanager.UserEvent{Type: usermanager.UserEventUpdate, Username: "alice", User: user})
 	inb, _ := c.GetInboundConfig("vmess-a")
 	if !inb.(*MihomoInbound).hasAddedUser("alice") {
-		t.Fatal("Update (visible) should add alice")
+		t.Fatal("Update (allowed) should add alice")
+	}
+	if fwdMgr.GetRule("mihomo:vmess-a:alice") == nil {
+		t.Fatal("Update (allowed) should allocate forward rule for alice")
 	}
 
-	// Flip group to one the node isn't in → IsUserVisible=false.
-	user.TargetGroup = "gamma"
+	// Flip group to one not in node.groups → CanUserAccessInbound=false for groups=[] inbound.
+	user.Group = "gamma"
 	c.handleUserEvent(usermanager.UserEvent{Type: usermanager.UserEventUpdate, Username: "alice", User: user})
 	if inb.(*MihomoInbound).hasAddedUser("alice") {
-		t.Error("Update (now invisible) should remove alice")
+		t.Error("Update (now denied) should remove alice")
+	}
+	if fwdMgr.GetRule("mihomo:vmess-a:alice") != nil {
+		t.Error("Update (now denied) should remove alice's forward rule")
 	}
 }
 

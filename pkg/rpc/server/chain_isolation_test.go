@@ -95,6 +95,7 @@ type chainContainerStub struct {
 	setTagsErr     error
 	nativeAdded    [][]byte
 	subSpecs       []contracts.SubscriptionSpec
+	subFn          func(contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error)
 }
 
 type setTagsCall struct {
@@ -143,7 +144,10 @@ func (c *chainContainerStub) RemoveUser(string, string) error          { return 
 func (c *chainContainerStub) QueryStats(string, bool) (map[string]*contracts.Stats, error) {
 	return nil, nil
 }
-func (c *chainContainerStub) GetUserSubscriptions(contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
+func (c *chainContainerStub) GetUserSubscriptions(req contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
+	if c.subFn != nil {
+		return c.subFn(req)
+	}
 	return c.subSpecs, nil
 }
 
@@ -613,7 +617,7 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	}
 	assert.Equal(t, usermanager.UserEventAdd, events[0].Type)
 	assert.Equal(t, "admin", events[0].User.Role)
-	assert.Equal(t, "default", events[0].User.TargetGroup)
+	assert.Equal(t, "default", events[0].User.Group)
 
 	// 2. UpdateUsers: empty Group keeps group intact; non-empty Group replaces it
 	updRsp, err := srv.UpdateUsers(context.Background(), &proto.UserOpReq{
@@ -625,7 +629,7 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	assert.Empty(t, updRsp.Msg)
 	uAlice, err := um.GetUser("alice")
 	require.NoError(t, err)
-	assert.Equal(t, "default", uAlice.TargetGroup)
+	assert.Equal(t, "default", uAlice.Group)
 
 	updRsp, err = srv.UpdateUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
@@ -635,7 +639,7 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, updRsp.Msg)
 	uAlice, _ = um.GetUser("alice")
-	assert.Equal(t, "vip", uAlice.TargetGroup)
+	assert.Equal(t, "vip", uAlice.Group)
 
 	updRsp, err = srv.UpdateUsers(context.Background(), &proto.UserOpReq{
 		Users: []*proto.User{
@@ -645,7 +649,7 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, updRsp.Msg)
 	uAlice, _ = um.GetUser("alice")
-	assert.Equal(t, "default", uAlice.TargetGroup)
+	assert.Equal(t, "default", uAlice.Group)
 
 	// 3. GetProfile: hidden user returns basic fields with nil Inbounds; visible user gets Inbounds
 	profHidden, err := srv.GetProfile(context.Background(), &proto.GetProfileReq{Username: "hidden"})
@@ -669,13 +673,13 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 	assert.Empty(t, subRsp.GetMsg())
 	assert.Nil(t, subRsp.GetUris())
 
-	// 5. Cluster sync conversion roundtrip preserves TargetGroup
+	// 5. Cluster sync conversion roundtrip preserves Group
 	uHidden, _ := um.GetUser("hidden")
 	syncProto := userToProtoClusterUserSync(uHidden)
 	require.NotNil(t, syncProto.GetUser())
 	assert.Equal(t, "other-group", syncProto.GetUser().GetGroup())
 	roundTrip := protoClusterUserSyncToUser(syncProto)
-	assert.Equal(t, "other-group", roundTrip.TargetGroup)
+	assert.Equal(t, "other-group", roundTrip.Group)
 }
 
 type stubInboundStore struct {
@@ -1032,7 +1036,7 @@ func TestUpdateUsers_ErrorReturnsNonZeroCode(t *testing.T) {
 	assert.NotEmpty(t, rsp2.GetMsg())
 }
 
-func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
+func TestGetProfile_SynchronousInboundGroupVisibilityFilter(t *testing.T) {
 	ngs := newTestNGStore("vip", "basic")
 	fm := &chainForwardMgrStub{
 		rules: []*forward.ForwardRule{
@@ -1044,9 +1048,9 @@ func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
 	um.EnableClusterSync("default", ngs)
 
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pw",
-		TargetGroup: "basic", // L1 OK, blocked on chain-vip (groups=["vip"])
+		Username: "alice",
+		Password: "pw",
+		Group:    "basic", // inherits node.groups OK, blocked on chain-vip (groups=["vip"])
 	}))
 
 	xray := &chainContainerStub{
@@ -1067,7 +1071,7 @@ func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
 	prof, err := srv.GetProfile(context.Background(), &proto.GetProfileReq{Username: "alice"})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), prof.GetCode())
-	require.Len(t, prof.GetInbounds(), 1, "GetProfile must synchronously exclude Layer-2 unauthorized inbound")
+	require.Len(t, prof.GetInbounds(), 1, "GetProfile must synchronously exclude unauthorized inbound")
 	assert.Equal(t, "direct-pub", prof.GetInbounds()[0].GetTag())
 
 	// Moving alice to "vip" immediately exposes chain-vip in GetProfile.
@@ -1075,6 +1079,117 @@ func TestGetProfile_SynchronousLayer2VisibilityFilter(t *testing.T) {
 	prof2, err := srv.GetProfile(context.Background(), &proto.GetProfileReq{Username: "alice"})
 	require.NoError(t, err)
 	assert.Len(t, prof2.GetInbounds(), 2)
+}
+
+func TestGetProfileAndGetSub_InboundGroupsOverrideNodeGroups(t *testing.T) {
+	ngs := newTestNGStore("default")
+	fm := &chainForwardMgrStub{
+		rules: []*forward.ForwardRule{
+			{Username: "special", InboundTag: "in-default", ContainerType: contracts.ContainerXray, ListenPort: 10001},
+			{Username: "special", InboundTag: "in-special", ContainerType: contracts.ContainerXray, ListenPort: 10002},
+			{Username: "special", InboundTag: "in-missing-meta", ContainerType: contracts.ContainerXray, ListenPort: 10003},
+			{Username: "defuser", InboundTag: "in-default", ContainerType: contracts.ContainerXray, ListenPort: 10004},
+			{Username: "defuser", InboundTag: "in-special", ContainerType: contracts.ContainerXray, ListenPort: 10005},
+			{Username: "defuser", InboundTag: "in-missing-meta", ContainerType: contracts.ContainerXray, ListenPort: 10006},
+			{Username: "outsider", InboundTag: "in-default", ContainerType: contracts.ContainerXray, ListenPort: 10007},
+			{Username: "outsider", InboundTag: "in-special", ContainerType: contracts.ContainerXray, ListenPort: 10008},
+		},
+	}
+	um := usermanager.NewUserManager(fm, "node-1")
+	um.EnableClusterSync("default", ngs)
+
+	require.NoError(t, um.AddUser(usermanager.AddUserRequest{Username: "special", Password: "pw1", Group: "special"}))
+	require.NoError(t, um.AddUser(usermanager.AddUserRequest{Username: "defuser", Password: "pw2", Group: "default"}))
+	require.NoError(t, um.AddUser(usermanager.AddUserRequest{Username: "outsider", Password: "pw3", Group: "other"}))
+
+	metas := map[string]contracts.InboundMeta{
+		"in-default": {InboundType: contracts.InboundTypeDirect, Groups: nil},
+		"in-special": {InboundType: contracts.InboundTypeChain, Groups: []string{"special"}},
+	}
+	xray := &chainContainerStub{
+		captureContainer: captureContainer{kind: contracts.ContainerXray},
+		metas:            metas,
+		subFn: func(req contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
+			var specs []contracts.SubscriptionSpec
+			for _, tag := range []string{"in-default", "in-special", "in-missing-meta"} {
+				var groups []string
+				if m, ok := metas[tag]; ok {
+					groups = m.Groups
+				}
+				if um.CanUserAccessInboundByUsername(req.User.Username, groups) {
+					specs = append(specs, contracts.SubscriptionSpec{
+						Protocol: contracts.ProtocolVLess,
+						NodeName: tag,
+						URI:      "vless://uuid@1.2.3.4:443#" + tag,
+					})
+				}
+			}
+			return specs, nil
+		},
+	}
+	mgr := container.NewContainerMgr(nil, container.BuildOptions{})
+	mgr.SetForTest(contracts.ContainerXray, xray)
+	subMgr := subscription.NewManager(mgr, um)
+
+	srv := &EndNodeServer{
+		userMgr:      um,
+		containerMgr: mgr,
+		subMgr:       subMgr,
+	}
+
+	profileTags := func(t *testing.T, s *EndNodeServer, username string) []string {
+		t.Helper()
+		rsp, err := s.GetProfile(context.Background(), &proto.GetProfileReq{Username: username})
+		require.NoError(t, err)
+		require.Equal(t, int32(0), rsp.GetCode())
+		tags := make([]string, 0, len(rsp.GetInbounds()))
+		for _, ib := range rsp.GetInbounds() {
+			tags = append(tags, ib.GetTag())
+		}
+		return tags
+	}
+	subURIs := func(t *testing.T, username string) []string {
+		t.Helper()
+		rsp, err := srv.GetSub(context.Background(), &proto.GetSubReq{User: &proto.User{Name: username}})
+		require.NoError(t, err)
+		require.Equal(t, int32(0), rsp.GetCode(), "msg=%s", rsp.GetMsg())
+		return rsp.GetUris()
+	}
+
+	// 1. User NOT in node.groups sees inbound with groups=["special"], NOT groups=[] or missing meta.
+	assert.Equal(t, []string{"in-special"}, profileTags(t, srv, "special"))
+	assert.Equal(t, []string{"vless://uuid@1.2.3.4:443#in-special"}, subURIs(t, "special"))
+
+	// 2. User IN node.groups sees groups=[] and missing-meta (falls back to node.groups), NOT groups=["special"].
+	assert.Equal(t, []string{"in-default", "in-missing-meta"}, profileTags(t, srv, "defuser"))
+	assert.Equal(t, []string{"vless://uuid@1.2.3.4:443#in-default", "vless://uuid@1.2.3.4:443#in-missing-meta"}, subURIs(t, "defuser"))
+
+	// 3. Outsider sees nothing in either GetProfile or GetSub.
+	assert.Empty(t, profileTags(t, srv, "outsider"))
+	assert.Nil(t, subURIs(t, "outsider"))
+
+	// 4. Nil containerMgr falls back to CanUserAccessInbound(user, nil) -> enforces node.groups.
+	srvNoCM := &EndNodeServer{userMgr: um}
+	assert.Empty(t, profileTags(t, srvNoCM, "special"))
+	assert.Equal(t, []string{"in-default", "in-special", "in-missing-meta"}, profileTags(t, srvNoCM, "defuser"))
+	assert.Empty(t, profileTags(t, srvNoCM, "outsider"))
+
+	// 5. Strict empty node.groups: groups=[] fails closed even for "default" user,
+	//    while explicit inbound groups=["special"] still overrides and allows "special".
+	require.NoError(t, um.SetNodeGroups(nil))
+	assert.Empty(t, profileTags(t, srv, "defuser"))
+	assert.Nil(t, subURIs(t, "defuser"))
+	assert.Equal(t, []string{"in-special"}, profileTags(t, srv, "special"))
+	assert.Equal(t, []string{"vless://uuid@1.2.3.4:443#in-special"}, subURIs(t, "special"))
+
+	// 6. GetUsers respects IncludeAll under empty node.groups: IncludeAll=false returns 0,
+	//    while IncludeAll=true returns all 3 active users (including override-only user).
+	guDefault, err := srv.GetUsers(context.Background(), &proto.GetUsersReq{IncludeAll: false})
+	require.NoError(t, err)
+	assert.Empty(t, guDefault.GetUsers())
+	guAll, err := srv.GetUsers(context.Background(), &proto.GetUsersReq{IncludeAll: true})
+	require.NoError(t, err)
+	assert.Len(t, guAll.GetUsers(), 3)
 }
 
 type raceTrackingContainerStub struct {

@@ -36,21 +36,24 @@ func NewManager(containers *container.ContainerMgr, users *usermanager.UserManag
 }
 
 // GetSubscription validates the user and aggregates subscription specs from all containers.
-// Returns an error if the user is not found, expired, or being deleted.
+// Returns an error if the user is not found, expired, or being deleted (or nil, nil if a custom
+// userGetter returns an expired user directly).
 // Per-container errors are tolerated — failed containers are silently skipped.
+// Per-inbound access filtering is delegated to each container via CanUserAccessInboundByUsername.
 // If req.ExcludeProtocols is set, specs matching those protocol names are filtered out.
 func (m *Manager) GetSubscription(req contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
 	user, err := m.users.GetUser(req.User.Username)
 	if err != nil {
 		return nil, err
 	}
+	if user == nil {
+		return nil, fmt.Errorf("user %s not found", req.User.Username)
+	}
 	if user.IsDeleting() {
 		return nil, fmt.Errorf("user %s is being deleted", req.User.Username)
 	}
-	if vis, ok := m.users.(interface{ IsUserVisible(*contracts.User) bool }); ok {
-		if !vis.IsUserVisible(user) {
-			return nil, nil
-		}
+	if user.IsExpired() {
+		return nil, nil
 	}
 
 	var specs []contracts.SubscriptionSpec

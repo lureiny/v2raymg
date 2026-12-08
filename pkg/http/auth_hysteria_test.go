@@ -11,6 +11,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
+	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 )
 
 type authHysteriaOtherStubContainer struct {
@@ -260,4 +261,113 @@ func (c *stubChainRelayAuthChecker) ValidateAuthToken(ct contracts.ContainerType
 	}
 	id, ok := c.validTokens[token]
 	return id, ok
+}
+
+func TestAuthHysteria2_InboundGroupsOverrideAndNilContainerMgrNodeGroups(t *testing.T) {
+	um := usermanager.NewUserManager(nil, "node-a")
+	ngs := &memNodeGroupsStub{groups: []string{"default"}}
+	um.EnableClusterSync("default", ngs)
+
+	if err := um.AddUser(usermanager.AddUserRequest{Username: "special", Password: "pw1", Group: "hy-special"}); err != nil {
+		t.Fatalf("add special: %v", err)
+	}
+	if err := um.AddUser(usermanager.AddUserRequest{Username: "defuser", Password: "pw2", Group: "default"}); err != nil {
+		t.Fatalf("add defuser: %v", err)
+	}
+	if err := um.AddUser(usermanager.AddUserRequest{Username: "outsider", Password: "pw3", Group: "other"}); err != nil {
+		t.Fatalf("add outsider: %v", err)
+	}
+	uSpecial, _ := um.GetUser("special")
+	uDef, _ := um.GetUser("defuser")
+	uOutsider, _ := um.GetUser("outsider")
+
+	t.Run("hysteria-default groups overrides node.groups", func(t *testing.T) {
+		cm := container.NewContainerMgr(nil, container.BuildOptions{})
+		cm.SetForTest(contracts.ContainerHysteria, &authHysteriaActiveStubContainer{
+			hasMeta: true,
+			meta: contracts.InboundMeta{
+				InboundType: contracts.InboundTypeDirect,
+				Groups:      []string{"hy-special"},
+			},
+		})
+		s := newTestHttpServer(um)
+		s.SetContainerMgr(cm)
+		s.RegisterHandler(&AuthHysteria2{}, http.MethodPost)
+
+		// User matched by hysteria-default groups override is allowed even though NOT in node.groups.
+		if resp := postAuthHysteria2(s, uSpecial.AuthToken); resp.Code != http.StatusOK {
+			t.Fatalf("expected 200 for special user matching override groups, got %d (%s)", resp.Code, resp.Body.String())
+		}
+		b64 := base64.RawStdEncoding.EncodeToString([]byte(uSpecial.AuthToken))
+		if resp := postAuthHysteria2(s, b64); resp.Code != http.StatusOK {
+			t.Fatalf("expected 200 for base64 special token, got %d (%s)", resp.Code, resp.Body.String())
+		}
+
+		// User in node.groups only (not in hysteria-default groups) is blocked.
+		if resp := postAuthHysteria2(s, uDef.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for defuser excluded by inbound groups override, got %d", resp.Code)
+		}
+
+		// User in neither node.groups nor hysteria-default groups is blocked.
+		if resp := postAuthHysteria2(s, uOutsider.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for outsider, got %d", resp.Code)
+		}
+	})
+
+	t.Run("cm == nil enforces node.groups via InboundAccessChecker", func(t *testing.T) {
+		s := newTestHttpServer(um)
+		s.RegisterHandler(&AuthHysteria2{}, http.MethodPost)
+
+		// defuser is in node.groups=["default"] -> allowed.
+		if resp := postAuthHysteria2(s, uDef.AuthToken); resp.Code != http.StatusOK {
+			t.Fatalf("expected 200 for defuser in node.groups when cm==nil, got %d (%s)", resp.Code, resp.Body.String())
+		}
+		// special and outsider are NOT in node.groups -> blocked.
+		if resp := postAuthHysteria2(s, uSpecial.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for special not in node.groups when cm==nil, got %d", resp.Code)
+		}
+		if resp := postAuthHysteria2(s, uOutsider.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for outsider when cm==nil, got %d", resp.Code)
+		}
+
+		// Empty node.groups fails closed when cm==nil.
+		if err := um.SetNodeGroups(nil); err != nil {
+			t.Fatalf("SetNodeGroups(nil): %v", err)
+		}
+		if resp := postAuthHysteria2(s, uDef.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for defuser when node.groups is empty and cm==nil, got %d", resp.Code)
+		}
+	})
+
+	t.Run("strict empty node.groups with cm != nil", func(t *testing.T) {
+		if err := um.SetNodeGroups(nil); err != nil {
+			t.Fatalf("SetNodeGroups(nil): %v", err)
+		}
+		cm := container.NewContainerMgr(nil, container.BuildOptions{})
+		hyStub := &authHysteriaActiveStubContainer{
+			hasMeta: true,
+			meta: contracts.InboundMeta{
+				InboundType: contracts.InboundTypeDirect,
+				Groups:      nil,
+			},
+		}
+		cm.SetForTest(contracts.ContainerHysteria, hyStub)
+
+		s := newTestHttpServer(um)
+		s.SetContainerMgr(cm)
+		s.RegisterHandler(&AuthHysteria2{}, http.MethodPost)
+
+		// groups=[] inherits empty node.groups -> fails closed.
+		if resp := postAuthHysteria2(s, uDef.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for groups=[] when node.groups is empty, got %d", resp.Code)
+		}
+		// Explicit groups=["hy-special"] still overrides empty node.groups.
+		hyStub.meta.Groups = []string{"hy-special"}
+		if resp := postAuthHysteria2(s, uSpecial.AuthToken); resp.Code != http.StatusOK {
+			t.Fatalf("expected 200 for groups override when node.groups is empty, got %d", resp.Code)
+		}
+		if resp := postAuthHysteria2(s, uDef.AuthToken); resp.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for defuser not matching groups override, got %d", resp.Code)
+		}
+	})
 }

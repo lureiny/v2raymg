@@ -58,7 +58,7 @@ type HysteriaContainer struct {
 	// inboundEnabled controls whether per-user forward rules are active.
 	// FastAddInbound sets it true; RemoveInboundConfig sets it false.
 	inboundEnabled bool
-	// groups restricts Layer 2 user visibility on the default inbound.
+	// groups restricts user visibility on the default inbound (overrides node groups when non-empty).
 	groups []string
 	// remark is an optional human-readable suffix for subscription node names.
 	remark string
@@ -418,7 +418,7 @@ func (hc *HysteriaContainer) waitForCertAndStart(s *lifecycleSession) {
 }
 
 // buildInboundLocked creates a HysteriaInbound reflecting the current container
-// config, httpPort, and Layer 2 visibility state. Caller must hold hc.mu (or
+// config, httpPort, and inbound access metadata. Caller must hold hc.mu (or
 // be in single-threaded construction).
 func (hc *HysteriaContainer) buildInboundLocked() *HysteriaInbound {
 	return NewHysteriaInboundFromConfig(
@@ -817,7 +817,7 @@ func (hc *HysteriaContainer) startUserEventHandler(s *lifecycleSession) {
 //
 // Per-user UDP forward model (mirrors snell's TCP flow, see
 // pkg/proxy/containers/snell/container.go:handleUserEvent):
-//   - UserEventAdd / UserEventUpdate: evaluate two-layer visibility via
+//   - UserEventAdd / UserEventUpdate: evaluate per-inbound access via
 //     CanUserAccessInbound; allocate a public UDP port via GetBindPort if
 //     allowed, or tear down any existing rule if denied.
 //   - UserEventRemove: tear down the forward rule and release the port.
@@ -1116,14 +1116,15 @@ func (hc *HysteriaContainer) Restore(ctx context.Context) error {
 	return err
 }
 
-// reconcileUsers syncs all users from UserManager to ensure forward rules exist
-// only for users passing two-layer visibility (CanUserAccessInbound).
+// reconcileUsers syncs all active users from UserManager to ensure forward rules
+// exist only for users passing CanUserAccessInbound (inbound groups override
+// node default groups when non-empty).
 // GetBindPort is idempotent: if the relay already exists it returns the port;
 // if PortMappings has a stale record (relay dead after restart) it recreates the relay.
 //
 // Concurrency: may run concurrently with handleUserEvent (event handler
 // goroutine). All hc.addedUsers reads/writes happen under hc.mu; userMgr
-// calls (GetBindPort / ReleaseBindPort / ListUsers /
+// calls (GetBindPort / ReleaseBindPort / ListAllUsers /
 // GetUserPortByDstForCleanup) are invoked without hc.mu held.
 func (hc *HysteriaContainer) reconcileUsers() {
 	if hc.userMgr == nil || hc.startFailed.Load() {
@@ -1137,7 +1138,7 @@ func (hc *HysteriaContainer) reconcileUsers() {
 		return
 	}
 
-	users := hc.userMgr.ListUsers()
+	users := hc.userMgr.ListAllUsers()
 
 	// Snapshot tracked usernames, enabled flag, groups, and targetPort under the lock.
 	hc.mu.Lock()
@@ -1150,7 +1151,8 @@ func (hc *HysteriaContainer) reconcileUsers() {
 	}
 	hc.mu.Unlock()
 
-	// Build a set of permitted usernames using both Layer 1 and Layer 2 checks.
+	// Build a set of permitted usernames using per-inbound CanUserAccessInbound
+	// (explicit inbound groups override node default groups).
 	allowedSet := make(map[string]struct{}, len(users))
 	if enabled {
 		for _, u := range users {

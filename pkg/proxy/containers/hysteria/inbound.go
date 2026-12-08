@@ -108,7 +108,7 @@ func WithInboundEnabled(enabled bool) HysteriaInboundOption {
 	}
 }
 
-// WithInboundGroups sets the Layer 2 visibility groups (defensively cloned).
+// WithInboundGroups sets the inbound's access groups (defensively cloned).
 func WithInboundGroups(groups []string) HysteriaInboundOption {
 	return func(i *HysteriaInbound) {
 		i.groups = cloneStringSlice(groups)
@@ -341,14 +341,14 @@ func (i *HysteriaInbound) SetEnabled(enabled bool) {
 	i.enabled = enabled
 }
 
-// Groups returns a defensive clone of the inbound's Layer 2 visibility groups.
+// Groups returns a defensive clone of the inbound's access groups.
 func (i *HysteriaInbound) Groups() []string {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	return slices.Clone(i.groups)
 }
 
-// SetGroups replaces the inbound's Layer 2 visibility groups with a defensive clone.
+// SetGroups replaces the inbound's access groups with a defensive clone.
 func (i *HysteriaInbound) SetGroups(groups []string) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
@@ -383,7 +383,7 @@ func (i *HysteriaInbound) SetAuthCallbackPort(port int) {
 	i.authCallbackPort = port
 }
 
-// Meta returns a defensive snapshot of the inbound's Layer 2 metadata.
+// Meta returns a defensive snapshot of the inbound's routing and access metadata.
 func (i *HysteriaInbound) Meta() contracts.InboundMeta {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
@@ -394,7 +394,7 @@ func (i *HysteriaInbound) Meta() contracts.InboundMeta {
 	}
 }
 
-// SetMeta updates Layer 2 metadata on the inbound.
+// SetMeta updates routing and access metadata on the inbound.
 func (i *HysteriaInbound) SetMeta(meta contracts.InboundMeta) {
 	i.mu.Lock()
 	defer i.mu.Unlock()

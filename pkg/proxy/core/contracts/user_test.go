@@ -132,30 +132,36 @@ func TestUserSpec_LoginPasswordField(t *testing.T) {
 	}
 }
 
-func TestUserSpec_TargetGroupAndClone(t *testing.T) {
+func TestUserSpec_GroupAndClone(t *testing.T) {
 	t.Run("omitempty_when_empty", func(t *testing.T) {
 		u := &contracts.UserSpec{Username: "alice"}
 		data, err := json.Marshal(u)
 		if err != nil {
 			t.Fatalf("json.Marshal: %v", err)
 		}
-		if strings.Contains(string(data), "target_group") {
-			t.Errorf("expected empty TargetGroup to be omitted in JSON, got %s", string(data))
+		if strings.Contains(string(data), "\"group\"") {
+			t.Errorf("expected empty Group to be omitted in JSON, got %s", string(data))
 		}
 	})
 
 	t.Run("json_round_trip", func(t *testing.T) {
-		u := &contracts.UserSpec{Username: "alice", TargetGroup: "vip"}
+		u := &contracts.UserSpec{Username: "alice", Group: "vip"}
 		data, err := json.Marshal(u)
 		if err != nil {
 			t.Fatalf("json.Marshal: %v", err)
+		}
+		if !strings.Contains(string(data), `"group":"vip"`) {
+			t.Errorf("expected group json key, got %s", string(data))
+		}
+		if strings.Contains(string(data), "target_group") {
+			t.Errorf("legacy target_group key must not appear in JSON, got %s", string(data))
 		}
 		var decoded contracts.UserSpec
 		if err := json.Unmarshal(data, &decoded); err != nil {
 			t.Fatalf("json.Unmarshal: %v", err)
 		}
-		if decoded.TargetGroup != "vip" {
-			t.Errorf("TargetGroup = %q, want vip", decoded.TargetGroup)
+		if decoded.Group != "vip" {
+			t.Errorf("Group = %q, want vip", decoded.Group)
 		}
 	})
 
@@ -167,13 +173,13 @@ func TestUserSpec_TargetGroupAndClone(t *testing.T) {
 
 		orig := &contracts.UserSpec{
 			Username:     "alice",
-			TargetGroup:  "vip",
+			Group:        "vip",
 			BindPorts:    []uint32{10001},
 			PortMappings: map[uint32]uint32{443: 10001},
 		}
 		cloned := orig.Clone()
-		if cloned.TargetGroup != "vip" {
-			t.Fatalf("cloned TargetGroup = %q, want vip", cloned.TargetGroup)
+		if cloned.Group != "vip" {
+			t.Fatalf("cloned Group = %q, want vip", cloned.Group)
 		}
 		if !reflect.DeepEqual(cloned.BindPorts, orig.BindPorts) {
 			t.Fatalf("cloned BindPorts = %v, want %v", cloned.BindPorts, orig.BindPorts)

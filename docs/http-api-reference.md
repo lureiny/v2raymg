@@ -104,7 +104,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | GET | `/sub` | Public | 获取代理订阅 |
 | **其他** |
 | POST | `/api/update` | Admin | 更新代理二进制版本 |
-| POST | `/api/authHysteria2` | Public | Hysteria2 认证回调（含两级分组校验及 `ChainRelay` 专属令牌认证） |
+| POST | `/api/authHysteria2` | Public | Hysteria2 认证回调（含统一分组校验及 `ChainRelay` 专属令牌认证） |
 | GET | `/api/metrics` | User/Admin | Prometheus 监控指标（需开启 `enable_prometheus`） |
 | GET | `/help/*relativePath` | Public | API 帮助信息 |
 | POST/GET/DELETE | `/mcp` | User/Admin | 内嵌无状态 MCP Server（需开启 `end_node.mcp.enabled`） |
@@ -208,10 +208,10 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 }
 ```
 
-**统一 `group` 两级权限校验说明:**
-- **Layer 1（Node 层）**：用户 `group` ↔ 节点 `groups`（控制用户在哪些节点可见）。集群模式下若用户 `group` 为空/纯空白直接拒绝（Fail-Closed）并输出警告日志；节点 `groups` 非空时还须 `user.group ∈ node.groups`。
-- **Layer 2（Inbound 层）**：用户 `group` ↔ 入站 `groups`（控制用户在可见节点上能使用哪些受限入站）。入站 `groups` 为空（`[]`）时继承 Layer 1，对节点可见用户全部放行；`groups` 非空时要求用户 `group` 非空且包含在入站 `groups` 中。
-- 普通用户视图（需 JWT 认证；`X-Token` 为 admin 角色，返回 Admin 视图）中 `inbounds` 仅返回同时通过 Layer 1 与 Layer 2 校验并已分配 Forward 端口的入站；管理员控制面可通过 `GET /api/inbounds` 查看全量入站。
+**统一 `group` 访问控制校验说明:**
+- **覆盖与继承规则**：当入站 `groups` **非空**时，覆盖节点 `groups` 默认配置（只要用户有效且 `user.group ∈ inbound.groups` 即可访问，即使 `user.group` 不在 `node.groups` 中）；当入站 `groups` **为空（`[]`）**时，继承节点 `groups` 默认可见性。
+- **集群模式严格校验与 Fail-Closed**：集群模式下若用户 `group` 为空/纯空白始终直接拒绝（Fail-Closed）并输出警告日志；当入站继承节点 `groups` 时，节点 `groups` 为空同样严格 Fail-Closed（必须非空且 `user.group ∈ node.groups`）。单机模式下空 `inbound.groups` 对活跃用户放行，非空时要求 `user.group` 非空且包含在 `inbound.groups` 中。
+- 普通用户视图（需 JWT 认证；`X-Token` 为 admin 角色，返回 Admin 视图）中 `inbounds` 仅返回通过上述访问控制校验并已分配 Forward 端口的入站；管理员控制面可通过 `GET /api/inbounds` 查看全量入站。
 
 ---
 
@@ -219,7 +219,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 **Query:** `?target=节点名`（省略或为空时默认 `"all"`）
 
-需要 JWT 认证（使用 `X-Token` 请求无用户上下文，返回 `401 "JWT required"`）。所有角色返回完整资料（含 `inbounds`、流量详情），格式同上面的普通用户视图；其中 `inbounds` 同样受用户 `group` 的 Layer 1（节点 `groups`）与 Layer 2（入站 `groups`）过滤。
+需要 JWT 认证（使用 `X-Token` 请求无用户上下文，返回 `401 "JWT required"`）。所有角色返回完整资料（含 `inbounds`、流量详情），格式同上面的普通用户视图；其中 `inbounds` 同样受统一分组规则过滤（非空入站 `groups` 覆盖节点 `groups`，空入站 `groups` 继承节点 `groups`；集群模式下空 `user.group` 与空 `node.groups` 均 Fail-Closed）。
 
 ---
 
@@ -243,7 +243,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 }
 ```
 - `expire` 和 `ttl` 可选，`ttl` 优先
-- `group`（可选）：用户分组，同时用于 Layer 1 节点与 Layer 2 入站权限判定；集群模式下留空回填节点配置的 `default_group`（默认 `"default"`），若未配置 `default_group` 且留空则报错拒绝；单机模式下允许为空（仅可访问未限组入站）
+- `group`（可选）：用户分组，用于入站 `groups`（非空时覆盖）及节点 `groups`（入站未设 `groups` 时继承）权限判定；集群模式下留空回填节点配置的 `default_group`（默认 `"default"`），若未配置 `default_group` 且留空则报错拒绝；单机模式下允许为空（仅可访问未限组入站）
 - 其他字段均可选
 
 **Response (200):**
@@ -608,7 +608,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `transport` | string | 传输层协议（如 `tcp`/`ws`/`grpc`/`xhttp`/`quic`，为空时省略） |
 | `security` | string | 安全模式（`none`/`tls`/`reality`，为空时省略） |
 | `inbound_type` | string | `"direct"` 或 `"chain"` |
-| `groups` | []string | 允许使用该 inbound 的用户组（为空时省略，表示继承 Layer 1 节点组） |
+| `groups` | []string | 允许使用该 inbound 的用户组（为空时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（为空时省略） |
 | `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要 |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
@@ -701,7 +701,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `inbound_type` | string | 否 | `"direct"`（默认）或 `"chain"`（1:1 绑定上游代理出站的链式入口）。省略 `inbound_type` 但传入非空 `chain_uri` 或 `chain_target` 时自动归一为 `"chain"` |
 | `chain_uri` | string | 条件必填 | 上游代理 URI；`inbound_type="chain"` 时与 `chain_target` 二选一且互斥，`"direct"` 时禁止传入（违反均返回 `400`）。支持 `vless://`、`vmess://`、`trojan://`、`ss://`、`snell://`、`hysteria2://`/`hy2://`、`tuic://`、`anytls://`、`socks5://`、`http://`/`https://`（受目标容器能力约束） |
 | `chain_target` | object | 条件必填 | 集群内出口节点直连入站联动目标 `{ "node", "container", "inbound", "host_override?" }`（Option A 自动在出口节点分配隔离 relay 端口/凭据并绑定到入口节点）；与 `chain_uri` 互斥，禁止 `"all"`、禁止自环（入口与出口同一节点）、禁止链式嵌套（目标必须为 `direct` 入站） |
-| `groups` | []string | 否 | Layer 2 允许访问的用户分组数组（需匹配 `^[a-zA-Z0-9._-]{1,64}$`）。为空（`[]`）表示继承 Layer 1，对本节点所有可见用户放行；非空表示仅 `user.group` 在该列表内的可见用户可使用 |
+| `groups` | []string | 否 | 允许访问的用户分组数组（需匹配 `^[a-zA-Z0-9._-]{1,64}$`）。非空时覆盖 `node.groups`（仅要求 `user.group` 在该列表内即可访问）；为空（`[]`）时继承 `node.groups`（集群模式下空 `node.groups` 为 Fail-Closed） |
 | `remark` | string | 否 | 可选展示备注；`chain` 入站省略时自动取 `chain_uri` 的 `#fragment`（使用 `chain_target` 时默认为 `<exit_node>-<exit_inbound>`），仍为空时回退为 `tag` |
 
 **`chain_target` 子字段说明（集群内节点联动下游）:**
@@ -1079,7 +1079,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `container` | string | 所属容器类型：`xray` \| `snell` \| `hysteria` \| `mihomo` |
 | `name` | string | inbound tag（唯一标识） |
 | `inbound_type` | string | `"direct"` 或 `"chain"` |
-| `groups` | []string | 允许访问的用户组（为空或未设置时省略，表示继承 Layer 1 节点组） |
+| `groups` | []string | 允许访问的用户组（为空或未设置时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（非空时返回） |
 | `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`snell`、`socks5`） |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
@@ -1089,7 +1089,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 ---
 
-#### PUT /api/inbounds/groups - 动态更新 Inbound 允许的用户分组（Layer 2）
+#### PUT /api/inbounds/groups - 动态更新 Inbound 允许的用户分组
 
 支持跨节点、跨全部 4 个容器（`xray` / `snell` / `hysteria` / `mihomo`）在运行期原子替换指定 inbound 的 `groups`，**不重启代理进程**、不断开仍合法用户的现有连接，并立即持久化到 SQLite 与双向重算 Forward 端口分配/回收。
 
@@ -1108,7 +1108,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
 | `container` | string | **是** | 所属容器：`xray` \| `snell` \| `hysteria` \| `mihomo`（经 `NormalizeContainerType` 去空白、小写化并支持 `hysteria2` → `hysteria`） |
 | `name` | string | **是** | inbound tag/名称 |
-| `groups` | []string | 否 | 新的 Layer 2 用户组数组（全量替换；传入 `[]` 或省略则清空，继承 Layer 1 对节点可见用户全部放行）。组名需匹配 `^[a-zA-Z0-9._-]{1,64}$` |
+| `groups` | []string | 否 | 新的入站允许用户组数组（全量替换；非空时覆盖 `node.groups`，传入 `[]` 或省略则清空并继承 `node.groups`，集群模式下空 `node.groups` 为 Fail-Closed）。组名需匹配 `^[a-zA-Z0-9._-]{1,64}$` |
 
 **Response (200):**
 ```json
@@ -1540,8 +1540,8 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | `false` / `0` | 强制不返回 header |
 | 其他 | 回退到节点配置（不报错） |
 
-**统一分组两级隔离与多 Inbound 节点命名:**
-- 仅同时通过 **Layer 1**（集群模式下用户 `group` 非空且匹配节点 `groups`）与 **Layer 2**（入站 `groups` 为空继承 L1，否则用户 `group` 包含在入站 `groups` 中）校验且正常启用/分配端口的 inbound 会出现在订阅中（对 `chain` 入站返回其前置入口节点）。
+**统一分组访问控制与多 Inbound 节点命名:**
+- 仅通过统一分组校验（集群模式下 `user.group` 必须非空且有效；入站 `groups` 非空时覆盖 `node.groups`，为空时继承 `node.groups` 且空 `node.groups` 严格 Fail-Closed）且正常启用/分配端口的 inbound 会出现在订阅中（对 `chain` 入站返回其前置入口节点）。
 - **统一显示名称规则**：无论 Clash、Surge、Qv2ray 还是通用 Base64 订阅（Shadowrocket / v2rayN / Hiddify 等），集群节点统一显示为 `🌿 <PROTO>_<Name>`（协议全大写：`VLESS` / `VMESS` / `TROJAN` / `SS` / `SNELL` / `HYSTERIA2` / `TUIC` / `ANYTLS`）；其中 `chain` 入站的 `<Name>` 直接使用显式 `remark` 或 `chain_uri` 后端代理名（均为空回退 `tag`），不拼接前置节点名；直连入站为 `<NodeName>-<remark>` 或 `<NodeName>`；通过 `ext_sub` 导入的外部订阅保留原节点名。
 - **全局同名去重**：所有格式统一参与去重，唯一名称保持原样，发生重名时全部重复项按 `_01`、`_02`、`_03` 编号（如 `🌿 VLESS_HK_01`、`🌿 VLESS_HK_02`）。
 
@@ -1586,7 +1586,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
   - 集群链式 `ChainRelay`: `200 {"ok": true, "id": "__relay:<relay_id>"}`（常量时间比对；若对应 relay 已通过上游级联吊销或 `force` 删除撤销，立即失效并返回 `403`）
 - 失败: `403 {"ok": false}`
 
-> **两级门控与 Fail-Closed**：当节点已装配 `ContainerMgr` 时，鉴权会先强制检查 `hysteria` 容器已启用且实现 `InboundMetaProvider`、`hysteria-default`（或活跃入站）未被禁用，随后校验人类用户的统一 `group` 两级访问控制（Layer 1 节点组且非空 + Layer 2 入站 `groups`）；若常规用户未命中则再核验 `ChainRelay` 专属令牌。任一 Fail-Closed 条件不满足（如 `hysteria` 容器禁用或 `hysteria-default` 被删除禁用）均直接返回 `403 {"ok": false}`，即使携带有已持久化的 relay `auth_token` 也不放行。
+> **统一门控与 Fail-Closed**：当节点已装配 `ContainerMgr` 时，鉴权会先强制检查 `hysteria` 容器已启用且实现 `InboundMetaProvider`、`hysteria-default`（或活跃入站）未被禁用，随后以入站 `groups` 校验人类用户的统一 `group` 访问控制（`groups` 非空时覆盖 `node.groups`，为空时继承 `node.groups`；即使 `ContainerMgr` 未装配且用户层实现 `InboundAccessChecker`，仍会按 `nil` 强制校验 `node.groups`，集群模式下空 `user.group` 与空 `node.groups` 均 Fail-Closed）；若常规用户未命中则再核验 `ChainRelay` 专属令牌。任一 Fail-Closed 条件不满足（如 `hysteria` 容器禁用或 `hysteria-default` 被删除禁用）均直接返回 `403 {"ok": false}`，即使携带有已持久化的 relay `auth_token` 也不放行。
 
 ---
 

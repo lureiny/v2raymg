@@ -50,7 +50,7 @@ func resolveChainBinary(t *testing.T, envKey, fallback, label string) string {
 	return bin
 }
 
-// chainMemNodeGroupsStore provides an in-memory local_node_groups store for Layer 1 gating.
+// chainMemNodeGroupsStore provides an in-memory local_node_groups store for default node-group gating.
 type chainMemNodeGroupsStore struct {
 	mu     sync.RWMutex
 	groups []string
@@ -696,35 +696,45 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	require.NoError(t, waitPort(fmt.Sprintf("127.0.0.1:%d", directPort), 10*time.Second))
 	require.NoError(t, waitPort(fmt.Sprintf("127.0.0.1:%d", chainPort), 10*time.Second))
 
-	// Create 3 users testing unified user.group L1 + L2 isolation:
-	// - carol: group="vip"   -> passes L1 and chain L2 groups=["vip"] (sees BOTH direct and chain)
-	// - alice: group="basic" -> passes L1, fails L2 groups=["vip"] (sees direct ONLY)
-	// - bob:   group="other" -> fails L1 (sees NEITHER)
+	// Create 4 users testing unified user.group access control (inbound groups overrides node.groups when non-empty,
+	// or inherits node.groups when empty):
+	// - carol: group="vip"     -> in node.groups and chain groups=["vip"] (sees BOTH direct and chain)
+	// - alice: group="basic"   -> in node.groups, not in chain groups=["vip"] (sees direct ONLY)
+	// - bob:   group="other"   -> in neither node.groups nor chain groups=["vip"] (sees NEITHER)
+	// - dave:  group="special" -> not in node.groups; later gains ONLY chain via inbound groups override
 	require.NoError(t, fx.um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "carol-pass",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "carol-pass",
+		Group:    "vip",
 	}))
 	carol, err := fx.um.GetUser("carol")
 	require.NoError(t, err)
 
 	require.NoError(t, fx.um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "alice-pass",
-		TargetGroup: "basic",
+		Username: "alice",
+		Password: "alice-pass",
+		Group:    "basic",
 	}))
 	alice, err := fx.um.GetUser("alice")
 	require.NoError(t, err)
 
 	require.NoError(t, fx.um.AddUser(usermanager.AddUserRequest{
-		Username:    "bob",
-		Password:    "bob-pass",
-		TargetGroup: "other",
+		Username: "bob",
+		Password: "bob-pass",
+		Group:    "other",
 	}))
 	bob, err := fx.um.GetUser("bob")
 	require.NoError(t, err)
 
-	// === Property 3: Unified L1+L2 group isolation (Data Plane + User View + Admin View) ===
+	require.NoError(t, fx.um.AddUser(usermanager.AddUserRequest{
+		Username: "dave",
+		Password: "dave-pass",
+		Group:    "special",
+	}))
+	dave, err := fx.um.GetUser("dave")
+	require.NoError(t, err)
+
+	// === Property 3: Unified group isolation (Data Plane + User View + Admin View) ===
 	var carolDirectFwd, carolChainFwd, aliceDirectFwd uint32
 	eventually(t, "carol and alice initial forward ports allocated", 5*time.Second, func() bool {
 		var ok1, ok2, ok3 bool
@@ -743,10 +753,16 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	require.Nil(t, fx.fm.GetRule(fmt.Sprintf("%s:%s:alice", fx.ctype, chainTag)))
 
 	_, ok = fx.um.GetUserPortByDst("bob", uint32(directPort))
-	require.False(t, ok, "bob (group=other) must fail Layer 1 for direct inbound")
+	require.False(t, ok, "bob (group=other) must fail node.groups inheritance for direct inbound")
 	_, ok = fx.um.GetUserPortByDst("bob", uint32(chainPort))
-	require.False(t, ok, "bob (group=other) must fail Layer 1 for chain inbound")
+	require.False(t, ok, "bob (group=other) must fail inbound groups for chain inbound")
 	require.Empty(t, fx.fm.GetRulesByUser("bob"))
+
+	_, ok = fx.um.GetUserPortByDst("dave", uint32(directPort))
+	require.False(t, ok, "dave (group=special) must not see direct inbound")
+	_, ok = fx.um.GetUserPortByDst("dave", uint32(chainPort))
+	require.False(t, ok, "dave (group=special) must not see chain inbound before override")
+	require.Empty(t, fx.fm.GetRulesByUser("dave"))
 
 	// User View (/sub via SubscriptionManager)
 	carolSubs, err := fx.subMgr.GetSubscription(contracts.SubscriptionRequest{
@@ -785,6 +801,14 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	})
 	require.NoError(t, err)
 	require.Empty(t, bobSubs, "bob (group=other) must receive empty subscriptions")
+
+	daveSubs, err := fx.subMgr.GetSubscription(contracts.SubscriptionRequest{
+		User:     *dave,
+		Host:     "127.0.0.1",
+		NodeName: "FrontNode",
+	})
+	require.NoError(t, err)
+	require.Empty(t, daveSubs, "dave (group=special) must receive empty subscriptions initially")
 
 	// Admin View (ListInboundConfigs + GetInboundMeta sees ALL inbounds regardless of tags)
 	allInbs := fx.cont.ListInboundConfigs()
@@ -850,11 +874,40 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 
 	groupUpdater, ok := fx.cont.(container.InboundGroupUpdater)
 	require.True(t, ok, "%T must implement InboundGroupUpdater", fx.cont)
-	require.NoError(t, groupUpdater.SetInboundGroups(chainTag, []string{"vip", "vip-plus"}))
+	require.NoError(t, groupUpdater.SetInboundGroups(chainTag, []string{"vip", "vip-plus", "special"}))
 
 	updatedMeta, ok := metaProv.GetInboundMeta(chainTag)
 	require.True(t, ok)
-	require.Equal(t, []string{"vip", "vip-plus"}, updatedMeta.Groups)
+	require.Equal(t, []string{"special", "vip", "vip-plus"}, updatedMeta.Groups)
+
+	// dave (group="special", NOT in node.groups) immediately gains ONLY chainTag via inbound groups override,
+	// while directTag (groups=[]) remains hidden/inaccessible.
+	var daveChainFwd uint32
+	eventually(t, "dave gets chain forward port via inbound groups override", 5*time.Second, func() bool {
+		var found bool
+		daveChainFwd, found = fx.um.GetUserPortByDst("dave", uint32(chainPort))
+		return found
+	})
+	_, daveHasDirect := fx.um.GetUserPortByDst("dave", uint32(directPort))
+	require.False(t, daveHasDirect, "dave (group=special) must remain excluded from directTag (groups=[])")
+
+	daveSubsGranted, err := fx.subMgr.GetSubscription(contracts.SubscriptionRequest{
+		User:     *dave,
+		Host:     "127.0.0.1",
+		NodeName: "FrontNode",
+	})
+	require.NoError(t, err)
+	require.Len(t, daveSubsGranted, 1, "dave must receive ONLY chain subscription via override")
+	daveChainSub, daveHasChain := findSubByName(daveSubsGranted, "Home-SH")
+	require.True(t, daveHasChain)
+
+	daveChainSocks := fx.socksClientFrom(t, daveChainSub.URI)
+	davePayload := fmt.Sprintf("dave-override-grant-%s\n", fx.ctype)
+	dialsBeforeDave := socksBackend.DialCount()
+	gotDave, err := sendEchoViaSocks5(daveChainSocks, "127.0.0.1", echoSrv.Port(), davePayload)
+	require.NoError(t, err)
+	require.Equal(t, davePayload, gotDave)
+	require.Greater(t, socksBackend.DialCount(), dialsBeforeDave)
 
 	// Move alice to "vip-plus" dynamically -> alice immediately gets Forward port, /sub entry, and passes 2-hop traffic.
 	require.NoError(t, fx.um.SetUserGroup("alice", "vip-plus"))
@@ -905,8 +958,23 @@ func runChainProxyRealTwoHopSuite(t *testing.T, fx chainContainerFixture, socksB
 	_, aliceStillHasChain := findSubByName(aliceSubsRevoked, "Home-SH")
 	require.False(t, aliceStillHasChain)
 
-	// Shrink chainTag groups back to ["vip"] while keeping carol's persistent connection intact.
+	// Shrink chainTag groups back to ["vip"] while keeping carol's persistent connection intact,
+	// revoking dave's override access immediately.
 	require.NoError(t, groupUpdater.SetInboundGroups(chainTag, []string{"vip"}))
+	eventually(t, "dave chain forward port revoked after removing special override", 5*time.Second, func() bool {
+		_, stillHas := fx.um.GetUserPortByDst("dave", uint32(chainPort))
+		return !stillHas && fx.fm.GetRule(fmt.Sprintf("%s:%s:dave", fx.ctype, chainTag)) == nil
+	})
+	eventually(t, "dave revoked forward port closed", 5*time.Second, func() bool {
+		return !isPortOpen(fmt.Sprintf("127.0.0.1:%d", daveChainFwd))
+	})
+	daveSubsRevoked, err := fx.subMgr.GetSubscription(contracts.SubscriptionRequest{
+		User:     *dave,
+		Host:     "127.0.0.1",
+		NodeName: "FrontNode",
+	})
+	require.NoError(t, err)
+	require.Empty(t, daveSubsRevoked, "dave must receive empty subscriptions after override removal")
 
 	// Persistent connection opened before tag updates MUST still work cleanly (proving zero container restart).
 	_, err = persistConn.Write([]byte("after-tag-update\n"))

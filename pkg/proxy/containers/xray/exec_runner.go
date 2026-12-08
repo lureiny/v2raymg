@@ -1626,7 +1626,8 @@ func (e *Executor) stopUserEventHandler() {
 }
 
 // handleUserEvent processes a single user event from usermanager.
-// This implements two-layer access control (Node group + Inbound groups):
+// Explicit inbound groups override node default groups when non-empty;
+// empty inbound groups inherit node default groups via CanUserAccessInbound:
 // - Add/Update: evaluate CanUserAccessInbound per inbound -> AddUser if allowed, RemoveUser if denied
 // - Remove/Expire: remove user from all inbounds -> release forward ports
 func (e *Executor) handleUserEvent(event usermanager.UserEvent) error {
@@ -1646,7 +1647,7 @@ func (e *Executor) handleUserEvent(event usermanager.UserEvent) error {
 	return nil
 }
 
-// syncUserToInbound evaluates two-layer access control for a user across all
+// syncUserToInbound evaluates per-inbound access control for a user across all
 // inbounds, adding forward ports where allowed and removing them where denied.
 func (e *Executor) syncUserToInbound(username string, user *contracts.User) {
 	if user == nil {
@@ -1699,14 +1700,15 @@ func (e *Executor) removeUserFromInbounds(username string) {
 	}
 }
 
-// reconcileUsers syncs all users from UserManager to all inbounds using two-layer
-// access control. Both adds newly authorized users and removes unauthorized/stale users.
+// reconcileUsers syncs all active users from UserManager to all inbounds using
+// per-inbound CanUserAccessInbound (inbound groups override node default groups
+// when non-empty). Both adds newly authorized users and removes unauthorized/stale users.
 func (e *Executor) reconcileUsers() {
 	if e.userMgr == nil {
 		return
 	}
 
-	users := e.userMgr.ListUsers()
+	users := e.userMgr.ListAllUsers()
 	userByName := make(map[string]*contracts.User, len(users))
 	for _, u := range users {
 		userByName[u.Username] = u
@@ -1723,10 +1725,10 @@ func (e *Executor) reconcileUsers() {
 	for _, inbound := range inbounds {
 		inboundGroups := inbound.GetGroups()
 
-		// Remove users that are tracked but no longer visible or no longer authorized.
+		// Remove users that are tracked but no longer active or no longer authorized.
 		for _, username := range inbound.listAddedUsers() {
-			u, visible := userByName[username]
-			if !visible || !e.userMgr.CanUserAccessInbound(u, inboundGroups) {
+			u, active := userByName[username]
+			if !active || !e.userMgr.CanUserAccessInbound(u, inboundGroups) {
 				if err := inbound.RemoveUser(username); err != nil {
 					log.Warn("[reconcileUsers] failed to remove stale/unauthorized user from inbound",
 						"user", username, "inbound", inbound.Tag(), "err", err)
@@ -1734,7 +1736,7 @@ func (e *Executor) reconcileUsers() {
 			}
 		}
 
-		// Add users that pass both layers and are not yet tracked.
+		// Add active users that pass CanUserAccessInbound and are not yet tracked.
 		for _, user := range users {
 			if !e.userMgr.CanUserAccessInbound(user, inboundGroups) {
 				continue
@@ -1754,7 +1756,7 @@ func (e *Executor) reconcileUsers() {
 }
 
 // reconcileUsersForInbound performs bidirectional user reconciliation for a specific inbound:
-// removes tracked users who fail CanUserAccessInbound and adds visible users who pass it.
+// removes tracked users who fail CanUserAccessInbound and adds active users who pass it.
 // inbound must already be registered in e.inbounds before calling this.
 // This function does NOT acquire inboundsMu across AddUser/RemoveUser to avoid deadlock.
 func (e *Executor) reconcileUsersForInbound(tag string) {
@@ -1771,16 +1773,16 @@ func (e *Executor) reconcileUsersForInbound(tag string) {
 	}
 
 	inboundGroups := inbound.GetGroups()
-	users := e.userMgr.ListUsers()
+	users := e.userMgr.ListAllUsers()
 	userByName := make(map[string]*contracts.User, len(users))
 	for _, u := range users {
 		userByName[u.Username] = u
 	}
 
-	// Remove tracked users who are no longer visible or fail CanUserAccessInbound.
+	// Remove tracked users who are no longer active or fail CanUserAccessInbound.
 	for _, username := range inbound.listAddedUsers() {
-		u, visible := userByName[username]
-		if !visible || !e.userMgr.CanUserAccessInbound(u, inboundGroups) {
+		u, active := userByName[username]
+		if !active || !e.userMgr.CanUserAccessInbound(u, inboundGroups) {
 			if err := inbound.RemoveUser(username); err != nil {
 				log.Warn("[reconcileUsersForInbound] failed to remove stale/unauthorized user from inbound",
 					"user", username, "inbound", tag, "err", err)
@@ -1788,7 +1790,7 @@ func (e *Executor) reconcileUsersForInbound(tag string) {
 		}
 	}
 
-	// Add visible users who pass CanUserAccessInbound and are not yet tracked.
+	// Add active users who pass CanUserAccessInbound and are not yet tracked.
 	for _, user := range users {
 		if !e.userMgr.CanUserAccessInbound(user, inboundGroups) {
 			continue
@@ -1902,7 +1904,7 @@ type XrayInbound struct {
 	certSource string
 	certDomain string
 
-	// Chain proxy & two-layer visibility metadata. groups can be updated at
+	// Chain proxy & access-group metadata. groups can be updated at
 	// runtime via SetInboundGroups while concurrent readers inspect it.
 	metaMu           sync.RWMutex
 	removed          atomic.Bool
@@ -2410,15 +2412,19 @@ func (in *XrayInbound) RemoveUser(email string) error {
 	return nil
 }
 
-// ListUsers returns all users in this inbound.
+// ListUsers returns all users authorized for this inbound.
 // Returns a map of email -> frontend port by querying UserManager.
 func (in *XrayInbound) ListUsers() map[string]uint32 {
 	result := make(map[string]uint32)
 	if in.userMgr == nil {
 		return result
 	}
-	for _, user := range in.userMgr.ListUsers() {
-		if port, ok := user.PortMappings[in.port]; ok {
+	inboundGroups := in.GetGroups()
+	for _, user := range in.userMgr.ListAllUsers() {
+		if !in.userMgr.CanUserAccessInbound(user, inboundGroups) {
+			continue
+		}
+		if port, ok := in.GetUserPort(user.Username); ok {
 			result[user.Username] = port
 		}
 	}
@@ -2460,7 +2466,7 @@ func (in *XrayInbound) SetUserPortForTest(email string, port uint32) {
 }
 
 // GetSub generates a subscription spec for a user on this inbound.
-// It enforces two-layer access control via UserManager.CanUserAccessInboundByUsername
+// It enforces per-inbound access control via UserManager.CanUserAccessInboundByUsername
 // and uses UserManager.GetUserPortByDst as the authoritative source for the frontend port.
 // Returns error if the user is denied or not found in UserManager's port mapping.
 func (in *XrayInbound) GetSub(req contracts.SubscriptionRequest) (contracts.SubscriptionSpec, error) {

@@ -11,7 +11,7 @@ import (
 )
 
 // InboundAccessChecker is an optional extension of UserLister (implemented by
-// *usermanager.UserManager) for evaluating two-layer access control against an
+// *usermanager.UserManager) for evaluating inbound access control against an
 // inbound's allowed user groups.
 type InboundAccessChecker interface {
 	CanUserAccessInboundByUsername(username string, inboundGroups []string) bool
@@ -96,6 +96,12 @@ func (handler *AuthHysteria2) handlerFunc(c *gin.Context) {
 			// hysteria container does not expose InboundMetaProvider -> Fail-Closed.
 			c.JSON(403, gin.H{"ok": false})
 			return
+		}
+	} else if ul != nil {
+		if ac, ok := ul.(InboundAccessChecker); ok {
+			hasGate = true
+			checker = ac
+			inboundGroups = nil
 		}
 	}
 	if ul != nil && !humanGateBlocked {

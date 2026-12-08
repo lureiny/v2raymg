@@ -473,9 +473,9 @@ func TestSnellInbound_ToNativeFromNativeAndDefensiveCloning(t *testing.T) {
 func TestSnellInbound_RemoveAndReenablePersistence(t *testing.T) {
 	sm, _, um := newIsolationTestDeps(t, []string{"vip"})
 	require.NoError(t, um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "pw",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "pw",
+		Group:    "vip",
 	}))
 
 	sc, err := NewSnellContainer(
@@ -658,9 +658,9 @@ func TestSnellInbound_ValidateAndCorruptFailClosed(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				sm, fm, um := newIsolationTestDeps(t, []string{"vip"})
 				require.NoError(t, um.AddUser(usermanager.AddUserRequest{
-					Username:    "carol",
-					Password:    "pw",
-					TargetGroup: "vip",
+					Username: "carol",
+					Password: "pw",
+					Group:    "vip",
 				}))
 				sc, err := NewSnellContainer(
 					SnellConfig{Listen: "127.0.0.1", Port: 16160, PSK: "testpsk", Version: "v5.0.1"},

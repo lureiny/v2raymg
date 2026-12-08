@@ -30,7 +30,7 @@ import (
 
 const testChainVLESSURI = "vless://11111111-1111-4111-8111-111111111111@hk.example.com:443?security=tls&type=ws&path=%2Fws#HK-Node"
 
-// memNodeGroupsStore is an in-memory NodeGroupsStore for testing two-layer isolation.
+// memNodeGroupsStore is an in-memory NodeGroupsStore for testing group isolation.
 type memNodeGroupsStore struct {
 	mu     sync.Mutex
 	groups []string
@@ -671,10 +671,10 @@ func TestRemoveInboundConfig_ChainCleanupOrder(t *testing.T) {
 	exec := h.newExecutor(t, "", "")
 
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pass123",
-		Role:        "user",
-		TargetGroup: "vip",
+		Username: "alice",
+		Password: "pass123",
+		Role:     "user",
+		Group:    "vip",
 	}))
 
 	require.NoError(t, exec.FastAddInbound("ch-del", map[string]any{
@@ -855,16 +855,16 @@ func TestSetInboundGroups_NoRestartImmediateReconcileAndRollback(t *testing.T) {
 	require.NoError(t, h.userMgr.SetNodeGroups([]string{"vip", "basic"}))
 
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pass123",
-		Role:        "user",
-		TargetGroup: "basic", // L1 OK, blocked on groups=["vip"]
+		Username: "alice",
+		Password: "pass123",
+		Role:     "user",
+		Group:    "basic", // in node.groups, blocked on groups=["vip"]
 	}))
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "bob",
-		Password:    "pass123",
-		Role:        "user",
-		TargetGroup: "vip",
+		Username: "bob",
+		Password: "pass123",
+		Role:     "user",
+		Group:    "vip",
 	}))
 
 	require.NoError(t, exec.FastAddInbound("ch-tag", map[string]any{
@@ -885,7 +885,7 @@ func TestSetInboundGroups_NoRestartImmediateReconcileAndRollback(t *testing.T) {
 	// Clear events so we can assert zero gRPC/CLI calls during group update.
 	h.clearEvents()
 
-	// Clear groups -> inherits L1 (open to all visible users); alice immediately gets bound.
+	// Clear groups -> inherits node.groups; alice immediately gets bound.
 	require.NoError(t, exec.SetInboundGroups("ch-tag", nil))
 	assert.Empty(t, h.snapshotEvents(), "SetInboundGroups must not restart or mutate xray runtime")
 	assert.Empty(t, xi.GetGroups())
@@ -909,7 +909,7 @@ func TestSetInboundGroups_NoRestartImmediateReconcileAndRollback(t *testing.T) {
 	assert.Equal(t, []string{"vip"}, xi.GetGroups())
 }
 
-func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
+func TestGroupIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 	h := newChainTestHarness(t, true)
 	exec := h.newExecutor(t, "", "")
 	require.NoError(t, h.userMgr.SetNodeGroups([]string{"vip", "basic"}))
@@ -917,7 +917,7 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 	// Three inbounds:
 	// - ch-vip: chain, groups=["vip"], remark="Tokyo"
 	// - ch-noremark: chain, groups=["vip"], remark=""
-	// - direct-open: direct, groups=[] (inherits L1)
+	// - direct-open: direct, groups=[] (inherits node.groups)
 	require.NoError(t, exec.FastAddInbound("ch-vip", map[string]any{
 		"protocol":     "vmess",
 		"security":     "none",
@@ -941,26 +941,26 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 		"port":     36512,
 	}))
 
-	// 1. User in node group "basic" -> passes L1 (allowed on direct-open), denied L2 on ch-vip/ch-noremark.
+	// 1. User in node group "basic" -> allowed on direct-open (node.groups), denied on ch-vip/ch-noremark (groups=["vip"]).
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "u_vip_notags",
-		Password:    "pass1",
-		Role:        "user",
-		TargetGroup: "basic",
+		Username: "u_vip_notags",
+		Password: "pass1",
+		Role:     "user",
+		Group:    "basic",
 	}))
-	// 2. User in group "other" -> denied by Layer 1 everywhere.
+	// 2. User in group "other" -> denied on all inbounds.
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "u_basic_viptag",
-		Password:    "pass2",
-		Role:        "user",
-		TargetGroup: "other",
+		Username: "u_basic_viptag",
+		Password: "pass2",
+		Role:     "user",
+		Group:    "other",
 	}))
-	// 3. User in group "vip" -> passes both L1 & L2 everywhere.
+	// 3. User in group "vip" -> allowed on all inbounds.
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "u_both",
-		Password:    "pass3",
-		Role:        "user",
-		TargetGroup: "vip",
+		Username: "u_both",
+		Password: "pass3",
+		Role:     "user",
+		Group:    "vip",
 	}))
 
 	for _, uname := range []string{"u_vip_notags", "u_basic_viptag", "u_both"} {
@@ -977,12 +977,12 @@ func TestTwoLayerIsolation_UserEventsReconcileAndSubscription(t *testing.T) {
 	chNoRem := mustXrayInbound(t, exec, "ch-noremark")
 	directOpen := mustXrayInbound(t, exec, "direct-open")
 
-	// L1 basic allowed on direct-open, blocked on L2 groups=["vip"]:
+	// "basic" allowed on direct-open, blocked on groups=["vip"]:
 	assert.False(t, chVIP.hasAddedUser("u_vip_notags"))
 	assert.False(t, chNoRem.hasAddedUser("u_vip_notags"))
 	assert.True(t, directOpen.hasAddedUser("u_vip_notags"))
 
-	// Layer 1 group mismatch denies all inbounds:
+	// Unauthorized group "other" denies all inbounds:
 	assert.False(t, chVIP.hasAddedUser("u_basic_viptag"))
 	assert.False(t, chNoRem.hasAddedUser("u_basic_viptag"))
 	assert.False(t, directOpen.hasAddedUser("u_basic_viptag"))
@@ -1111,10 +1111,10 @@ func TestRestore_EvictsStaleInboundsAndClampsChainListen(t *testing.T) {
 	exec := h.newExecutor(t, "", "")
 
 	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pass123",
-		Role:        "user",
-		TargetGroup: "vip",
+		Username: "alice",
+		Password: "pass123",
+		Role:     "user",
+		Group:    "vip",
 	}))
 
 	require.NoError(t, exec.FastAddInbound("a-chain", map[string]any{
@@ -1247,10 +1247,10 @@ func TestConcurrency_FastAddSameTagChainAndLifecycleOps(t *testing.T) {
 		exec := h.newExecutor(t, "", "")
 
 		require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-			Username:    "alice",
-			Password:    "pass123",
-			Role:        "user",
-			TargetGroup: "vip",
+			Username: "alice",
+			Password: "pass123",
+			Role:     "user",
+			Group:    "vip",
 		}))
 		require.NoError(t, exec.FastAddInbound("shared-chain", map[string]any{
 			"protocol":     "vmess",
@@ -1326,10 +1326,10 @@ func TestConcurrency_FastAddSameTagChainAndLifecycleOps(t *testing.T) {
 		h := newChainTestHarness(t, true)
 		exec := h.newExecutor(t, "", "")
 		require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
-			Username:    "alice",
-			Password:    "pass123",
-			Role:        "user",
-			TargetGroup: "vip",
+			Username: "alice",
+			Password: "pass123",
+			Role:     "user",
+			Group:    "vip",
 		}))
 		require.NoError(t, exec.FastAddInbound("ephemeral", map[string]any{
 			"protocol": "vmess",
@@ -1373,4 +1373,199 @@ func TestWaitForAPIReady_RespectsCancelledAndExpiredContext(t *testing.T) {
 	err = exec.WaitForAPIReady(expiredCtx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), time.Second, "expired ctx must return immediately")
+}
+
+func TestInboundGroupsOverrideNodeGroups(t *testing.T) {
+	h := newChainTestHarness(t, true)
+	exec := h.newExecutor(t, "", "")
+	require.NoError(t, h.userMgr.SetNodeGroups([]string{"default"}))
+
+	// direct-def inherits node.groups=["default"]; chain-spec overrides with ["special"].
+	require.NoError(t, exec.FastAddInbound("direct-def", map[string]any{
+		"protocol": "vmess",
+		"security": "none",
+		"port":     36550,
+	}))
+	require.NoError(t, exec.FastAddInbound("chain-spec", map[string]any{
+		"protocol":     "vmess",
+		"security":     "none",
+		"port":         36551,
+		"inbound_type": "chain",
+		"chain_uri":    testChainVLESSURI,
+		"groups":       []string{"special"},
+	}))
+
+	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
+		Username: "u_def",
+		Password: "pw1",
+		Role:     "user",
+		Group:    "default",
+	}))
+	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
+		Username: "u_spec",
+		Password: "pw2",
+		Role:     "user",
+		Group:    "special",
+	}))
+	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
+		Username: "u_other",
+		Password: "pw3",
+		Role:     "user",
+		Group:    "other",
+	}))
+
+	for _, uname := range []string{"u_def", "u_spec", "u_other"} {
+		u := h.userMgr.GetUserForSync(uname)
+		require.NotNil(t, u)
+		require.NoError(t, exec.handleUserEvent(usermanager.UserEvent{
+			Type:     usermanager.UserEventAdd,
+			Username: uname,
+			User:     u,
+		}))
+	}
+
+	// Also add u_spec2 without firing handleUserEvent to prove reconcileUsers uses ListAllUsers().
+	require.NoError(t, h.userMgr.AddUser(usermanager.AddUserRequest{
+		Username: "u_spec2",
+		Password: "pw4",
+		Role:     "user",
+		Group:    "special",
+	}))
+	exec.reconcileUsers()
+
+	directDef := mustXrayInbound(t, exec, "direct-def")
+	chainSpec := mustXrayInbound(t, exec, "chain-spec")
+
+	// u_spec / u_spec2 are denied on direct-def (groups=[]) and allowed ONLY on chain-spec (groups=["special"]).
+	assert.NotNil(t, h.fm.GetRule("xray:direct-def:u_def"))
+	assert.Nil(t, h.fm.GetRule("xray:chain-spec:u_def"))
+
+	assert.Nil(t, h.fm.GetRule("xray:direct-def:u_spec"))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_spec"))
+	assert.Nil(t, h.fm.GetRule("xray:direct-def:u_spec2"))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_spec2"))
+
+	assert.Nil(t, h.fm.GetRule("xray:direct-def:u_other"))
+	assert.Nil(t, h.fm.GetRule("xray:chain-spec:u_other"))
+
+	// XrayInbound.ListUsers must include override-authorized users even when not in node.groups.
+	defUsers := directDef.ListUsers()
+	assert.Contains(t, defUsers, "u_def")
+	assert.NotContains(t, defUsers, "u_spec")
+	assert.NotContains(t, defUsers, "u_spec2")
+	specUsers := chainSpec.ListUsers()
+	assert.Contains(t, specUsers, "u_spec")
+	assert.Contains(t, specUsers, "u_spec2")
+	assert.NotContains(t, specUsers, "u_def")
+
+	subsSpec, err := exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_spec"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	require.Len(t, subsSpec, 1)
+	assert.Equal(t, "chain-spec", subsSpec[0].InboundTag)
+
+	subsDef, err := exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_def"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	require.Len(t, subsDef, 1)
+	assert.Equal(t, "direct-def", subsDef[0].InboundTag)
+
+	subsOther, err := exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_other"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, subsOther)
+
+	// Dynamic SetInboundGroups: clear override -> falls back to node.groups=["default"].
+	require.NoError(t, exec.SetInboundGroups("chain-spec", nil))
+	assert.Nil(t, h.fm.GetRule("xray:chain-spec:u_spec"))
+	assert.Nil(t, h.fm.GetRule("xray:chain-spec:u_spec2"))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_def"))
+	subsSpec, err = exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_spec"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, subsSpec)
+
+	// Restore override -> ["special"].
+	require.NoError(t, exec.SetInboundGroups("chain-spec", []string{"special"}))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_spec"))
+	assert.Nil(t, h.fm.GetRule("xray:chain-spec:u_def"))
+
+	// Dynamic SetUserGroup + UserEventUpdate.
+	require.NoError(t, h.userMgr.SetUserGroup("u_other", "special"))
+	require.NoError(t, exec.handleUserEvent(usermanager.UserEvent{
+		Type:     usermanager.UserEventUpdate,
+		Username: "u_other",
+		User:     h.userMgr.GetUserForSync("u_other"),
+	}))
+	assert.Nil(t, h.fm.GetRule("xray:direct-def:u_other"))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_other"))
+	subsOther, err = exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_other"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	require.Len(t, subsOther, 1)
+	assert.Equal(t, "chain-spec", subsOther[0].InboundTag)
+
+	require.NoError(t, h.userMgr.SetUserGroup("u_other", "other"))
+	require.NoError(t, exec.handleUserEvent(usermanager.UserEvent{
+		Type:     usermanager.UserEventUpdate,
+		Username: "u_other",
+		User:     h.userMgr.GetUserForSync("u_other"),
+	}))
+	assert.Nil(t, h.fm.GetRule("xray:chain-spec:u_other"))
+
+	// Dynamic SetNodeGroups: adding "special" to node.groups grants direct-def to u_spec.
+	require.NoError(t, h.userMgr.SetNodeGroups([]string{"default", "special"}))
+	exec.reconcileUsers()
+	assert.NotNil(t, h.fm.GetRule("xray:direct-def:u_spec"))
+
+	// Strict empty node.groups: groups=[] fails closed while groups=["special"] still allows u_spec.
+	require.NoError(t, h.userMgr.SetNodeGroups([]string{}))
+	exec.reconcileUsers()
+	assert.Nil(t, h.fm.GetRule("xray:direct-def:u_def"))
+	assert.Nil(t, h.fm.GetRule("xray:direct-def:u_spec"))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_spec"))
+	assert.NotNil(t, h.fm.GetRule("xray:chain-spec:u_spec2"))
+	assert.Contains(t, chainSpec.ListUsers(), "u_spec")
+	assert.Empty(t, directDef.ListUsers())
+
+	subsDef, err = exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_def"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	assert.Empty(t, subsDef)
+
+	subsSpec, err = exec.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "u_spec"},
+		Host:     "edge.example.com",
+		NodeName: "NodeA",
+	})
+	require.NoError(t, err)
+	require.Len(t, subsSpec, 1)
+	assert.Equal(t, "chain-spec", subsSpec[0].InboundTag)
+
+	// Stale/disallowed port mappings seeded in UserManager must still be filtered out by XrayInbound.ListUsers.
+	chainSpec.SetUserPortForTest("u_other", 36998)
+	directDef.SetUserPortForTest("u_spec", 36999)
+	specUsersAfterStale := chainSpec.ListUsers()
+	assert.Contains(t, specUsersAfterStale, "u_spec")
+	assert.Contains(t, specUsersAfterStale, "u_spec2")
+	assert.NotContains(t, specUsersAfterStale, "u_other")
+	assert.Empty(t, directDef.ListUsers())
 }

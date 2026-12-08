@@ -157,7 +157,7 @@ type UserManager struct {
 	nodeGroupsStore NodeGroupsStore
 
 	// cachedNodeGroups is the in-memory set of group names this node belongs to.
-	// nil or empty means "no filtering" (backward compat / fail-open).
+	// In cluster mode, nil or empty fails closed (no users visible by node default).
 	// Protected by mu.
 	cachedNodeGroups map[string]struct{}
 
@@ -267,7 +267,7 @@ func (m *UserManager) EnableClusterSync(defaultGroup string, ngs NodeGroupsStore
 	if ngs != nil {
 		groups, err := ngs.List()
 		if err != nil {
-			log.Warn("EnableClusterSync: failed to load node groups, filtering disabled", "err", err)
+			log.Warn("EnableClusterSync: failed to load node groups, node default visibility failing closed", "err", err)
 			return
 		}
 		m.cachedNodeGroups = makeGroupSet(groups)
@@ -308,17 +308,21 @@ func (m *UserManager) SetNodeGroups(groups []string) error {
 }
 
 // makeGroupSet converts a slice of group names to a set for O(1) lookups.
+// Trims whitespace and ignores empty strings.
 func makeGroupSet(groups []string) map[string]struct{} {
 	s := make(map[string]struct{}, len(groups))
 	for _, g := range groups {
-		s[g] = struct{}{}
+		g = strings.TrimSpace(g)
+		if g != "" {
+			s[g] = struct{}{}
+		}
 	}
 	return s
 }
 
-// isUserVisibleLocked returns true if the user should be visible to local
-// containers/inbounds. Must be called with mu held (read or write).
-// In cluster mode, empty TargetGroup fails closed with a warning log.
+// isUserVisibleLocked returns true if the user should be visible by node default.
+// Must be called with mu held (read or write).
+// In cluster mode, empty Group and empty cachedNodeGroups both fail closed.
 func (m *UserManager) isUserVisibleLocked(user *contracts.User) bool {
 	if user == nil {
 		return false
@@ -326,30 +330,31 @@ func (m *UserManager) isUserVisibleLocked(user *contracts.User) bool {
 	if !m.clusterEnabled {
 		return true
 	}
-	group := strings.TrimSpace(user.TargetGroup)
+	group := strings.TrimSpace(user.Group)
 	if group == "" {
-		log.Warn("L1 visibility check blocked: user has empty target group",
+		log.Warn("node visibility check blocked: user has empty group",
 			"user", user.Username, "node", m.localNodeName)
 		return false
 	}
 	if len(m.cachedNodeGroups) == 0 {
-		return true
+		return false
 	}
 	_, ok := m.cachedNodeGroups[group]
 	return ok
 }
 
 // IsUserVisible reports whether the user should be visible on this node
-// based on group membership. Safe to call concurrently.
+// based on node default group membership. Safe to call concurrently.
 func (m *UserManager) IsUserVisible(user *contracts.User) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.isUserVisibleLocked(user)
 }
 
-// CanUserAccessInbound evaluates both Layer 1 (node group visibility) and
-// Layer 2 (inbound group membership) for a user in strict order.
-// When inboundGroups is empty, Layer 2 inherits Layer 1 and allows all visible users.
+// CanUserAccessInbound evaluates inbound access control for a user.
+// Explicit non-empty inboundGroups override the node's default groups;
+// when inboundGroups is empty in cluster mode, access inherits the node's
+// default groups (failing closed when node groups are empty).
 func (m *UserManager) CanUserAccessInbound(user *contracts.User, inboundGroups []string) bool {
 	if user == nil {
 		return false
@@ -359,7 +364,7 @@ func (m *UserManager) CanUserAccessInbound(user *contracts.User, inboundGroups [
 	return m.canUserAccessInboundLocked(user, inboundGroups)
 }
 
-// CanUserAccessInboundByUsername evaluates two-layer access control against the
+// CanUserAccessInboundByUsername evaluates inbound access control against the
 // authoritative live user record held in UserManager.
 func (m *UserManager) CanUserAccessInboundByUsername(username string, inboundGroups []string) bool {
 	m.mu.RLock()
@@ -375,15 +380,27 @@ func (m *UserManager) canUserAccessInboundLocked(user *contracts.User, inboundGr
 	if user == nil || user.IsDeleting() || user.IsExpired() {
 		return false
 	}
-	if !m.isUserVisibleLocked(user) {
-		return false
+	group := strings.TrimSpace(user.Group)
+	if m.clusterEnabled {
+		if group == "" {
+			log.Warn("inbound access check blocked: user has empty group",
+				"user", user.Username, "node", m.localNodeName)
+			return false
+		}
+		if len(inboundGroups) > 0 {
+			return containsGroup(inboundGroups, group)
+		}
+		if len(m.cachedNodeGroups) == 0 {
+			return false
+		}
+		_, ok := m.cachedNodeGroups[group]
+		return ok
 	}
 	if len(inboundGroups) == 0 {
 		return true
 	}
-	group := strings.TrimSpace(user.TargetGroup)
 	if group == "" {
-		log.Debug("L2 inbound access check blocked: user has empty target group",
+		log.Debug("inbound access check blocked: user has empty group",
 			"user", user.Username, "node", m.localNodeName, "inbound_groups", inboundGroups)
 		return false
 	}
@@ -395,6 +412,7 @@ func containsGroup(groups []string, target string) bool {
 		return false
 	}
 	for _, g := range groups {
+		g = strings.TrimSpace(g)
 		if g != "" && g == target {
 			return true
 		}
@@ -558,11 +576,11 @@ func (m *UserManager) emitEvent(event UserEvent) {
 
 // AddUserRequest contains parameters for adding a user.
 type AddUserRequest struct {
-	Username    string
-	Password    string
-	TTL         time.Duration // 0 means no expiration
-	Role        string
-	TargetGroup string
+	Username string
+	Password string
+	TTL      time.Duration // 0 means no expiration
+	Role     string
+	Group    string
 }
 
 // AddUser adds a new user.
@@ -574,12 +592,12 @@ func (m *UserManager) AddUser(req AddUserRequest) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	targetGroup := strings.TrimSpace(req.TargetGroup)
+	group := strings.TrimSpace(req.Group)
 	defaultGroup := strings.TrimSpace(m.defaultGroup)
-	if targetGroup == "" && defaultGroup != "" {
-		targetGroup = defaultGroup
+	if group == "" && defaultGroup != "" {
+		group = defaultGroup
 	}
-	if targetGroup == "" && m.clusterEnabled {
+	if group == "" && m.clusterEnabled {
 		return errors.New(errors.ErrInvalidUserSpec, "group cannot be empty")
 	}
 
@@ -603,9 +621,9 @@ func (m *UserManager) AddUser(req AddUserRequest) error {
 	}
 
 	user := &contracts.User{
-		Username:    req.Username,
-		Role:        req.Role,
-		TargetGroup: targetGroup,
+		Username: req.Username,
+		Role:     req.Role,
+		Group:    group,
 	}
 	_ = m.setAuthTokenLocked(user, "") // empty → auto-generate unique token
 
@@ -697,7 +715,7 @@ type RemoveUserRequest struct {
 // It filters out users that are marked for deletion.
 // Note: GetUser intentionally does NOT apply group filtering — it is used for
 // admin operations and RPC profile lookups where the caller already knows the
-// username. Group filtering only applies to enumeration methods (ListUsers, ListUsersWithPasswd).
+// username. Node group filtering only applies to ListUsers.
 func (m *UserManager) GetUser(username string) (*contracts.User, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -807,7 +825,7 @@ func (m *UserManager) GetUserIncludingDeleting(username string) *contracts.User 
 }
 
 // ListUsers returns all active (non-deleting, non-expired) users visible on this node.
-// When cluster sync is enabled, only users whose TargetGroup matches the node's groups are returned.
+// When cluster sync is enabled, only users whose Group matches the node's groups are returned.
 func (m *UserManager) ListUsers() []*contracts.User {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -841,8 +859,10 @@ func (m *UserManager) ListAllUsers() []*contracts.User {
 	return users
 }
 
-// ListUsersWithPasswd returns a map of username -> password for all active users.
-// Implements http.UserLister for Hysteria2 authentication.
+// ListUsersWithPasswd returns a map of username -> password for all active
+// (non-deleting, non-expired) users regardless of node group membership.
+// Implements http.UserLister for Hysteria2 authentication, where per-inbound
+// access control is enforced by CanUserAccessInboundByUsername.
 func (m *UserManager) ListUsersWithPasswd() map[string]string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -850,9 +870,6 @@ func (m *UserManager) ListUsersWithPasswd() map[string]string {
 	result := make(map[string]string, len(m.users))
 	for _, user := range m.users {
 		if user.IsDeleting() || user.IsExpired() {
-			continue
-		}
-		if !m.isUserVisibleLocked(user) {
 			continue
 		}
 		result[user.Username] = user.AuthToken
@@ -875,7 +892,7 @@ func (m *UserManager) SetUserGroup(username, group string) error {
 		return errors.New(errors.ErrInvalidUserSpec, "group cannot be empty")
 	}
 	return m.mutateUser(username, UserEventUpdate, func(user *contracts.User) error {
-		user.TargetGroup = group
+		user.Group = group
 		return nil
 	})
 }
@@ -1937,7 +1954,7 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 		existing.UpdatedAtUs = incoming.UpdatedAtUs
 		existing.OriginNode = incoming.OriginNode
 		existing.Hash = incoming.Hash
-		existing.TargetGroup = incoming.TargetGroup
+		existing.Group = incoming.Group
 
 		if m.store != nil {
 			if err := m.store.Save(existing); err != nil {
@@ -1996,7 +2013,7 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 	}
 	existing.ExpiryTime = incoming.ExpiryTime
 	existing.Role = incoming.Role
-	existing.TargetGroup = incoming.TargetGroup
+	existing.Group = incoming.Group
 	existing.BandwidthUploadBps = incoming.BandwidthUploadBps
 	existing.BandwidthDownloadBps = incoming.BandwidthDownloadBps
 	existing.MaxClients = incoming.MaxClients
@@ -2088,7 +2105,7 @@ func (m *UserManager) GetUserForSync(username string) *contracts.User {
 
 // BackfillClusterFields fills in UpdatedAtUs/OriginNode/Hash for users loaded
 // from a database that predates cluster-sync support (UpdatedAtUs == 0), and
-// assigns defaultGroup to active users loaded with an empty TargetGroup.
+// assigns defaultGroup to active users loaded with an empty Group.
 func (m *UserManager) BackfillClusterFields() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2097,8 +2114,8 @@ func (m *UserManager) BackfillClusterFields() {
 	var count int
 	for _, u := range m.users {
 		needsBackfill := u.UpdatedAtUs == 0
-		if strings.TrimSpace(u.TargetGroup) == "" && defaultGroup != "" && (u.UpdatedAtUs == 0 || !u.IsDeleting()) {
-			u.TargetGroup = defaultGroup
+		if strings.TrimSpace(u.Group) == "" && defaultGroup != "" && (u.UpdatedAtUs == 0 || !u.IsDeleting()) {
+			u.Group = defaultGroup
 			needsBackfill = true
 		}
 		if !needsBackfill {

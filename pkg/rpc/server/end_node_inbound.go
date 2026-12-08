@@ -785,7 +785,8 @@ func formatChainRelayRef(rec *store.ChainRelayRecord) string {
 	}
 }
 
-// SetInboundGroups updates the Layer 2 allowed user groups on an existing inbound.
+// SetInboundGroups updates the allowed user groups on an existing inbound
+// (non-empty overrides node.groups; empty inherits node.groups).
 func (s *EndNodeServer) SetInboundGroups(ctx context.Context, req *proto.SetInboundGroupsReq) (*proto.InboundOpRsp, error) {
 	rsp := &proto.InboundOpRsp{Code: 0}
 

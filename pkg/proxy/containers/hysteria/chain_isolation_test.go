@@ -217,7 +217,7 @@ func TestHysteria_FastAddInbound_RejectsChainAndPersistsMeta(t *testing.T) {
 	}
 }
 
-func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
+func TestHysteria_UserEventAddAndGroupIsolation(t *testing.T) {
 	dir := t.TempDir()
 	bin, pidFile := writeFakeHysteriaBinary(t, dir)
 	sm, fm, um := newIsolationTestDeps(t, []string{"vip", "basic"})
@@ -242,29 +242,29 @@ func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 	defer func() { _ = hc.Stop() }()
 	waitPidAlive(t, pidFile, 5*time.Second)
 
-	// 1. Bob: group="other" (fails Layer 1) -> MUST BE REJECTED on UserEventAdd!
+	// 1. Bob: group="other" (neither in node.groups nor inbound groups) -> MUST BE REJECTED on UserEventAdd!
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "bob",
-		Password:    "pw",
-		TargetGroup: "other",
+		Username: "bob",
+		Password: "pw",
+		Group:    "other",
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
 
-	// 2. Alice: group="basic" (passes Layer 1, fails Layer 2 inbound groups=["vip"]) -> MUST BE REJECTED!
+	// 2. Alice: group="basic" (in node.groups, denied by inbound groups=["vip"] override) -> MUST BE REJECTED!
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pw",
-		TargetGroup: "basic",
+		Username: "alice",
+		Password: "pw",
+		Group:    "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 
-	// 3. Carol: group="vip" (passes Layer 1 & Layer 2) -> MUST BE ALLOCATED on UserEventAdd!
+	// 3. Carol: group="vip" (matches inbound groups=["vip"]) -> MUST BE ALLOCATED on UserEventAdd!
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "pw",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "pw",
+		Group:    "vip",
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
@@ -277,10 +277,10 @@ func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 	// Give event loop time to process bob/alice if any leak existed, then verify zero ports.
 	time.Sleep(80 * time.Millisecond)
 	if fm.GetRule(bobKey) != nil {
-		t.Fatalf("bob (Layer 1 denied) leaked forward rule on UserEventAdd")
+		t.Fatalf("bob (unauthorized group) leaked forward rule on UserEventAdd")
 	}
 	if fm.GetRule(aliceKey) != nil {
-		t.Fatalf("alice (Layer 2 denied) leaked forward rule on UserEventAdd")
+		t.Fatalf("alice (denied by inbound groups override) leaked forward rule on UserEventAdd")
 	}
 
 	// Dynamic UserEventUpdate: move alice to "vip" -> rule allocated; move carol to "basic" -> rule released.
@@ -294,7 +294,7 @@ func TestHysteria_UserEventAddAndTwoLayerIsolation(t *testing.T) {
 	}
 	waitRuleState(t, fm, carolKey, false)
 
-	// Dynamic UserEventUpdate: move alice to group="other" -> fails Layer 1 -> rule released.
+	// Dynamic UserEventUpdate: move alice to group="other" -> denied -> rule released.
 	if err := um.SetUserGroup("alice", "other"); err != nil {
 		t.Fatalf("SetUserGroup alice other: %v", err)
 	}
@@ -316,23 +316,23 @@ func TestHysteria_SetInboundGroups_DynamicNoRestartAndRollback(t *testing.T) {
 	}
 
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pw",
-		TargetGroup: "basic",
+		Username: "alice",
+		Password: "pw",
+		Group:    "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "bob",
-		Password:    "pw",
-		TargetGroup: "other",
+		Username: "bob",
+		Password: "pw",
+		Group:    "other",
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "pw",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "pw",
+		Group:    "vip",
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestHysteria_SetInboundGroups_DynamicNoRestartAndRollback(t *testing.T) {
 	bobKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":bob"
 	carolKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":carol"
 
-	// Initially empty inbound groups (inherits L1): alice & carol allocated, bob denied.
+	// Initially empty inbound groups (inherits node.groups): alice & carol allocated, bob denied.
 	if fm.GetRule(aliceKey) == nil || fm.GetRule(carolKey) == nil {
 		t.Fatalf("expected alice and carol rules initially")
 	}
@@ -378,7 +378,7 @@ func TestHysteria_SetInboundGroups_DynamicNoRestartAndRollback(t *testing.T) {
 		t.Fatalf("process restarted across SetInboundGroups: pid1=%d pidAfter=%d alive=%v", pid1, pidAfter, processAlive(pid1))
 	}
 
-	// Clear groups back to inherit L1: alice immediately gets a port again.
+	// Clear groups back to inherit node.groups: alice immediately gets a port again.
 	if err := hc.SetInboundGroups(defaultInboundTag, nil); err != nil {
 		t.Fatalf("SetInboundGroups clear: %v", err)
 	}
@@ -386,7 +386,7 @@ func TestHysteria_SetInboundGroups_DynamicNoRestartAndRollback(t *testing.T) {
 		t.Fatal("alice rule should be re-allocated immediately after clearing groups")
 	}
 	if fm.GetRule(bobKey) != nil {
-		t.Fatal("bob rule must remain absent (fails Layer 1)")
+		t.Fatal("bob rule must remain absent (not in node.groups)")
 	}
 
 	// Validation errors.
@@ -434,23 +434,23 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 		t.Fatalf("NewHysteriaContainer: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pw",
-		TargetGroup: "basic",
+		Username: "alice",
+		Password: "pw",
+		Group:    "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "bob",
-		Password:    "pw",
-		TargetGroup: "other",
+		Username: "bob",
+		Password: "pw",
+		Group:    "other",
 	}); err != nil {
 		t.Fatalf("AddUser bob: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "pw",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "pw",
+		Group:    "vip",
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
@@ -462,7 +462,7 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
 
-	// Even if a port mapping existed and caller forged req.User TargetGroup,
+	// Even if a port mapping existed and caller forged req.User Group,
 	// CanUserAccessInboundByUsername must reject alice and bob.
 	um.SetPortMappingForTest("alice", 9443, 24111)
 	um.SetPortMappingForTest("bob", 9443, 24112)
@@ -470,9 +470,9 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 	for _, uname := range []string{"alice", "bob", "ghost"} {
 		subs, err := hc.GetUserSubscriptions(contracts.SubscriptionRequest{
 			User: contracts.UserSpec{
-				Username:    uname,
-				AuthToken:   "tok",
-				TargetGroup: "vip",
+				Username:  uname,
+				AuthToken: "tok",
+				Group:     "vip",
 			},
 			Host:     "example.com",
 			NodeName: "Tokyo",
@@ -552,16 +552,16 @@ func TestHysteria_GetUserSubscriptions_GatingAndRemark(t *testing.T) {
 func TestHysteria_StorePersistenceAndRestore(t *testing.T) {
 	sm, fm, um := newIsolationTestDeps(t, []string{"vip", "basic"})
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "alice",
-		Password:    "pw",
-		TargetGroup: "basic",
+		Username: "alice",
+		Password: "pw",
+		Group:    "basic",
 	}); err != nil {
 		t.Fatalf("AddUser alice: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "pw",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "pw",
+		Group:    "vip",
 	}); err != nil {
 		t.Fatalf("AddUser carol: %v", err)
 	}
@@ -667,9 +667,9 @@ func TestHysteria_CorruptStoreFailClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sm, fm, um := newIsolationTestDeps(t, []string{"vip"})
 			if err := um.AddUser(usermanager.AddUserRequest{
-				Username:    "carol",
-				Password:    "pw",
-				TargetGroup: "vip",
+				Username: "carol",
+				Password: "pw",
+				Group:    "vip",
 			}); err != nil {
 				t.Fatalf("AddUser: %v", err)
 			}
@@ -738,9 +738,9 @@ func TestHysteria_UserEventExpireRevokesRule(t *testing.T) {
 		t.Fatalf("NewHysteriaContainer: %v", err)
 	}
 	if err := um.AddUser(usermanager.AddUserRequest{
-		Username:    "carol",
-		Password:    "pw",
-		TargetGroup: "vip",
+		Username: "carol",
+		Password: "pw",
+		Group:    "vip",
 	}); err != nil {
 		t.Fatalf("AddUser: %v", err)
 	}
@@ -758,5 +758,149 @@ func TestHysteria_UserEventExpireRevokesRule(t *testing.T) {
 	})
 	if fm.GetRule(carolKey) != nil {
 		t.Fatal("UserEventExpire must immediately revoke carol's forward rule")
+	}
+}
+
+func TestHysteria_InboundGroupsOverrideNodeGroups(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeHysteriaBinary(t, dir)
+	sm, fm, um := newIsolationTestDeps(t, []string{"default"})
+
+	cfg := newLifecycleTestConfig(dir, bin)
+	cfg.CertFile = filepath.Join(dir, "cert.pem")
+	cfg.KeyFile = filepath.Join(dir, "key.pem")
+
+	hc, err := NewHysteriaContainer(cfg, WithStoreMgr(sm), WithUserManager(um))
+	if err != nil {
+		t.Fatalf("NewHysteriaContainer: %v", err)
+	}
+
+	for _, req := range []usermanager.AddUserRequest{
+		{Username: "u_def", Password: "pw", Group: "default"},
+		{Username: "u_spec", Password: "pw", Group: "special"},
+		{Username: "u_other", Password: "pw", Group: "other"},
+	} {
+		if err := um.AddUser(req); err != nil {
+			t.Fatalf("AddUser(%s): %v", req.Username, err)
+		}
+	}
+
+	if err := hc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = hc.Stop() }()
+	waitPidAlive(t, pidFile, 5*time.Second)
+
+	if err := hc.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+
+	defKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":u_def"
+	specKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":u_spec"
+	otherKey := string(contracts.ContainerHysteria) + ":" + defaultInboundTag + ":u_other"
+
+	hasSub := func(uname string) bool {
+		t.Helper()
+		u, err := um.GetUser(uname)
+		if err != nil || u == nil {
+			t.Fatalf("GetUser(%s): err=%v user=%v", uname, err, u)
+		}
+		subs, err := hc.GetUserSubscriptions(contracts.SubscriptionRequest{
+			User:     contracts.UserSpec{Username: uname, AuthToken: u.AuthToken},
+			Host:     "example.com",
+			NodeName: "Tokyo",
+		})
+		if err != nil {
+			t.Fatalf("GetUserSubscriptions(%s): %v", uname, err)
+		}
+		return len(subs) == 1
+	}
+
+	// Initially inbound groups=[] inherits node.groups=["default"]: u_def allowed, u_spec/u_other denied.
+	if fm.GetRule(defKey) == nil || !hasSub("u_def") {
+		t.Fatal("u_def should have forward rule and subscription for groups=[]")
+	}
+	if fm.GetRule(specKey) != nil || hasSub("u_spec") {
+		t.Fatal("u_spec must be denied on groups=[] when node.groups=[default]")
+	}
+	if fm.GetRule(otherKey) != nil || hasSub("u_other") {
+		t.Fatal("u_other must be denied on groups=[]")
+	}
+
+	// SetInboundGroups(["special"]) overrides node.groups=["default"].
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"special"}); err != nil {
+		t.Fatalf("SetInboundGroups [special]: %v", err)
+	}
+	if fm.GetRule(specKey) == nil || !hasSub("u_spec") {
+		t.Fatal("u_spec should receive forward rule and subscription via inbound groups override")
+	}
+	if fm.GetRule(defKey) != nil || hasSub("u_def") {
+		t.Fatal("u_def must be revoked when inbound groups overrides to [special]")
+	}
+	// Verify reconcileUsers (ListAllUsers path) preserves u_spec.
+	hc.reconcileUsers()
+	if fm.GetRule(specKey) == nil || !hasSub("u_spec") {
+		t.Fatal("reconcileUsers must keep override-authorized u_spec")
+	}
+
+	// Dynamic SetUserGroup grants/revokes via UserEventUpdate.
+	if err := um.SetUserGroup("u_other", "special"); err != nil {
+		t.Fatalf("SetUserGroup u_other->special: %v", err)
+	}
+	waitRuleState(t, fm, otherKey, true)
+	if !hasSub("u_other") {
+		t.Fatal("u_other should gain subscription after SetUserGroup->special")
+	}
+	if err := um.SetUserGroup("u_other", "other"); err != nil {
+		t.Fatalf("SetUserGroup u_other->other: %v", err)
+	}
+	waitRuleState(t, fm, otherKey, false)
+	if hasSub("u_other") {
+		t.Fatal("u_other should lose subscription after SetUserGroup->other")
+	}
+
+	// Clear override -> inherits node.groups=["default"].
+	if err := hc.SetInboundGroups(defaultInboundTag, nil); err != nil {
+		t.Fatalf("SetInboundGroups nil: %v", err)
+	}
+	if fm.GetRule(specKey) != nil || hasSub("u_spec") {
+		t.Fatal("u_spec must be denied after clearing inbound groups")
+	}
+	if fm.GetRule(defKey) == nil || !hasSub("u_def") {
+		t.Fatal("u_def should regain rule and subscription after clearing inbound groups")
+	}
+
+	// Dynamic SetNodeGroups: adding "special" allows u_spec on groups=[].
+	if err := um.SetNodeGroups([]string{"default", "special"}); err != nil {
+		t.Fatalf("SetNodeGroups add special: %v", err)
+	}
+	waitRuleState(t, fm, specKey, true)
+	if !hasSub("u_spec") {
+		t.Fatal("u_spec should gain subscription after SetNodeGroups adds special")
+	}
+
+	// Strict empty node.groups: groups=[] fails closed.
+	if err := um.SetNodeGroups([]string{}); err != nil {
+		t.Fatalf("SetNodeGroups empty: %v", err)
+	}
+	waitRuleState(t, fm, defKey, false)
+	waitRuleState(t, fm, specKey, false)
+	hc.reconcileUsers()
+	if fm.GetRule(defKey) != nil || hasSub("u_def") {
+		t.Fatal("groups=[] must fail closed for u_def when node.groups is empty")
+	}
+	if fm.GetRule(specKey) != nil || hasSub("u_spec") {
+		t.Fatal("groups=[] must fail closed for u_spec when node.groups is empty")
+	}
+
+	// Even with empty node.groups, inbound groups=["special"] still allows u_spec.
+	if err := hc.SetInboundGroups(defaultInboundTag, []string{"special"}); err != nil {
+		t.Fatalf("SetInboundGroups [special] under empty node.groups: %v", err)
+	}
+	if fm.GetRule(specKey) == nil || !hasSub("u_spec") {
+		t.Fatal("u_spec must still be allowed on groups=[special] when node.groups is empty")
+	}
+	if fm.GetRule(defKey) != nil || hasSub("u_def") {
+		t.Fatal("u_def must remain denied on groups=[special]")
 	}
 }

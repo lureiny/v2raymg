@@ -414,7 +414,7 @@ func (c *MihomoContainer) ValidateChainURI(rawURI string) error {
 	return nil
 }
 
-// GetInboundMeta returns the chain and two-layer visibility metadata for tag,
+// GetInboundMeta returns the chain and access-group metadata for tag,
 // with a cloned Groups slice.
 func (c *MihomoContainer) GetInboundMeta(tag string) (contracts.InboundMeta, bool) {
 	c.inboundsMu.Lock()
@@ -426,7 +426,7 @@ func (c *MihomoContainer) GetInboundMeta(tag string) (contracts.InboundMeta, boo
 	return inb.Meta(), true
 }
 
-// SetInboundGroups updates an inbound's Layer 2 visibility groups in memory and
+// SetInboundGroups updates an inbound's access groups in memory and
 // InboundStore without reloading the mihomo process, then runs bidirectional
 // user reconciliation so ports are allocated or revoked immediately.
 func (c *MihomoContainer) SetInboundGroups(tag string, groups []string) error {
@@ -1361,8 +1361,8 @@ func (c *MihomoContainer) startUserEventHandlerWithSession(s *mihomoSession) {
 
 // handleUserEvent routes a single user event to every inbound.
 //
-//   - Add/Update: evaluate CanUserAccessInbound per inbound (Layer 1 node group
-//   - Layer 2 inbound groups); add forward rule if allowed, remove if denied.
+//   - Add/Update: evaluate CanUserAccessInbound per inbound (inbound groups
+//     override node default groups when non-empty); add forward rule if allowed, remove if denied.
 //   - Remove: release forward rule on every inbound for this user.
 //
 // Per-inbound failures are logged (inside syncUserToInbound /
@@ -1383,7 +1383,7 @@ func (c *MihomoContainer) handleUserEvent(event usermanager.UserEvent) {
 	}
 }
 
-// syncUserToInbound evaluates two-layer access control per inbound and wires or
+// syncUserToInbound evaluates per-inbound access control and wires or
 // tears down the user's forward rule accordingly. Snapshots the inbound list
 // under inboundsMu so AddUser/RemoveUser — which may block on UserManager —
 // run outside any container-level lock.
@@ -1439,8 +1439,8 @@ func (c *MihomoContainer) snapshotInbounds() []*MihomoInbound {
 }
 
 // reconcileUsers is the "full sweep" path: bring every inbound's forward
-// rules in line with UserManager's current visible users and each inbound's
-// Layer 2 groups.
+// rules in line with UserManager's active users and each inbound's
+// access groups (inbound groups override node default groups when non-empty).
 //
 // Called on Start after the initial restore, and on every reconcile tick.
 // Best-effort: per-user failures are logged and skipped.
@@ -1448,17 +1448,17 @@ func (c *MihomoContainer) reconcileUsers() {
 	if c.userMgr == nil {
 		return
 	}
-	users := c.userMgr.ListUsers()
-	visible := indexUsersByName(users)
+	users := c.userMgr.ListAllUsers()
+	active := indexUsersByName(users)
 
 	for _, inb := range c.snapshotInbounds() {
-		c.reconcileInboundUsers(inb, users, visible)
+		c.reconcileInboundUsers(inb, users, active)
 	}
 }
 
 // reconcileUsersForInbound performs bidirectional reconciliation for a single
-// inbound: removing tracked users who are no longer authorized (Layer 1 + Layer 2)
-// and adding visible users who pass CanUserAccessInbound and are not yet tracked.
+// inbound: removing tracked users who fail CanUserAccessInbound and adding
+// active users who pass CanUserAccessInbound and are not yet tracked.
 // Called by FastAddInbound and SetInboundGroups outside inboundsMu.
 func (c *MihomoContainer) reconcileUsersForInbound(tag string) {
 	if c.userMgr == nil {
@@ -1470,22 +1470,22 @@ func (c *MihomoContainer) reconcileUsersForInbound(tag string) {
 	if !exists {
 		return
 	}
-	users := c.userMgr.ListUsers()
+	users := c.userMgr.ListAllUsers()
 	c.reconcileInboundUsers(inb, users, indexUsersByName(users))
 }
 
 func indexUsersByName(users []*contracts.User) map[string]*contracts.User {
-	visible := make(map[string]*contracts.User, len(users))
+	active := make(map[string]*contracts.User, len(users))
 	for _, u := range users {
-		visible[u.Username] = u
+		active[u.Username] = u
 	}
-	return visible
+	return active
 }
 
-func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*contracts.User, visible map[string]*contracts.User) {
+func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*contracts.User, active map[string]*contracts.User) {
 	inboundGroups := inb.GetGroups()
 	for _, username := range inb.listAddedUsers() {
-		user, ok := visible[username]
+		user, ok := active[username]
 		if ok && c.userMgr.CanUserAccessInbound(user, inboundGroups) {
 			continue
 		}
@@ -1515,7 +1515,7 @@ func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*con
 // reconcileDrift is the full sweep run on every reconcile tick. It does
 // NOT probe mihomo for drift — it enforces our in-memory inbounds map as
 // the source of truth, and converges the forward layer with UserManager's
-// visible users. Two independent concerns:
+// active users. Two independent concerns:
 //
 //  1. map → mihomo (enforce): pushConfig() sends the current inbound set.
 //     mihomo's PatchInboundListeners (name-keyed diff, dropOld=true) deletes
@@ -1525,7 +1525,7 @@ func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*con
 //     directly, the next tick overwrites it. We don't detect the drift —
 //     we just re-assert the truth cheaply.
 //  2. user → forward rules (converge): reconcileUsers aligns forward rules
-//     with UserManager.ListUsers. Covers missed UserEvents (channel full
+//     with UserManager.ListAllUsers. Covers missed UserEvents (channel full
 //     during bursts, transient failure) within reconcileInterval.
 //
 // Concern 1 failing doesn't block concern 2: if mihomo is unreachable we

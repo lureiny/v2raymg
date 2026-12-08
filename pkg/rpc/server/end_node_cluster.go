@@ -789,7 +789,7 @@ func userToProtoUser(u *contracts.User) *proto.User {
 		AuthToken:             u.AuthToken,
 		ExpireTime:            expire,
 		Role:                  role,
-		Group:                 u.TargetGroup,
+		Group:                 u.Group,
 		UploadBps:             u.BandwidthUploadBps,
 		DownloadBps:           u.BandwidthDownloadBps,
 		MaxClients:            int32(u.MaxClients),
@@ -817,7 +817,7 @@ func protoClusterUserSyncToUser(p *proto.ClusterUserSync) *contracts.User {
 		u.ExpiryTime = time.Unix(pu.GetExpireTime(), 0)
 	}
 	u.Role = pu.GetRole()
-	u.TargetGroup = pu.GetGroup()
+	u.Group = pu.GetGroup()
 	if p.GetDeleted() {
 		u.MarkDeleting()
 	}

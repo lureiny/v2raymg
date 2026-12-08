@@ -60,7 +60,7 @@ type MihomoInbound struct {
 	addedUsersMu sync.Mutex
 	addedUsers   map[string]struct{}
 
-	// metaMu guards chain-proxy and two-layer visibility metadata.
+	// metaMu guards chain-proxy and access-group metadata.
 	// groups can be mutated at runtime via SetInboundGroups while
 	// concurrent event/reconcile/subscription paths read it.
 	metaMu           sync.RWMutex
@@ -390,14 +390,14 @@ func populateProtocolExtra(dst map[string]any, pp *protocolparams.ProtocolParams
 	}
 }
 
-// GetGroups returns a defensive copy of the inbound's Layer 2 visibility groups.
+// GetGroups returns a defensive copy of the inbound's access groups.
 func (i *MihomoInbound) GetGroups() []string {
 	i.metaMu.RLock()
 	defer i.metaMu.RUnlock()
 	return slices.Clone(i.groups)
 }
 
-// SetGroups atomically replaces the inbound's Layer 2 visibility groups.
+// SetGroups atomically replaces the inbound's access groups.
 func (i *MihomoInbound) SetGroups(groups []string) {
 	i.metaMu.Lock()
 	defer i.metaMu.Unlock()

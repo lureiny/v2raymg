@@ -1,4 +1,4 @@
-# 服务端链式代理（Chained Proxy）与统一分组两级访问控制设计方案
+# 服务端链式代理（Chained Proxy）与统一分组访问控制设计方案
 
 ## 1. 背景、目标与整体架构
 
@@ -12,7 +12,7 @@ flowchart LR
     Unauth["未授权用户"] -.->|"用户侧隐藏 + 数据面 0 端口分配"| Block["无监听端口 / 零暴露"]
 
     subgraph Node["v2raymg 前置优化节点"]
-        Fwd -->|"1. Node Group 校验\n2. Inbound Groups 校验\n3. 流量统计 + 用户级限速"| Loopback["容器本地监听 (127.0.0.1:inboundPort)"]
+        Fwd -->|"1. 统一 Group 访问控制\n2. 流量统计 + 用户级限速"| Loopback["容器本地监听 (127.0.0.1:inboundPort)"]
         Loopback -->|"inbound_type = direct"| DirectOut["默认直连 Outbound\n(DIRECT / freedom)"]
         Loopback -->|"inbound_type = chain\n1:1 专属绑定"| ChainOut["动态链式 Outbound\n(__chain_out__:tag)"]
     end
@@ -25,7 +25,7 @@ flowchart LR
 > [!IMPORTANT]
 > **四大架构铁律（Invariants）**
 > 1. **全新 Inbound 1:1 不可变绑定**：链式代理仅允许在**创建全新 Inbound** 时绑定唯一后端 Outbound（`inbound_type="chain"`），严禁挂载到任何存量 Inbound，创建后类型与后端拓扑不可原地篡改。
-> 2. **统一 `user.group` 两级访问控制与严格求值顺序**：Node 层分组（`local_node_groups`）与 Inbound 层分组（`Inbound.Groups`）统一复用用户单一属性 `User.TargetGroup`（API `"group"`）；集群模式下空 `User.TargetGroup` 在 Layer 1 严格 Fail-Closed 拦截并打印 `log.Warn` 日志；服务端恒定执行 **`先判 Node 对用户可用 (L1)` $\Rightarrow$ `再判 Inbound 对用户可见 (L2)`**（Inbound `groups` 为空继承 L1），且同时作用于**用户侧视图（`/sub`、`/api/profile`）**与**数据面（Forward 端口分配）**（管理员控制面始终返回全量 Inbound 以便管理）。
+> 2. **统一 `user.group` 访问控制与覆盖/继承求值顺序**：Node 默认分组（`local_node_groups`）与 Inbound 分组（`Inbound.Groups`）统一复用用户单一属性 `User.Group`（API `"group"`）。**Inbound `groups` 非空时覆盖 `node.groups`**（`user.group ∈ inbound.groups` 即放行，即使不在 `node.groups` 中）；**为空（`[]`）时继承 `node.groups`**。集群模式下空 `User.Group` 严格 Fail-Closed 并打印 `log.Warn` 日志，且空 `node.groups` 对继承它的入站同样严格 Fail-Closed；该策略同时作用于**用户侧视图（`/sub`、`/api/profile`）**与**数据面（Forward 端口分配）**（管理员控制面始终返回全量 Inbound 以便管理）。
 > 3. **零直连泄漏（Zero IP-Leak / Fail-Closed）**：新增链式 Inbound 严格遵循 **“先建 Outbound 与路由规则 $\rightarrow$ 再开 Inbound 监听 $\rightarrow$ 最后开 Forward 端口”**；后端家宽断连时严格报错中断，**绝不回退**前置机本地 `DIRECT` 暴露机房 IP。
 > 4. **公网唯一入口收口**：容器侧后端监听强制绑定 `127.0.0.1`，所有外部流量 100% 经过 Forward 层完成用户端口隔离、精准计费与带宽保护。
 
@@ -99,43 +99,45 @@ type ChainCapable interface {
 
 ---
 
-## 3. 需求 2 设计：统一 `user.group` 的 Node + Inbound 两级访问控制
+## 3. 需求 2 设计：统一 `user.group` 的访问控制（Inbound 覆盖 / Node 继承）
 
-### 3.1 统一分组两级过滤模型
+### 3.1 统一分组过滤模型
 
-管理员只需维护用户唯一的 `UserSpec.TargetGroup`（API 字段 `"group"`），同时控制节点接入与节点内 Inbound 粒度授权：
+管理员只需维护用户唯一的 `UserSpec.Group`（API 字段 `"group"`），同时控制节点默认可见性与节点内 Inbound 粒度授权（**inbound `groups` 非空时覆盖 `node.groups`，为空时继承 `node.groups`**）：
 
-| 隔离层级 | 资源侧定义 | 用户侧定义 | 求值逻辑 | 缺省与 Fail-Closed 语义 |
+| 判定场景 | 资源侧定义 | 用户侧定义 | 求值逻辑 | 缺省与 Fail-Closed 语义 |
 | :--- | :--- | :--- | :--- | :--- |
-| **第一层：Node 层 (L1)** | 节点 `local_node_groups`（`[]string`，API `/api/node/:name/groups`） | `UserSpec.TargetGroup`（JSON/Proto `"group"`） | 单机模式（未启用集群同步）恒通过；集群模式下先检查 `TargetGroup` 非空（空/纯空白直接拒绝并输出 `log.Warn`），再当 `len(local_node_groups) > 0` 时要求 `TargetGroup ∈ local_node_groups` | **空 group 在集群模式 Fail-Closed**（绝不放行）；节点组未设或非空时均要求用户拥有有效 `group` |
-| **第二层：Inbound 层 (L2)** | Inbound `Groups`（`[]string`，JSON/Proto `"groups"`，DB 列 `access_tags`） | `UserSpec.TargetGroup`（同一 `"group"` 属性） | 若 `len(Inbound.Groups) == 0`，继承 L1（放行）；否则要求 `TargetGroup != ""` 且 `TargetGroup ∈ Inbound.Groups` | **`len(Groups) == 0` 继承 L1**；非空时要求 `user.group` 同时满足 Node 组与 Inbound 组（单机模式下空 `user.group` 访问受限 Inbound 时同样拒绝访问并记录 `log.Debug`） |
+| **Inbound `groups` 非空（覆盖）** | Inbound `Groups`（`[]string`，JSON/Proto `"groups"`，DB 列 `access_tags`） | `UserSpec.Group`（JSON/Proto `"group"`） | 忽略 `node.groups`；集群模式下要求 `Group != ""`（否则 `log.Warn` 拒绝），单机模式下 `Group == ""` 同样拒绝并记 `log.Debug`，均需满足 `Group ∈ Inbound.Groups` | **显式覆盖 `node.groups`**；即使 `user.group` 不在 `node.groups` 中（甚至 `node.groups` 为空），只要匹配 `Inbound.Groups` 即可访问 |
+| **Inbound `groups` 为空（继承 `node.groups`）** | 节点 `local_node_groups`（`[]string`，API `/api/node/:name/groups`） | `UserSpec.Group`（同一 `"group"` 属性） | 单机模式恒通过；集群模式下要求 `Group != ""`（空/纯空白直接拒绝并记 `log.Warn`）且 `len(local_node_groups) > 0` 且 `Group ∈ local_node_groups` | **集群模式空 `user.group` 与空 `node.groups` 均 Fail-Closed**（绝不放行） |
 
-**示例验证**：设某节点 `groups = ["vip", "basic"]`，其上有一条直连 Inbound `A`（`groups = []`）与一条家宽链式 Inbound `B`（`groups = ["vip"]`）：
-- 用户 Alice（`group = "basic"`）：通过第一层 Node 校验（`"basic" ∈ ["vip", "basic"]`）$\rightarrow$ 可见并使用直连 `A`；但在第二层因 `"basic" ∉ ["vip"]` 被严格拦截 $\rightarrow$ **不可见且无端口访问链式 `B`**。
-- 用户 Bob（`group = "other"`）：在第一层 Node 校验即失败 $\rightarrow$ **在该节点上 `A` 和 `B` 均不可用**。
-- 用户 Carol（`group = "vip"`）：同时存在于节点 `groups` 与 Inbound `B` 的 `groups` 内 $\rightarrow$ **`A` 和 `B` 均可访问**。
-- 用户 Invalid（`group = ""`）：在集群模式下于第一层即被 Fail-Closed 拦截并记录 `log.Warn` 日志 $\rightarrow$ **完全无权访问任何节点/Inbound**。
+**示例验证**：设某节点 `groups = ["vip", "basic"]`，其上有一条直连 Inbound `A`（`groups = []`）、一条家宽链式 Inbound `B`（`groups = ["vip"]`）与一条专属覆写 Inbound `C`（`groups = ["special"]`）：
+- 用户 Alice（`group = "basic"`）：匹配 `node.groups` $\rightarrow$ 可见并使用直连 `A`；因 `"basic" ∉ ["vip"]` 且 `"basic" ∉ ["special"]` $\rightarrow$ **不可见且无端口访问 `B` 与 `C`**。
+- 用户 Eve（`group = "special"`）：虽不在 `node.groups` 中导致继承节点组的 `A` 与限制为 `["vip"]` 的 `B` 均不可访问，但 `C` 的 `groups = ["special"]` 覆盖 `node.groups` $\rightarrow$ **可使用 `C`，且 `A`/`B` 对 Eve 不可见**。
+- 用户 Bob（`group = "other"`）：既不在 `node.groups` 也不在 `B`/`C` 的 `groups` 内 $\rightarrow$ **在该节点上 `A`、`B`、`C` 均不可用**。
+- 用户 Invalid（`group = ""`）：在集群模式下直接被 Fail-Closed 拦截并记录 `log.Warn` 日志 $\rightarrow$ **完全无权访问任何节点/Inbound**。
 
-### 3.2 两阶段权威判定逻辑与存量漏洞前置修复
+### 3.2 权威判定逻辑与存量漏洞前置修复
 
 ```mermaid
 flowchart TD
     Start(["判定用户 U 能否访问本节点 Inbound I"]) --> CheckState{"U 未删除且未过期?"}
     CheckState -- "否" --> Deny["拒绝访问\n(不发订阅 + 回收/不分配 Forward 端口)"]
-    CheckState -- "是" --> Layer1{"第一层: Node 对 U 可用?\n集群模式 user.group 非空且通过 IsUserVisible(U)"}
-    Layer1 -- "否 (或空 group 记 Warn)" --> Deny
-    Layer1 -- "是" --> HasGroup{"第二层: len(I.Groups) == 0 ?"}
-    HasGroup -- "是 (继承 L1)" --> Allow["允许访问\n(输出订阅 + 分配/保留 Forward 端口)"]
-    HasGroup -- "否 (Inbound 限组)" --> Layer2{"user.group 非空且\nuser.group ∈ I.Groups ?"}
-    Layer2 -- "否" --> Deny
-    Layer2 -- "是" --> Allow
+    CheckState -- "是" --> CheckClusterEmpty{"集群模式且 user.group 为空?"}
+    CheckClusterEmpty -- "是 (记 Warn)" --> Deny
+    CheckClusterEmpty -- "否" --> HasGroup{"len(I.Groups) > 0 ?\n(Inbound 显式限组)"}
+    HasGroup -- "是 (覆盖 node.groups)" --> MatchInbound{"user.group 非空且\nuser.group ∈ I.Groups ?"}
+    MatchInbound -- "否" --> Deny
+    MatchInbound -- "是" --> Allow["允许访问\n(输出订阅 + 分配/保留 Forward 端口)"]
+    HasGroup -- "否 (继承 node.groups)" --> ModeCheck{"单机模式?\n或 (node.groups 非空且 user.group ∈ node.groups)?"}
+    ModeCheck -- "否 (集群空 node.groups Fail-Closed)" --> Deny
+    ModeCheck -- "是" --> Allow
 ```
 
 > [!CAUTION]
-> **必须同步修复的 3 处存量并发/权限漏洞**
-> 1. **新节点首次启动第一层 Node Group Fail-Open 漏洞**：在 [server.go](file:///workspace/v2raymg/cmd/server.go#L288-L295) 中，必须先向空 `ngStore` 播种 `DefaultGroup`，再调用 `userMgr.EnableClusterSync(...)` 并执行 `BackfillClusterFields()`（同时将空/空白 `TargetGroup` 的活跃用户按单调递增版本号回填为配置的 `defaultGroup`）。
+> **必须同步修复的存量并发/权限漏洞**
+> 1. **新节点首次启动 `node.groups` 为空问题**：在 [server.go](file:///workspace/v2raymg/cmd/server.go#L288-L295) 中，必须先向空 `ngStore` 播种 `DefaultGroup`，再调用 `userMgr.EnableClusterSync(...)` 并执行 `BackfillClusterFields()`（同时将空/空白 `Group` 的活跃用户按单调递增版本号回填为配置的 `defaultGroup`），避免首启节点默认可见性 Fail-Closed 拦截默认用户。
 > 2. **`UserSpec.Clone()` 并发安全性**：`UserEvent` 跨协程投递依赖深拷贝 `Clone()`（[user.go](file:///workspace/v2raymg/pkg/proxy/core/contracts/user.go)）。
-> 3. **四容器 `UserEventAdd` 分支漏判可见性**：`xray`/`mihomo`/`hysteria`/`snell` 在 `UserEventAdd` 与 `UserEventUpdate` 统一走 `CanUserAccessInbound`，做到未授权用户从创建/同步一刻起即零入口。
+> 3. **四容器全量遍历与 `UserEventAdd` 逐入站鉴权**：`xray`/`mihomo`/`hysteria`/`snell` 在对账与 `UserEventAdd`/`UserEventUpdate` 统一通过 `ListAllUsers()` + 逐 Inbound `CanUserAccessInbound` 判定，既保证未授权用户从创建/同步一刻起即零入口，也确保仅通过 Inbound `groups` 覆盖授权的用户不被节点级列表提前过滤。
 
 在 [usermanager.go](file:///workspace/v2raymg/pkg/proxy/usermanager/usermanager.go) 统一收口两个线程安全入口：
 - `CanUserAccessInbound(user *contracts.User, inboundGroups []string) bool`
@@ -145,7 +147,7 @@ flowchart TD
 
 为什么不能只在 `/sub` 订阅接口隐藏链式 Inbound？因为在 `v2raymg` 共享凭据架构下（所有用户在同一 Inbound 共享底层 UUID/密码，靠 Forward 端口区分用户），**若数据面仍为未授权用户分配了 Forward 端口，攻击者一旦获知公网端口号或同节点其他用户的节点配置即可直接连入耗尽家宽带宽；且 `U` 个普通用户 $\times$ `M` 条私密家宽 Inbound 会白白消耗 `U×M` 个公网端口与监听协程**。
 
-因此，两级分组控制在全栈 6 个切面同步闭环：
+因此，统一分组访问控制在全栈 6 个切面同步闭环：
 
 1. **Forward 端口分配与动态回收（覆盖 `xray` / `mihomo` / `hysteria` / `snell` 全部 4 容器）**：
    - `FastAddInbound` 先将含 `Groups` 的 Inbound 持久化并写入容器内存，再执行 `reconcileUsersForInbound(tag)`：仅对 `CanUserAccessInbound == true` 的用户调用 `AddUser`（`GetBindPort`），未授权用户 **0 端口占用、0 Relay 协程**。
@@ -155,18 +157,18 @@ flowchart TD
 2. **清理旧 Inbound 端口残留（修复 `ReleaseInboundPorts` 越权撞口隐患）**：
    - 移除规则时同步清理 `dstPort` 对应的 `BindPorts` 与 `PortMappings` 项。
 3. **订阅生成（`GET /sub`）**：
-   - [manager.go](file:///workspace/v2raymg/pkg/proxy/core/subscription/manager.go) 先判 `IsUserVisible(user)`；各容器 `GetUserSubscriptions` 逐 Inbound 判 `CanUserAccessInboundByUsername`；
+   - [manager.go](file:///workspace/v2raymg/pkg/proxy/core/subscription/manager.go) 仅检查用户存在且未删除/未过期（不做节点级预过滤），各容器 `GetUserSubscriptions` 逐 Inbound 判 `CanUserAccessInboundByUsername`；
    - [end_node_user.go](file:///workspace/v2raymg/pkg/rpc/server/end_node_user.go)：当节点因权限过滤返回 0 条 URI 时，返回 `Code = 0, Uris = nil` 而非 `Code = 300` 错误，避免 `/sub?target=all` 聚合跨节点订阅时狂刷错误日志。
 4. **管理员控制面与用户侧查询（`GET /api/inbounds`、`GET /api/profile`、`GET /api/user`）**：
    - **管理员控制面**（`GET /api/inbounds`、`GET /api/inbound`、MCP `list_inbounds`、CLI）**始终完整返回全部 Inbound**（包括带 `groups` 的链式/私密 Inbound，后端 `chain_uri` 仅返回脱敏摘要），不受用户分组过滤；
-   - **用户侧查询**（`GET /api/profile`、普通用户 `GET /api/user`）正常返回用户基本信息，但 `inbounds` 端口列表仅含该用户通过 L1+L2 校验且拥有活跃 Forward 规则的 Inbound；管理员视图 `GET /api/user` 输出 `group`。
+   - **用户侧查询**（`GET /api/profile`、普通用户 `GET /api/user`）正常返回用户基本信息，但 `inbounds` 端口列表仅含该用户通过 `CanUserAccessInbound`（按 Inbound `groups` 覆盖或 `node.groups` 继承判定；缺少 `InboundMeta` / `ContainerMgr` 时按 `nil` 执行 `node.groups` 校验）且拥有活跃 Forward 规则的 Inbound；管理员视图 `GET /api/user` 输出 `group`。
 5. **端口轮转（`POST /api/rotateInboundPort`、`POST /api/rotateAllPorts`）**：
    - 未授权用户在私密 Inbound 上无 ForwardRule，调用轮转返回与不存在标签一致的 `no forward rule found`（无存在性探测侧信道）；
    - `RotateUserPortForInbound` 完整拷贝 `Network`、`ListenStack`、`UDPSessionIdleSec`，防止 `mihomo` 的 `hy2`/`tuic` UDP 链式入口轮转端口后退化为 TCP 断流。
 6. **集群用户同步与原子创建**：
-   - `AddUserRequest` 直接携带初始 `Role`、`TargetGroup` 原子落库并发一次 `UserEventAdd`；[copy_user_between_nodes_handler.go](file:///workspace/v2raymg/pkg/http/copy_user_between_nodes_handler.go) 通过 `userToProtoUser` 与 `AddUsers` 透明透传 `group`；
+   - `AddUserRequest` 直接携带初始 `Role`、`Group` 原子落库并发一次 `UserEventAdd`；[copy_user_between_nodes_handler.go](file:///workspace/v2raymg/pkg/http/copy_user_between_nodes_handler.go) 通过 `userToProtoUser` 与 `AddUsers` 透明透传 `group`；
    - `proto.User`（[rpc_server.proto](file:///workspace/v2raymg/pkg/rpc/proto/rpc_server.proto)）将历史 `inbound_tags`/`update_inbound_tags` 字段 `16, 17` 标记为 `reserved`；
-   - 集群摘要 [hash.go](file:///workspace/v2raymg/pkg/proxy/usermanager/sync/hash.go) 同步用户稳定主字段与 `TargetGroup`。
+   - 集群摘要 [hash.go](file:///workspace/v2raymg/pkg/proxy/usermanager/sync/hash.go) 同步用户稳定主字段与 `Group`。
 
 ---
 
@@ -224,7 +226,7 @@ sequenceDiagram
     Exec->>Xray: 3. gRPC HandlerService.AddInbound (127.0.0.1:port)
     Note over Exec,Xray: 若步骤 3 失败 -> 立即 rmrules + rmo 逆序回滚
     Exec->>Store: 4. Save(InboundRecord 含 inbound_type, groups[DB: access_tags], chain_uri)
-    Exec->>UM: 5. reconcileUsersForInbound (仅向通过两级 group 校验的用户开公网端口)
+    Exec->>UM: 5. reconcileUsersForInbound (仅向通过 CanUserAccessInbound 校验的用户开公网端口)
 ```
 
 > [!TIP]
@@ -239,7 +241,7 @@ sequenceDiagram
 ## 5. 查缺补漏：代理工程与资源隔离 8 大深水区风险对策
 
 ### 漏洞 1：容器 Inbound 默认监听 `0.0.0.0` 导致绕过 Forward 层与访问控制
-- **现状隐患**：`mihomo` 旧路径已绑 `127.0.0.1`（新 `ProtocolParams` 路径仍允许自定义 `listen`），但 `xray` `FastAddInbound`（[exec_runner.go](file:///workspace/v2raymg/pkg/proxy/containers/xray/exec_runner.go#L1900) 等多处）默认监听 `"0.0.0.0"`！由于同 Inbound 所有用户共享一把 UUID/密码，一旦后端端口暴露在公网网卡，任何扫到该端口的人都可绕过两级访问控制、绕过流量统计直接盗刷家宽流量。
+- **现状隐患**：`mihomo` 旧路径已绑 `127.0.0.1`（新 `ProtocolParams` 路径仍允许自定义 `listen`），但 `xray` `FastAddInbound`（[exec_runner.go](file:///workspace/v2raymg/pkg/proxy/containers/xray/exec_runner.go#L1900) 等多处）默认监听 `"0.0.0.0"`！由于同 Inbound 所有用户共享一把 UUID/密码，一旦后端端口暴露在公网网卡，任何扫到该端口的人都可绕过分组访问控制、绕过流量统计直接盗刷家宽流量。
 - **修复方案**：将 `FastAddInbound` 默认监听地址统一收紧为 `"127.0.0.1"`（同步更新 [fast_add_inbound_test.go](file:///workspace/v2raymg/pkg/proxy/containers/xray/fast_add_inbound_test.go#L162) 单测），并对所有 `inbound_type == "chain"` 的请求**硬性锁定 `127.0.0.1`**（传入其他地址直接拒绝）。
 
 ### 漏洞 2：自环死锁风暴、管理端口 SSRF 与家宽 DDNS / 组网地址策略（已确认方案 A）
@@ -311,10 +313,10 @@ sequenceDiagram
    }
    ```
    - 支持跨节点（`target`）对任意容器（`xray` / `mihomo` / `hysteria` / `snell`）下的已有 Inbound 动态更新允许的用户组；
-   - 传 `"groups": []` 即清空分组限制，继承 L1 对本节点可见用户全部放行；
+   - 传 `"groups": []` 即清空覆盖，继承 `node.groups` 默认可见性（集群模式下空 `node.groups` 严格 Fail-Closed）；
    - 不触碰代理内核、不断开仍然合法的长连接，即时持久化并执行双向 `reconcileUsersForInbound(name)` 回收失权用户端口 / 分配新授权用户端口。
 3. **`POST /api/user` & `PUT /api/user` & `GET /api/user`（MCP: `add_user` / `update_user` / `list_users`）**：
-   - 使用统一 `"group"` 字段同时控制 Layer 1 节点与 Layer 2 入站可见性（`PUT /api/user` 省略或传 `""` 保持原样）。
+   - 使用统一 `"group"` 字段参与入站/节点分组访问控制（非空 inbound `groups` 覆盖 `node.groups`，空 inbound `groups` 继承 `node.groups`；`PUT /api/user` 省略或传 `""` 保持原样）。
 4. **`GET /api/inbounds` & `GET /api/containers`（MCP: `list_inbounds` / `list_containers`）增强返回**：
    - `GET /api/inbounds` 每个条目返回 `container`、`name`、`inbound_type`（`"direct"`/`"chain"`）、`groups`、`remark`、以及链式专有的脱敏 `chain_protocol` 与 `chain_target`；
    - `GET /api/containers` 每个容器增加 `supports_chain` 能力标识。
@@ -323,7 +325,7 @@ sequenceDiagram
 
 | 阶段 | 核心交付内容 | 验证门禁 |
 | :--- | :--- | :--- |
-| **Phase 1：存储迁移、存量加固与统一分组两级控制** | SQLite Migration 18；修复 `server.go` 首启分组顺序、`UserSpec.Clone()`、`ReleaseInboundPorts` 残留、`RotateUserPortForInbound` UDP 退化、`xray` 默认 `127.0.0.1`；落地 `CanUserAccessInbound`（含 L1 空 `user.group` Fail-Closed + `log.Warn`）、集群同步 Hash、4 容器数据面+控制面过滤、`PUT /api/inbounds/groups` 动态改组与订阅防重名 | `usermanager`、`store`、`http`、`containers/*` 单元测试全绿 |
+| **Phase 1：存储迁移、存量加固与统一分组控制** | SQLite Migration 18；修复 `server.go` 首启分组顺序、`UserSpec.Clone()`、`ReleaseInboundPorts` 残留、`RotateUserPortForInbound` UDP 退化、`xray` 默认 `127.0.0.1`；落地 `CanUserAccessInbound`（含集群模式空 `user.group` / 空 `node.groups` Fail-Closed + `log.Warn`）、集群同步 Hash、4 容器数据面+控制面过滤、`PUT /api/inbounds/groups` 动态改组与订阅防重名 | `usermanager`、`store`、`http`、`containers/*` 单元测试全绿 |
 | **Phase 2：`codec` 补齐与 `chain` 解析/防环/渲染包** | 新增 `codec/{socks5,http}.go` 并修复 5 处家宽解码缺口；实现 `pkg/proxy/core/chain`（方案 A 防自环/组网地址校验、`RenderMihomoProxy`、`RenderXrayOutbound`、`RedactURI`） | 覆盖各协议 URI 矩阵、Tailscale/RFC1918/Loopback 准入、IPv6/DDNS 与脱敏表驱动单测 |
 | **Phase 3：`mihomo` & `xray` 动态链式出站** | `ChainCapable` 接口与跨容器全局 `tag` 前置查重；`mihomo`（`rule` 模式 + `IPv6` + `listener.proxy`）与 `xray`（`RoutingService` + `stdin:` 零泄漏时序 + `Restore`/`Restart` 重放） | 容器生命周期、失败回滚、进程重启恢复单测 |
 | **Phase 4：真双跳系统测试与 3 节点集群 E2E** | 编写前置容器 $\rightarrow$ 模拟家宽后端 $\rightarrow$ Echo Server 真双跳连通性、远端 DNS 零泄漏、后端宕机 Fail-Closed 测试；补齐 `TestClusterE2E`（含 `PUT /api/inbounds/groups` 跨节点验证）、`TestRouteCoverage`、`TestMCP_RouteDriftGuard`、`cmd/cli` 与 `PROJECT_GUIDE.md` | 全量测试 + 真双跳集成测试 + 3 节点集群 E2E 全绿 |

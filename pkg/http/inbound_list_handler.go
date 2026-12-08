@@ -155,7 +155,7 @@ func (handler *InboundDeleteByNameHandler) help() string {
 }
 
 const inboundSetGroupsHelp = `PUT /api/inbounds/groups
-	更新指定 inbound 的 Layer 2 允许分组列表 (groups)
+	更新指定 inbound 允许访问的用户分组列表 (groups；非空覆盖 node.groups，空数组继承 node.groups)
 	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "groups": ["vip", "hk"]}`
 
 // SetInboundGroupsReq is the request payload for PUT /api/inbounds/groups and MCP tool set_inbound_groups.
@@ -163,7 +163,7 @@ type SetInboundGroupsReq struct {
 	Target    string   `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
 	Container string   `json:"container" jsonschema:"Container type owning the inbound: 'xray', 'snell', 'hysteria', or 'mihomo' (required)"`
 	Name      string   `json:"name" jsonschema:"Inbound tag/name to update (required)"`
-	Groups    []string `json:"groups,omitempty" jsonschema:"Layer 2 allowed user groups matching user.group (empty clears restrictions so inbound inherits node groups)"`
+	Groups    []string `json:"groups,omitempty" jsonschema:"Allowed user groups matching user.group (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode)"`
 }
 
 func (s *HttpServer) inboundSetGroupsEndpoint() Endpoint[SetInboundGroupsReq, map[string]any] {
@@ -173,7 +173,7 @@ func (s *HttpServer) inboundSetGroupsEndpoint() Endpoint[SetInboundGroupsReq, ma
 		Scope:          ScopeAdmin,
 		Help:           inboundSetGroupsHelp,
 		MCPName:        "set_inbound_groups",
-		MCPDescription: "Replace Layer 2 allowed user groups on an existing inbound across target cluster node(s). Pass an empty groups array to clear restrictions so all L1-visible users can access the inbound. Target defaults to the local node when omitted.",
+		MCPDescription: "Replace allowed user groups on an existing inbound across target cluster node(s). Non-empty groups override node.groups; an empty groups array inherits node.groups (failing closed in cluster mode when node.groups is empty). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
 		Execute: func(ctx context.Context, caller Caller, req SetInboundGroupsReq) (map[string]any, error) {

@@ -57,7 +57,7 @@ type SnellContainer struct {
 	// inboundEnabled controls whether per-user forward rules are active.
 	// FastAddInbound sets it true; RemoveInboundConfig sets it false.
 	inboundEnabled bool
-	// groups restricts Layer 2 user visibility on the default inbound.
+	// groups restricts user visibility on the default inbound (overrides node groups when non-empty).
 	groups []string
 	// remark is an optional human-readable suffix for subscription node names.
 	remark string
@@ -929,8 +929,9 @@ func (sc *SnellContainer) Restore(ctx context.Context) error {
 	return err
 }
 
-// reconcileUsers syncs all users from UserManager to ensure forward rules exist
-// only for users passing two-layer visibility (CanUserAccessInbound).
+// reconcileUsers syncs all active users from UserManager to ensure forward rules
+// exist only for users passing CanUserAccessInbound (inbound groups override
+// node default groups when non-empty).
 // GetBindPort is idempotent: if the relay already exists it returns the port;
 // if PortMappings has a stale record (relay dead after restart) it recreates the relay.
 //
@@ -944,7 +945,7 @@ func (sc *SnellContainer) reconcileUsers() {
 	sc.reconcileMu.Lock()
 	defer sc.reconcileMu.Unlock()
 
-	users := sc.userMgr.ListUsers()
+	users := sc.userMgr.ListAllUsers()
 
 	// Snapshot tracked usernames, enabled flag, groups, and targetPort under the lock.
 	sc.mu.Lock()
@@ -957,7 +958,8 @@ func (sc *SnellContainer) reconcileUsers() {
 	}
 	sc.mu.Unlock()
 
-	// Build a set of permitted usernames using both Layer 1 and Layer 2 checks.
+	// Build a set of permitted usernames using per-inbound CanUserAccessInbound
+	// (explicit inbound groups override node default groups).
 	allowedSet := make(map[string]struct{}, len(users))
 	if enabled {
 		for _, u := range users {

@@ -99,7 +99,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			idleSessionCheckIntervalSecondsSuggest,
 			idleSessionTimeoutSecondsSuggest,
 			minIdleSessionSuggest,
-			// Chain & Layer 2 isolation
+			// Chain & inbound group isolation
 			inboundTypeSuggest,
 			chainURISuggest,
 			inboundGroupsSuggest,
@@ -155,7 +155,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			targetSuggest,
 			containerSuggest,
 			inboundNameSuggest,
-			getSuggestWithTemplate(inboundGroupsSuggest, WihtDescription("comma-separated Layer 2 allowed user groups (empty clears restrictions)")),
+			getSuggestWithTemplate(inboundGroupsSuggest, WihtDescription("comma-separated allowed user groups (non-empty overrides node.groups; empty inherits node.groups, fail-closed if node.groups empty in cluster)")),
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -441,7 +441,7 @@ func fastAddInbound(
 	// AnyTLS
 	paddingScheme string,
 	idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession int,
-	// Chain & Layer 2 isolation
+	// Chain & inbound group isolation
 	inboundType, chainURI, inboundGroups, remark,
 	chainNode, chainContainer, chainInbound, chainHostOverride string,
 ) error {

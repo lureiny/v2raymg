@@ -467,15 +467,15 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 	}
 }
 
-func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
+func TestGroupIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 	c, um, fwdMgr := newTestContainerWithUserMgr(t)
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
 
-	// Layer 1 node groups include "vip", "basic", "extra".
+	// Node default groups include "vip", "basic", "extra".
 	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"vip", "basic", "extra"}})
 
-	// One public direct inbound (groups=[] inherits L1) and one private chain inbound with groups=["vip"].
+	// One public direct inbound (groups=[] inherits node.groups) and one private chain inbound with groups=["vip"].
 	if err := c.FastAddInbound("direct-pub", map[string]any{
 		"protocol": "vmess",
 		"port":     10201,
@@ -494,16 +494,16 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 		t.Fatalf("FastAddInbound chain-vip: %v", err)
 	}
 
-	// Users (unified user.group governs both L1 and L2):
-	// - alice: group="basic" -> Layer 1 OK (direct-pub), Layer 2 DENIED on chain-vip
-	// - bob:   group="other" -> Layer 1 DENIED on BOTH inbounds!
-	// - carol: group="vip"   -> BOTH layers OK on BOTH inbounds!
-	// - dave:  group="extra" -> Layer 1 OK (direct-pub), initially denied on chain-vip
+	// Users (unified user.group governs node default and inbound override):
+	// - alice: group="basic" -> allowed on direct-pub (node.groups), denied on chain-vip (groups=["vip"])
+	// - bob:   group="other" -> denied on BOTH inbounds
+	// - carol: group="vip"   -> allowed on BOTH inbounds
+	// - dave:  group="extra" -> allowed on direct-pub (node.groups), initially denied on chain-vip
 	for _, req := range []usermanager.AddUserRequest{
-		{Username: "alice", Password: "pw", TargetGroup: "basic"},
-		{Username: "bob", Password: "pw", TargetGroup: "other"},
-		{Username: "carol", Password: "pw", TargetGroup: "vip"},
-		{Username: "dave", Password: "pw", TargetGroup: "extra"},
+		{Username: "alice", Password: "pw", Group: "basic"},
+		{Username: "bob", Password: "pw", Group: "other"},
+		{Username: "carol", Password: "pw", Group: "vip"},
+		{Username: "dave", Password: "pw", Group: "extra"},
 	} {
 		if err := um.AddUser(req); err != nil {
 			t.Fatalf("AddUser(%s): %v", req.Username, err)
@@ -530,7 +530,7 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 
 	assertRule("direct-pub", "alice", true)
 	assertRule("chain-vip", "alice", false)
-	assertRule("direct-pub", "bob", false) // UserEventAdd must NOT allocate for Layer-1 denied user!
+	assertRule("direct-pub", "bob", false) // UserEventAdd must NOT allocate for unauthorized user.
 	assertRule("chain-vip", "bob", false)
 	assertRule("direct-pub", "carol", true)
 	assertRule("chain-vip", "carol", true)
@@ -562,7 +562,7 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 	assertRule("chain-vip", "carol", false)
 	assertRule("chain-vip", "dave", false)
 
-	// Clear groups -> all Layer-1 visible users (alice, carol, dave) get ports; bob remains denied.
+	// Clear groups -> all users in node.groups (alice, carol, dave) get ports; bob remains denied.
 	if err := c.SetInboundGroups("chain-vip", []string{}); err != nil {
 		t.Fatalf("SetInboundGroups clear: %v", err)
 	}
@@ -588,7 +588,7 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 		t.Error("expected error for invalid group")
 	}
 
-	// Seed a baseline group, test UserEventUpdate Layer 2 grant/revoke, then test store rollback.
+	// Seed a baseline group, test UserEventUpdate group grant/revoke, then test store rollback.
 	if err := c.SetInboundGroups("chain-vip", []string{"vip"}); err != nil {
 		t.Fatalf("SetInboundGroups baseline: %v", err)
 	}
@@ -623,7 +623,7 @@ func TestTwoLayerIsolation_UserEventAdd_And_SetInboundGroups(t *testing.T) {
 	}
 }
 
-func TestReconcileUsers_EnforcesLayer2AndRemovesUnauthorized(t *testing.T) {
+func TestReconcileUsers_EnforcesInboundGroupsAndRemovesUnauthorized(t *testing.T) {
 	c, um, fwdMgr := newTestContainerWithUserMgr(t)
 	srv := newCapturingRESTServer(t, nil)
 	attachRunningREST(c, srv.URL())
@@ -641,10 +641,10 @@ func TestReconcileUsers_EnforcesLayer2AndRemovesUnauthorized(t *testing.T) {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "basic"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", TargetGroup: "vip"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", Group: "basic"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", Group: "vip"})
 
-	// Simulate stale/leaked tracking for alice (who passes Layer 1 but fails Layer 2 groups=["vip"]).
+	// Simulate stale/leaked tracking for alice (in node.groups, but denied by inbound groups=["vip"]).
 	inb, _ := c.GetInboundConfig("chain-vip")
 	mi := inb.(*MihomoInbound)
 	if _, err := mi.AddUser("alice", nil); err != nil {
@@ -654,7 +654,7 @@ func TestReconcileUsers_EnforcesLayer2AndRemovesUnauthorized(t *testing.T) {
 	c.reconcileUsers()
 
 	if mi.hasAddedUser("alice") || fwdMgr.GetRule("mihomo:chain-vip:alice") != nil {
-		t.Error("reconcileUsers must remove Layer-2 unauthorized user alice")
+		t.Error("reconcileUsers must remove unauthorized user alice")
 	}
 	if !mi.hasAddedUser("carol") || fwdMgr.GetRule("mihomo:chain-vip:carol") == nil {
 		t.Error("reconcileUsers must add authorized user carol")
@@ -708,9 +708,9 @@ func TestGetUserSubscriptions_IsolationAndNodeNaming(t *testing.T) {
 		t.Fatalf("FastAddInbound chain-notag-remark: %v", err)
 	}
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", TargetGroup: "basic"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "bob", Password: "pw", TargetGroup: "other"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", TargetGroup: "vip"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "pw", Group: "basic"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "bob", Password: "pw", Group: "other"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "carol", Password: "pw", Group: "vip"})
 
 	for _, name := range []string{"alice", "bob", "carol"} {
 		u := um.GetUserIncludingDeleting(name)
@@ -728,7 +728,7 @@ func TestGetUserSubscriptions_IsolationAndNodeNaming(t *testing.T) {
 		t.Fatalf("GetUserSubscriptions(bob): %v", err)
 	}
 	if len(bobSpecs) != 0 {
-		t.Errorf("bob (Layer 1 fail) must receive 0 specs, got %d", len(bobSpecs))
+		t.Errorf("bob (unauthorized group) must receive 0 specs, got %d", len(bobSpecs))
 	}
 
 	aliceSpecs, err := c.GetUserSubscriptions(contracts.SubscriptionRequest{
@@ -815,8 +815,8 @@ func TestSetInboundGroups_ConcurrentAccessSafe(t *testing.T) {
 		t.Fatalf("FastAddInbound: %v", err)
 	}
 
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "u1", Password: "pw", TargetGroup: "t1"})
-	_ = um.AddUser(usermanager.AddUserRequest{Username: "u2", Password: "pw", TargetGroup: "t2"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "u1", Password: "pw", Group: "t1"})
+	_ = um.AddUser(usermanager.AddUserRequest{Username: "u2", Password: "pw", Group: "t2"})
 
 	var wg sync.WaitGroup
 	tagSets := [][]string{{"t1"}, {"t2"}, {"t1", "t2"}, nil}
@@ -868,8 +868,8 @@ func TestRestore_PreservesAddedUsersForRevocationAndReleasesDropped(t *testing.T
 	}
 
 	for _, req := range []usermanager.AddUserRequest{
-		{Username: "alice", Password: "pw", TargetGroup: "vip"},
-		{Username: "carol", Password: "pw", TargetGroup: "vip"},
+		{Username: "alice", Password: "pw", Group: "vip"},
+		{Username: "carol", Password: "pw", Group: "vip"},
 	} {
 		if err := um.AddUser(req); err != nil {
 			t.Fatalf("AddUser(%s): %v", req.Username, err)
@@ -978,5 +978,167 @@ func TestMihomoInbound_AddUserAfterRemoveDoesNotLeakRule(t *testing.T) {
 	}
 	if fwdMgr.GetRule("mihomo:ephemeral-in:alice") != nil {
 		t.Fatal("AddUser on removed inbound leaked orphan forward rule")
+	}
+}
+
+func TestInboundGroupsOverrideNodeGroups(t *testing.T) {
+	c, um, fwdMgr := newTestContainerWithUserMgr(t)
+	srv := newCapturingRESTServer(t, nil)
+	attachRunningREST(c, srv.URL())
+
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"default"}})
+
+	if err := c.FastAddInbound("direct-def", map[string]any{
+		"protocol": "vmess",
+		"port":     10701,
+		"uuid":     "u-def",
+	}); err != nil {
+		t.Fatalf("FastAddInbound direct-def: %v", err)
+	}
+	if err := c.FastAddInbound("chain-spec", map[string]any{
+		"protocol":     "vless",
+		"port":         10702,
+		"uuid":         "u-spec",
+		"inbound_type": "chain",
+		"chain_uri":    "socks5://100.64.0.2:1080#Special",
+		"groups":       []string{"special"},
+	}); err != nil {
+		t.Fatalf("FastAddInbound chain-spec: %v", err)
+	}
+
+	for _, req := range []usermanager.AddUserRequest{
+		{Username: "u_def", Password: "pw", Group: "default"},
+		{Username: "u_spec", Password: "pw", Group: "special"},
+		{Username: "u_other", Password: "pw", Group: "other"},
+	} {
+		if err := um.AddUser(req); err != nil {
+			t.Fatalf("AddUser(%s): %v", req.Username, err)
+		}
+		u := um.GetUserIncludingDeleting(req.Username)
+		c.handleUserEvent(usermanager.UserEvent{
+			Type:     usermanager.UserEventAdd,
+			Username: req.Username,
+			User:     u.Clone(),
+		})
+	}
+
+	// Add u_spec_reconcile without firing handleUserEvent to verify reconcileUsers uses ListAllUsers().
+	if err := um.AddUser(usermanager.AddUserRequest{Username: "u_spec_reconcile", Password: "pw", Group: "special"}); err != nil {
+		t.Fatalf("AddUser u_spec_reconcile: %v", err)
+	}
+	c.reconcileUsers()
+
+	assertRule := func(tag, user string, want bool) {
+		t.Helper()
+		rule := fwdMgr.GetRule("mihomo:" + tag + ":" + user)
+		if want && rule == nil {
+			t.Errorf("expected forward rule for (%s, %s)", tag, user)
+		}
+		if !want && rule != nil {
+			t.Errorf("unexpected forward rule for (%s, %s): %+v", tag, user, rule)
+		}
+	}
+
+	assertRule("direct-def", "u_def", true)
+	assertRule("chain-spec", "u_def", false)
+	assertRule("direct-def", "u_spec", false)
+	assertRule("chain-spec", "u_spec", true)
+	assertRule("direct-def", "u_spec_reconcile", false)
+	assertRule("chain-spec", "u_spec_reconcile", true)
+	assertRule("direct-def", "u_other", false)
+	assertRule("chain-spec", "u_other", false)
+
+	// Subscription isolation: u_spec gets ONLY chain-spec; u_def gets ONLY direct-def.
+	subTags := func(uname string) []string {
+		t.Helper()
+		specs, err := c.GetUserSubscriptions(contracts.SubscriptionRequest{
+			User:     contracts.UserSpec{Username: uname},
+			Host:     "edge.example.com",
+			NodeName: "hk-01",
+		})
+		if err != nil {
+			t.Fatalf("GetUserSubscriptions(%s): %v", uname, err)
+		}
+		tags := make([]string, 0, len(specs))
+		for _, s := range specs {
+			tags = append(tags, s.InboundTag)
+		}
+		return tags
+	}
+
+	if got := subTags("u_spec"); !reflect.DeepEqual(got, []string{"chain-spec"}) {
+		t.Fatalf("u_spec subscription tags = %v, want [chain-spec]", got)
+	}
+	if got := subTags("u_def"); !reflect.DeepEqual(got, []string{"direct-def"}) {
+		t.Fatalf("u_def subscription tags = %v, want [direct-def]", got)
+	}
+	if got := subTags("u_other"); len(got) != 0 {
+		t.Fatalf("u_other subscription tags = %v, want empty", got)
+	}
+
+	// Dynamic SetInboundGroups: clear override -> inherits node.groups=["default"].
+	if err := c.SetInboundGroups("chain-spec", nil); err != nil {
+		t.Fatalf("SetInboundGroups clear: %v", err)
+	}
+	assertRule("chain-spec", "u_spec", false)
+	assertRule("chain-spec", "u_spec_reconcile", false)
+	assertRule("chain-spec", "u_def", true)
+	if got := subTags("u_spec"); len(got) != 0 {
+		t.Fatalf("u_spec subscription tags after clear = %v, want empty", got)
+	}
+
+	// Re-apply ["special"] override.
+	if err := c.SetInboundGroups("chain-spec", []string{"special"}); err != nil {
+		t.Fatalf("SetInboundGroups [special]: %v", err)
+	}
+	assertRule("chain-spec", "u_spec", true)
+	assertRule("chain-spec", "u_def", false)
+
+	// Dynamic SetUserGroup + UserEventUpdate.
+	if err := um.SetUserGroup("u_other", "special"); err != nil {
+		t.Fatalf("SetUserGroup u_other->special: %v", err)
+	}
+	c.handleUserEvent(usermanager.UserEvent{
+		Type:     usermanager.UserEventUpdate,
+		Username: "u_other",
+		User:     um.GetUserIncludingDeleting("u_other").Clone(),
+	})
+	assertRule("direct-def", "u_other", false)
+	assertRule("chain-spec", "u_other", true)
+	if got := subTags("u_other"); !reflect.DeepEqual(got, []string{"chain-spec"}) {
+		t.Fatalf("u_other subscription tags after SetUserGroup = %v, want [chain-spec]", got)
+	}
+
+	if err := um.SetUserGroup("u_other", "other"); err != nil {
+		t.Fatalf("SetUserGroup u_other->other: %v", err)
+	}
+	c.handleUserEvent(usermanager.UserEvent{
+		Type:     usermanager.UserEventUpdate,
+		Username: "u_other",
+		User:     um.GetUserIncludingDeleting("u_other").Clone(),
+	})
+	assertRule("chain-spec", "u_other", false)
+
+	// Dynamic SetNodeGroups: adding "special" grants direct-def to u_spec.
+	if err := um.SetNodeGroups([]string{"default", "special"}); err != nil {
+		t.Fatalf("SetNodeGroups add special: %v", err)
+	}
+	c.reconcileUsers()
+	assertRule("direct-def", "u_spec", true)
+
+	// Strict empty node.groups: groups=[] fails closed while groups=["special"] still allows u_spec.
+	if err := um.SetNodeGroups([]string{}); err != nil {
+		t.Fatalf("SetNodeGroups empty: %v", err)
+	}
+	c.reconcileUsers()
+	assertRule("direct-def", "u_def", false)
+	assertRule("direct-def", "u_spec", false)
+	assertRule("chain-spec", "u_spec", true)
+	assertRule("chain-spec", "u_spec_reconcile", true)
+	if got := subTags("u_def"); len(got) != 0 {
+		t.Fatalf("u_def subscription tags under empty node.groups = %v, want empty", got)
+	}
+	if got := subTags("u_spec"); !reflect.DeepEqual(got, []string{"chain-spec"}) {
+		t.Fatalf("u_spec subscription tags under empty node.groups = %v, want [chain-spec]", got)
 	}
 }

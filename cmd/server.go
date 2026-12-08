@@ -498,8 +498,8 @@ func loadPersistedNodes(st *store.SQLiteClusterNodesStore, clusterMgr *cluster.E
 }
 
 // initClusterSync seeds default node groups before enabling cluster sync on
-// UserManager so cachedNodeGroups is never empty on a fresh database (which
-// would otherwise fail-open Layer 1 visibility until restart).
+// UserManager so cachedNodeGroups is populated on a fresh database (empty node
+// groups fail closed for node default visibility in cluster mode).
 func initClusterSync(cfg *appconfig.AppConfig, storeMgr *store.StoreManager, userMgr *usermanager.UserManager) {
 	ngStore := store.NewSQLiteNodeGroupsStore(storeMgr.DB())
 

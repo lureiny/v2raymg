@@ -356,7 +356,7 @@ var (
 
 	inboundGroupsSuggest = prompt.Suggest{
 		Text:        "groups",
-		Description: "comma-separated Layer 2 allowed user groups (empty = inherit node groups)",
+		Description: "comma-separated allowed user groups (non-empty overrides node.groups; empty inherits node.groups, fail-closed if node.groups empty in cluster)",
 		Default:     "",
 	}
 

@@ -1288,7 +1288,7 @@ func (s *memNodeGroupsStore) Set(groups []string) error {
 	return nil
 }
 
-// addUserWithGroup adds a user and directly sets TargetGroup, bypassing stampVersion.
+// addUserWithGroup adds a user and directly sets Group, bypassing stampVersion.
 // This is fine for group filtering tests which don't check hash consistency.
 func addUserWithGroup(t *testing.T, um *UserManager, username, group string) {
 	t.Helper()
@@ -1297,7 +1297,7 @@ func addUserWithGroup(t *testing.T, um *UserManager, username, group string) {
 	}
 	if group != "" {
 		um.mu.Lock()
-		um.users[username].TargetGroup = group
+		um.users[username].Group = group
 		um.mu.Unlock()
 	}
 }
@@ -1313,16 +1313,20 @@ func TestListUsers_NoCluster_ReturnsAll(t *testing.T) {
 	}
 }
 
-func TestListUsers_ClusterEnabled_NoGroups_ReturnsAll(t *testing.T) {
-	um := NewUserManager(newMockForwardManager(), "test-node")
-	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{}})
+func TestListUsers_ClusterEnabled_NoGroups_FailsClosed(t *testing.T) {
+	for _, groups := range [][]string{{}, {"", "   ", "\t"}} {
+		um := NewUserManager(newMockForwardManager(), "test-node")
+		um.EnableClusterSync("default", &memNodeGroupsStore{groups: groups})
 
-	addUserWithGroup(t, um, "u1", "asia")
-	addUserWithGroup(t, um, "u2", "europe")
+		addUserWithGroup(t, um, "u1", "asia")
+		addUserWithGroup(t, um, "u2", "europe")
 
-	users := um.ListUsers()
-	if len(users) != 2 {
-		t.Errorf("expected 2 users with empty groups (fail-open), got %d", len(users))
+		if users := um.ListUsers(); len(users) != 0 {
+			t.Errorf("groups=%v: expected 0 users with empty node groups (fail-closed), got %d", groups, len(users))
+		}
+		if all := um.ListAllUsers(); len(all) != 2 {
+			t.Errorf("groups=%v: expected ListAllUsers to still return 2 active users, got %d", groups, len(all))
+		}
 	}
 }
 
@@ -1355,20 +1359,51 @@ func TestListUsers_ClusterEnabled_FiltersByGroup(t *testing.T) {
 	}
 }
 
-func TestListUsersWithPasswd_FiltersByGroup(t *testing.T) {
+func TestListUsersWithPasswd_ReturnsAllActiveUsers(t *testing.T) {
 	ngs := &memNodeGroupsStore{groups: []string{"asia"}}
 	um := NewUserManager(newMockForwardManager(), "test-node")
 	um.EnableClusterSync("default", ngs)
 
 	addUserWithGroup(t, um, "u-asia", "asia")
 	addUserWithGroup(t, um, "u-us", "us")
+	addUserWithGroup(t, um, "u-deleting", "asia")
+	if err := um.RemoveUser(RemoveUserRequest{Username: "u-deleting"}); err != nil {
+		t.Fatalf("RemoveUser: %v", err)
+	}
+	if err := um.AddUser(AddUserRequest{
+		Username: "u-expired",
+		Password: "pw",
+		Group:    "asia",
+		TTL:      time.Nanosecond,
+	}); err != nil {
+		t.Fatalf("AddUser u-expired: %v", err)
+	}
+	time.Sleep(time.Millisecond)
 
 	result := um.ListUsersWithPasswd()
-	if _, ok := result["u-asia"]; !ok {
-		t.Error("expected u-asia in password map")
+	if tok, ok := result["u-asia"]; !ok || tok == "" {
+		t.Errorf("expected active node-group user u-asia in password map, got ok=%v tok=%q", ok, tok)
 	}
-	if _, ok := result["u-us"]; ok {
-		t.Error("expected u-us to be filtered from password map")
+	if tok, ok := result["u-us"]; !ok || tok == "" {
+		t.Errorf("expected active out-of-node-group user u-us in password map for inbound override auth, got ok=%v tok=%q", ok, tok)
+	}
+	if _, ok := result["u-deleting"]; ok {
+		t.Error("expected deleting user excluded from password map")
+	}
+	if _, ok := result["u-expired"]; ok {
+		t.Error("expected expired user excluded from password map")
+	}
+	if len(result) != 2 {
+		t.Errorf("expected exactly 2 active users in password map, got %d: %v", len(result), result)
+	}
+
+	// Also verify empty node groups still return active users so explicit inbound groups work.
+	if err := um.SetNodeGroups([]string{}); err != nil {
+		t.Fatalf("SetNodeGroups: %v", err)
+	}
+	resultEmpty := um.ListUsersWithPasswd()
+	if len(resultEmpty) != 2 {
+		t.Errorf("expected 2 active users with empty node groups, got %d", len(resultEmpty))
 	}
 }
 
@@ -1946,5 +1981,91 @@ func TestGetBindPort_NetworkPassthrough(t *testing.T) {
 	}
 	if storedUDP.ResolvedNetwork() != forward.NetworkUDP {
 		t.Errorf("ResolvedNetwork = %q, want udp", storedUDP.ResolvedNetwork())
+	}
+}
+
+func TestBandwidthStatsCollector_DrainStats_InboundOverrideAndZeroSuppression(t *testing.T) {
+	mockFM := &mockStatsForwardManager{
+		records: []forward.ForwardTrafficRecord{
+			{
+				RuleKey:       "xray:in-vip:override-u",
+				Username:      "override-u",
+				ContainerType: contracts.ContainerXray,
+				InboundTag:    "in-vip",
+				Protocol:      contracts.ProtocolVLess,
+				UplinkBytes:   120,
+				DownlinkBytes: 340,
+			},
+		},
+	}
+	um := NewUserManager(mockFM, "test-node")
+	um.EnableClusterSync("default", &memNodeGroupsStore{groups: []string{"default"}})
+
+	if err := um.AddUser(AddUserRequest{Username: "visible-zero", Password: "pw", Group: "default"}); err != nil {
+		t.Fatalf("AddUser visible-zero: %v", err)
+	}
+	if err := um.AddUser(AddUserRequest{Username: "override-u", Password: "pw", Group: "vip"}); err != nil {
+		t.Fatalf("AddUser override-u: %v", err)
+	}
+	if err := um.AddUser(AddUserRequest{Username: "invisible-zero", Password: "pw", Group: "other"}); err != nil {
+		t.Fatalf("AddUser invisible-zero: %v", err)
+	}
+	if err := um.AddUser(AddUserRequest{Username: "deleted-u", Password: "pw", Group: "default"}); err != nil {
+		t.Fatalf("AddUser deleted-u: %v", err)
+	}
+	if err := um.RemoveUser(RemoveUserRequest{Username: "deleted-u"}); err != nil {
+		t.Fatalf("RemoveUser deleted-u: %v", err)
+	}
+
+	um.statsCollector.collect()
+	col := NewBandwidthStatsCollector(um)
+	drained := col.DrainStats()
+
+	byName := make(map[string]int)
+	var overrideUp, overrideDown int64
+	var overrideProxy, overrideContainer string
+	for _, st := range drained {
+		byName[st.Name]++
+		if st.Name == "override-u" {
+			overrideUp = st.Uplink
+			overrideDown = st.Downlink
+			overrideProxy = st.Proxy
+			overrideContainer = st.Container
+		}
+		if st.Name == "visible-zero" && (st.Uplink != 0 || st.Downlink != 0) {
+			t.Errorf("expected 0-traffic row for visible-zero, got %+v", st)
+		}
+	}
+
+	if byName["visible-zero"] != 1 {
+		t.Errorf("expected 1 zero-traffic row for visible-zero, got %d (drained=%+v)", byName["visible-zero"], drained)
+	}
+	if byName["override-u"] != 1 {
+		t.Errorf("expected 1 delta traffic row for inbound-override user, got %d", byName["override-u"])
+	}
+	if overrideUp != 120 || overrideDown != 340 || overrideProxy != "in-vip" || overrideContainer != "xray" {
+		t.Errorf("unexpected override-u stats: up=%d down=%d proxy=%q container=%q", overrideUp, overrideDown, overrideProxy, overrideContainer)
+	}
+	if byName["invisible-zero"] != 0 {
+		t.Errorf("unrelated invisible user with 0 traffic must not emit row, got %d", byName["invisible-zero"])
+	}
+	if byName["deleted-u"] != 0 {
+		t.Errorf("deleted user must not emit row, got %d", byName["deleted-u"])
+	}
+
+	// Even when node groups are empty (strict fail-closed, ListUsers()==0),
+	// DrainStats still emits traffic for an inbound-override user with delta.
+	mockFM.setRecordTraffic(0, 220, 540)
+	um.statsCollector.collect()
+	if err := um.SetNodeGroups([]string{}); err != nil {
+		t.Fatalf("SetNodeGroups: %v", err)
+	}
+	if len(um.ListUsers()) != 0 {
+		t.Fatalf("precondition: expected 0 node-visible users, got %d", len(um.ListUsers()))
+	}
+	drainedFailClosed := col.DrainStats()
+	if len(drainedFailClosed) != 1 || drainedFailClosed[0].Name != "override-u" ||
+		drainedFailClosed[0].Uplink != 100 || drainedFailClosed[0].Downlink != 200 {
+		t.Fatalf("expected only override-u delta (100/200) under empty node groups, got %+v", drainedFailClosed)
 	}
 }

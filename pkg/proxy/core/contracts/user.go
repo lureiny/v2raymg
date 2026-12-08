@@ -84,9 +84,10 @@ type UserSpec struct {
 	// can be queried for cleanup information.
 	DeletionState string `json:"deletion_state,omitempty"`
 
-	// TargetGroup is the cluster group this user belongs to.
-	// Used by both cluster node visibility (Layer 1) and inbound group filtering (Layer 2).
-	TargetGroup string `json:"target_group,omitempty"`
+	// Group is the cluster group this user belongs to.
+	// Evaluated against node default groups (when an inbound has empty groups)
+	// or overridden by explicit non-empty inbound groups.
+	Group string `json:"group,omitempty"`
 
 	// UpdatedAtUs is the version timestamp in microseconds for cluster sync.
 	// Zero means the user has never been cluster-synced.

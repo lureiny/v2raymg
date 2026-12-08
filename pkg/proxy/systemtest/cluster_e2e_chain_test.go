@@ -183,7 +183,7 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 
 	nodeA, nodeB, nodeC := c.ends[0], c.ends[1], c.ends[2]
 
-	// Configure Layer 1 node groups across the 3 nodes via HTTP API on nodeA.
+	// Configure default node groups across the 3 nodes via HTTP API on nodeA.
 	setNodeGroups := func(from *e2eServer, targetNode *e2eServer, groups []string) {
 		code, body, err := from.apiPut("/api/node/"+targetNode.name+"/groups", map[string]any{
 			"groups": groups,
@@ -213,10 +213,10 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	setNodeGroups(nodeA, nodeB, []string{"vip", "basic", "promo"})
 	setNodeGroups(nodeA, nodeC, []string{"sg"})
 
-	// Create 5 inbounds across the 3 nodes (issued from nodeA over real gRPC fan-out):
-	// - nodeA: xray direct (groups=[]) + xray chain (groups=["vip"]) -> backendA
+	// Create 6 inbounds across the 3 nodes (issued from nodeA over real gRPC fan-out):
+	// - nodeA: xray direct (groups=[]) + xray chain (groups=["vip"]) + xray special override (groups=["special"]) -> backendA
 	// - nodeB: mihomo direct (groups=[]) + mihomo chain (groups=["vip","home-b"]) -> backendB
-	// - nodeC: xray chain (groups=["sg","vip"]) -> backendC
+	// - nodeC: xray chain (groups=[], inherits nodeC.groups=["sg"]) -> backendC
 	fastAddSSWithPort := func(targetNode, tag, cont, inboundType, chainURI, remark string, groups []string, port int) {
 		payload := map[string]any{
 			"target":       targetNode,
@@ -251,13 +251,15 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	fastAddSSWithPort(nodeA.name, "a-xray-direct", "xray", "direct", "", "DirectA", nil, nodeADirectBackendPort)
 	fastAddSS(nodeA.name, "a-xray-chain", "xray", "chain",
 		fmt.Sprintf("socks5://userA:secretPassA@127.0.0.1:%d#ChainXrayA", backendA.Port()), "", []string{"vip"})
+	fastAddSS(nodeA.name, "a-xray-special", "xray", "chain",
+		fmt.Sprintf("socks5://userA:secretPassA@127.0.0.1:%d#SpecialXrayA", backendA.Port()), "", []string{"special"})
 
 	fastAddSS(nodeB.name, "b-mihomo-direct", "mihomo", "direct", "", "DirectB", nil)
 	fastAddSS(nodeB.name, "b-mihomo-chain", "mihomo", "chain",
 		fmt.Sprintf("socks5://userB:secretPassB@127.0.0.1:%d#ChainMihomoB", backendB.Port()), "", []string{"vip", "home-b"})
 
 	fastAddSS(nodeC.name, "c-xray-chain", "xray", "chain",
-		fmt.Sprintf("socks5://userC:secretPassC@127.0.0.1:%d#ChainXrayC", backendC.Port()), "", []string{"sg", "vip"})
+		fmt.Sprintf("socks5://userC:secretPassC@127.0.0.1:%d#ChainXrayC", backendC.Port()), "", nil)
 
 	// Negative checks on real cluster node (even with AllowLoopbackChainTarget=true):
 	// custom xray grpc_port, mihomo API port, and claimed local container inbound port must all be rejected!
@@ -300,14 +302,18 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		require.Contains(t, strings.ToLower(string(body)), "mihomo")
 	}
 
-	// Create 3 normal-role users with target="all" testing unified user.group L1 + L2 isolation:
-	// - carol: group="vip"   -> sees nodeA + nodeB (direct+chain), NOT nodeC (group="sg")
-	// - alice: group="basic" -> passes L1 on nodeA/nodeB (direct ONLY), fails L2 groups=["vip"]
-	// - dave:  group="sg"    -> sees ONLY nodeC c-xray-chain (L1 ["sg"] + L2 ["sg","vip"])
+	// Create 4 normal-role users with target="all" testing unified user.group access control:
+	// (non-empty inbound groups overrides node.groups; empty inbound groups inherits node.groups)
+	// - carol: group="vip"     -> sees nodeA + nodeB (direct+chain), NOT nodeC (inherits ["sg"])
+	// - alice: group="basic"   -> inherits node.groups on nodeA/nodeB (direct ONLY), excluded from groups=["vip"]
+	// - dave:  group="sg"      -> sees ONLY nodeC c-xray-chain (groups=[] inheriting nodeC.groups=["sg"])
+	// - eve:   group="special" -> NOT in any node.groups; sees ONLY nodeA a-xray-special (groups=["special"] override),
+	//                             while a-xray-direct (groups=[]) on nodeA remains hidden/inaccessible!
 	const (
 		carolUser, carolPass = "e2e-carol", "carol-pass-12345"
 		aliceUser, alicePass = "e2e-alice", "alice-pass-12345"
 		daveUser, davePass   = "e2e-dave", "dave-pass-12345"
+		eveUser, evePass     = "e2e-eve", "eve-pass-12345"
 	)
 	addClusterUser := func(username, password, group string) {
 		code, body, err := nodeA.apiPost("/api/user", map[string]any{
@@ -336,22 +342,24 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	addClusterUser(carolUser, carolPass, "vip")
 	addClusterUser(aliceUser, alicePass, "basic")
 	addClusterUser(daveUser, davePass, "sg")
+	addClusterUser(eveUser, evePass, "special")
 
 	// =========================================================================
 	// Phase 1: Aggregated /sub, /api/profile, and Admin Control Plane /api/inbounds
 	// =========================================================================
 
-	// Fetch subscriptions from Layer-1-ineligible access nodes (nodeC for carol/alice, nodeA for dave)
-	// to prove cross-node RPC subscription aggregation ignores the access node's own Layer 1 visibility.
+	// Fetch subscriptions from access nodes whose node.groups exclude the user
+	// to prove cross-node RPC subscription aggregation ignores the access node's own node.groups.
 	directAName := "🌿 SS_" + nodeA.name + "-DirectA"
 	directBName := "🌿 SS_" + nodeB.name + "-DirectB"
 	chainAName := "🌿 SS_ChainXrayA"
+	specialAName := "🌿 SS_SpecialXrayA"
 	chainBName := "🌿 SS_ChainMihomoB"
 	chainCName := "🌿 SS_ChainXrayC"
 	rebornAName := "🌿 SS_RebornXrayA"
 	rebornBName := "🌿 SS_RebornMihomoB"
 
-	var carolSubBySuffix, aliceSubBySuffix, daveSubBySuffix map[string]string
+	var carolSubBySuffix, aliceSubBySuffix, daveSubBySuffix, eveSubBySuffix map[string]string
 
 	eventually(t, "carol aggregated /sub from nodeC has 4 expected URIs", 20*time.Second, func() bool {
 		uris, err := nodeC.getRawSub(carolUser, carolPass)
@@ -392,18 +400,33 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		return true
 	})
 
+	eventually(t, "eve aggregated /sub from nodeC has 1 nodeA override chain URI only", 20*time.Second, func() bool {
+		uris, err := nodeC.getRawSub(eveUser, evePass)
+		if err != nil {
+			return false
+		}
+		m, ok := extractSuffixSetAndSSMap(t, uris, []string{specialAName})
+		if !ok {
+			return false
+		}
+		eveSubBySuffix = m
+		return true
+	})
+
 	require.Len(t, carolSubBySuffix, 4)
 	require.Len(t, aliceSubBySuffix, 2)
 	require.NotEmpty(t, aliceSubBySuffix[directAName])
 	require.NotEmpty(t, aliceSubBySuffix[directBName])
 	require.Len(t, daveSubBySuffix, 1)
+	require.Len(t, eveSubBySuffix, 1)
 
 	carolJWT := loginBearer(t, nodeA, carolUser, carolPass)
 	aliceJWT := loginBearer(t, nodeB, aliceUser, alicePass)
 	daveJWT := loginBearer(t, nodeC, daveUser, davePass)
+	eveJWT := loginBearer(t, nodeA, eveUser, evePass)
 
 	// Verify GET /api/profile (default target=all) for each user.
-	eventually(t, "carol /api/profile matches Layer1+Layer2 across all 3 nodes", 15*time.Second, func() bool {
+	eventually(t, "carol /api/profile matches unified group rules across all 3 nodes", 15*time.Second, func() bool {
 		prof := fetchProfileInbounds(t, nodeC, carolJWT)
 		aInbs := prof[nodeA.name]
 		bInbs := prof[nodeB.name]
@@ -430,7 +453,14 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 			len(prof[nodeC.name]) == 1 && prof[nodeC.name]["c-xray-chain"].Port > 0
 	})
 
-	// Admin Control Plane GET /api/inbounds?target=all (from nodeC) returns ALL 5 inbounds with redacted chain info.
+	eventually(t, "eve /api/profile sees ONLY nodeA a-xray-special (a-xray-direct excluded)", 15*time.Second, func() bool {
+		prof := fetchProfileInbounds(t, nodeC, eveJWT)
+		return len(prof[nodeA.name]) == 1 && prof[nodeA.name]["a-xray-special"].Port > 0 &&
+			len(prof[nodeB.name]) == 0 &&
+			len(prof[nodeC.name]) == 0
+	})
+
+	// Admin Control Plane GET /api/inbounds?target=all (from nodeC) returns ALL 6 inbounds with redacted chain info.
 	adminInbounds := fetchAdminInbounds(t, nodeC, "all", []string{
 		"secretPassA", "secretPassB", "secretPassC",
 		"userA", "userB", "userC",
@@ -449,6 +479,9 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	require.Equal(t, fmt.Sprintf("127.0.0.1:%d", backendB.Port()), adminInbounds[nodeB.name]["b-mihomo-chain"].ChainTarget)
 	require.Equal(t, []string{"home-b", "vip"}, adminInbounds[nodeB.name]["b-mihomo-chain"].Groups)
 
+	require.Equal(t, "chain", adminInbounds[nodeA.name]["a-xray-special"].InboundType)
+	require.Equal(t, []string{"special"}, adminInbounds[nodeA.name]["a-xray-special"].Groups)
+
 	require.Equal(t, "chain", adminInbounds[nodeC.name]["c-xray-chain"].InboundType)
 	require.Equal(t, "socks5", adminInbounds[nodeC.name]["c-xray-chain"].ChainProtocol)
 	require.Equal(t, fmt.Sprintf("127.0.0.1:%d", backendC.Port()), adminInbounds[nodeC.name]["c-xray-chain"].ChainTarget)
@@ -462,6 +495,7 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	carolDirectMihomoSocks := spawnMihomoSSClient(t, uniqueClientDir(t, tmpDir, "carol-direct-b"), mihomoBin, carolSubBySuffix[directBName])
 	carolChainMihomoSocks := spawnMihomoSSClient(t, uniqueClientDir(t, tmpDir, "carol-chain-b"), mihomoBin, carolSubBySuffix[chainBName])
 	daveChainXraySocks := spawnXraySSClient(t, uniqueClientDir(t, tmpDir, "dave-chain-c"), xrayBin, daveSubBySuffix[chainCName])
+	eveSpecialXraySocks := spawnXraySSClient(t, uniqueClientDir(t, tmpDir, "eve-special-a"), xrayBin, eveSubBySuffix[specialAName])
 
 	// 1. Direct Xray on nodeA must NOT hit backendA.
 	dialsBefore := backendA.DialCount()
@@ -509,6 +543,15 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	require.Equal(t, int64(0), backendC.AuthFailure())
 	require.Equal(t, dialsA, backendA.DialCount())
 	require.Equal(t, dialsB, backendB.DialCount())
+
+	// 5b. Eve Special Override Xray on nodeA MUST route through backendA ONLY even though "special" is not in nodeA.groups.
+	dialsA, dialsB, dialsC = backendA.DialCount(), backendB.DialCount(), backendC.DialCount()
+	got, err = sendEchoViaSocks5(eveSpecialXraySocks, "127.0.0.1", echoSrv.Port(), "cluster-special-a\n")
+	require.NoError(t, err)
+	require.Equal(t, "cluster-special-a\n", got)
+	require.Greater(t, backendA.DialCount(), dialsA)
+	require.Equal(t, dialsB, backendB.DialCount())
+	require.Equal(t, dialsC, backendC.DialCount())
 
 	// 6. Remote DNS zero-leak across both Xray (nodeA) and Mihomo (nodeB) chain inbounds.
 	sendRemoteDNSProbeViaSocks5(carolChainXraySocks, "xray-cluster.chain.invalid", 12345)
@@ -671,7 +714,7 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		return ok
 	})
 
-	// Now move alice back to "basic" ONLY on nodeC (a node where alice isn't even Layer-1 visible)
+	// Now move alice back to "basic" ONLY on nodeC (where alice has no visible inbounds)
 	// and verify heartbeat delta-sync propagates the group update to BOTH nodeA and nodeB and closes both ports.
 	code, body, err = nodeC.apiPut("/api/user", map[string]any{
 		"target": nodeC.name,
@@ -689,7 +732,8 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 			!isPortOpen(fmt.Sprintf("127.0.0.1:%d", hbAlicePortB))
 	})
 
-	// Dynamic Layer 1 node-group switch on nodeC: add "vip" so carol gains c-xray-chain.
+	// Dynamic node.groups switch on nodeC (c-xray-chain has groups=[] inheriting nodeC.groups):
+	// add "vip" so carol gains c-xray-chain.
 	setNodeGroups(nodeA, nodeC, []string{"sg", "vip"})
 
 	var carolExpandedSub map[string]string
@@ -747,6 +791,90 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "dave-still-alive\n", got)
 	require.Greater(t, backendC.DialCount(), dialsC)
+
+	// Switching nodeC groups away from "sg" revokes groups=[] inbound (dave loses c-xray-chain).
+	setNodeGroups(nodeA, nodeC, []string{"other-only"})
+	eventually(t, "dave /sub empties when nodeC groups excludes sg", 20*time.Second, func() bool {
+		uris, err := nodeA.getRawSub(daveUser, davePass)
+		return err == nil && len(uris) == 0
+	})
+	eventually(t, "dave /api/profile removes c-xray-chain when nodeC groups excludes sg", 15*time.Second, func() bool {
+		prof := fetchProfileInbounds(t, nodeA, daveJWT)
+		_, stillHas := prof[nodeC.name]["c-xray-chain"]
+		return !stillHas
+	})
+
+	// Restore nodeC groups to ["sg"] and confirm dave regains access with working 2-hop traffic.
+	setNodeGroups(nodeA, nodeC, []string{"sg"})
+	var daveRecoveredSub map[string]string
+	eventually(t, "dave /sub recovers ChainXrayC after nodeC groups restored to sg", 20*time.Second, func() bool {
+		uris, err := nodeA.getRawSub(daveUser, davePass)
+		if err != nil {
+			return false
+		}
+		m, ok := extractSuffixSetAndSSMap(t, uris, []string{chainCName})
+		if !ok {
+			return false
+		}
+		daveRecoveredSub = m
+		return true
+	})
+	eventually(t, "dave /api/profile recovers c-xray-chain after nodeC groups restored to sg", 15*time.Second, func() bool {
+		prof := fetchProfileInbounds(t, nodeA, daveJWT)
+		p := prof[nodeC.name]["c-xray-chain"].Port
+		return p > 0 && isPortOpen(fmt.Sprintf("127.0.0.1:%d", p))
+	})
+	daveRecoveredSocks := spawnXraySSClient(t, uniqueClientDir(t, tmpDir, "dave-recovered-c"), xrayBin, daveRecoveredSub[chainCName])
+	dialsC = backendC.DialCount()
+	got, err = sendEchoViaSocks5(daveRecoveredSocks, "127.0.0.1", echoSrv.Port(), "dave-recovered\n")
+	require.NoError(t, err)
+	require.Equal(t, "dave-recovered\n", got)
+	require.Greater(t, backendC.DialCount(), dialsC)
+
+	// Dynamic PUT /api/inbounds/groups override revocation + restoration on nodeA a-xray-special.
+	code, body, err = nodeC.apiPut("/api/inbounds/groups", map[string]any{
+		"target":    nodeA.name,
+		"container": "xray",
+		"name":      "a-xray-special",
+		"groups":    []string{"special-paused"},
+	})
+	requireOK(t, "PUT /api/inbounds/groups revoke special override", code, body, err)
+	eventually(t, "eve /sub empties when a-xray-special removes special", 20*time.Second, func() bool {
+		uris, err := nodeC.getRawSub(eveUser, evePass)
+		return err == nil && len(uris) == 0
+	})
+	code, body, err = nodeC.apiPut("/api/inbounds/groups", map[string]any{
+		"target":    nodeA.name,
+		"container": "xray",
+		"name":      "a-xray-special",
+		"groups":    []string{"special"},
+	})
+	requireOK(t, "PUT /api/inbounds/groups restore special override", code, body, err)
+	var eveRestoredSub map[string]string
+	eventually(t, "eve /sub recovers SpecialXrayA after override restored", 20*time.Second, func() bool {
+		uris, err := nodeC.getRawSub(eveUser, evePass)
+		if err != nil {
+			return false
+		}
+		m, ok := extractSuffixSetAndSSMap(t, uris, []string{specialAName})
+		if !ok {
+			return false
+		}
+		eveRestoredSub = m
+		return true
+	})
+	eventually(t, "eve /api/profile restores a-xray-special (a-xray-direct still excluded)", 15*time.Second, func() bool {
+		prof := fetchProfileInbounds(t, nodeC, eveJWT)
+		p := prof[nodeA.name]["a-xray-special"].Port
+		return len(prof[nodeA.name]) == 1 && p > 0 && isPortOpen(fmt.Sprintf("127.0.0.1:%d", p)) &&
+			len(prof[nodeB.name]) == 0 && len(prof[nodeC.name]) == 0
+	})
+	eveRestoredSocks := spawnXraySSClient(t, uniqueClientDir(t, tmpDir, "eve-restored-a"), xrayBin, eveRestoredSub[specialAName])
+	dialsA = backendA.DialCount()
+	got, err = sendEchoViaSocks5(eveRestoredSocks, "127.0.0.1", echoSrv.Port(), "eve-restored-a\n")
+	require.NoError(t, err)
+	require.Equal(t, "eve-restored-a\n", got)
+	require.Greater(t, backendA.DialCount(), dialsA)
 
 	// Persistent connections opened BEFORE Phase 3 must still echo without interruption (zero restart).
 	for idx, conn := range []io.ReadWriter{persistA, persistB} {
