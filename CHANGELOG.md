@@ -4,6 +4,32 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-08 — v2.13.1 Inbound 覆盖 Node 分组、集群空节点分组严格 Fail-Closed 与内部 `Group` 命名统一
+
+本次版本在不改动任何外部 HTTP / MCP / CLI / gRPC 接口结构的前提下，将同节点的分组权限判定从“Node 组 ∩ Inbound 组”调整为更灵活的 **Inbound `groups` 覆盖 Node 默认分组** 模型，并彻底关闭集群模式下空 `node.groups` 的 fail-open 遗留分支，同时将领域模型命名统一为 `Group`。
+
+### Highlights
+
+#### 1. Inbound `groups` 覆盖 Node 默认分组（零接口变更）
+- **核心求值逻辑收口**（`pkg/proxy/usermanager/usermanager.go`）：
+  - **非空 `inbound.groups`**：直接以 `inbound.groups` 判定 `user.group ∈ inbound.groups`（覆盖节点默认分组），管理员可将单条 Inbound 单独开放给某分组用户而无需把该组加到 `node.groups`，也不会放开同节点其他 Inbound
+  - **空 `inbound.groups`（`[]`）**：继承 `node.groups` 默认可见性（单机模式放行活跃用户，集群模式要求 `user.group ∈ node.groups`）
+- **移除全栈节点级提前短路，收敛至 per-inbound 门控**：
+  - `xray` / `mihomo` / `hysteria` / `snell` 四容器对账与 `XrayInbound.ListUsers()` 改用 `ListAllUsers()` 枚举活跃用户，并逐入站执行 `CanUserAccessInbound`（修复 `XrayInbound.ListUsers()` 潜在旧端口映射残留）
+  - `GetSubscription`（`subscription/manager.go`）、`GetProfile`（`end_node_user.go`）、`AuthHysteria2`（含 `ContainerMgr == nil` 节点组兜底）与 `ListUsersWithPasswd()` 统一交由 per-inbound 规则判定，保证通过 `inbound.groups` 覆盖授权的用户可正常获取订阅、Profile、鉴权并隔离同节点其他入站
+  - `BandwidthStatsCollector.DrainStats`（`bandwidth_stats_collector.go`）枚举活跃用户以完整采集覆盖访问用户的增量流量，同时抑制无关用户的 0 流量噪点；`copyUserBetweenNodes` 改用 `GetUsersReq{IncludeAll: true}` 避免遗漏覆盖访问用户或空 `node.groups` 节点上的活跃用户
+
+#### 2. 集群模式空 `node.groups` 严格 Fail-Closed
+- **关闭遗留空节点组 fail-open**：集群同步模式下，`isUserVisibleLocked` 与 `canUserAccessInboundLocked` 在 `len(cachedNodeGroups) == 0` 时严格返回 `false`（不再对未单独配组的 Inbound 放行全部用户），`makeGroupSet` 同步裁剪空白并过滤空项；若 `inbound.groups` 非空且命中 `user.group` 仍可独立覆盖放行
+
+#### 3. 内部 `Group` 命名统一（兼容存量 SQLite）
+- 将 `contracts.UserSpec.TargetGroup`（`json:"target_group,omitempty"`）与 `AddUserRequest.TargetGroup` 统一重命名为 **`Group`**（`json:"group,omitempty"`），同步更新 `sync/hash.go`、`user_store.go`、`rpc/server`、文档及 HTTP/MCP/CLI 描述文本
+- **向后兼容零迁移**：保留 SQLite 既有列名 `users.target_group` 与 `inbounds.access_tags`，`pkg/store/migrations/` 无任何表结构变更
+
+### ⚠️ 升级注意
+- **外部 API 完全兼容**：HTTP / MCP / CLI / Proto 请求与响应结构保持不变，仅语义上使非空 `inbound.groups` 优先覆盖 `node.groups`
+- **集群节点配置检查**：由于集群模式下空 `node.groups` 现已严格 Fail-Closed，若某节点上存在未配置 `groups`（`[]`）的入站，需确认节点 `local_node_groups` 已配置有效分组（默认会在首次启动时自动播种 `default_group`）；如节点刻意不放开默认组、仅暴露指定 `groups` 的入站，则保持 `node.groups=[]` 并为目标入站显式设置 `groups` 即可
+
 ## 2026-12-07 — v2.13.0 统一 `user.group` 两级访问控制与 L1 空分组 Fail-Closed
 
 本次版本加固 Layer 1 空分组 Fail-Closed 不变量并重构两级访问控制模型：统一使用 `UserSpec.TargetGroup`（API `"group"`）同时参与 Node 级（L1）与 Inbound 级（L2）访问判定，彻底移除独立的 `user.inbound_tags`，并将 Inbound 的 `access_tags` 全链路重命名为 `groups`。
