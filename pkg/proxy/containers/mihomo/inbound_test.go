@@ -20,11 +20,11 @@ import (
 func newTestUserManager(t *testing.T) (*usermanager.UserManager, *forward.DefaultForwardManager) {
 	t.Helper()
 	fwdMgr, err := forward.NewDefaultForwardManager(forward.PortAllocatorConfig{
-	// Port window deliberately BELOW the Linux ephemeral range (32768-60999).
-	// PortAllocator does not ask the OS whether a port is free, so a pool that
-	// overlaps the ephemeral range collides with outbound connections made by
-	// other tests running in parallel — that was a real CI flake. AddRule now
-	// retries past a collision, but tests should not depend on that.
+		// Port window deliberately BELOW the Linux ephemeral range (32768-60999).
+		// PortAllocator does not ask the OS whether a port is free, so a pool that
+		// overlaps the ephemeral range collides with outbound connections made by
+		// other tests running in parallel — that was a real CI flake. AddRule now
+		// retries past a collision, but tests should not depend on that.
 		MinPort: 23000,
 		MaxPort: 23999,
 	})
@@ -476,4 +476,217 @@ func TestMihomoInbound_NoUserManager(t *testing.T) {
 	if err := inb.ReleaseAllUserPorts(); err != nil {
 		t.Errorf("ReleaseAllUserPorts should no-op when userMgr is nil, got: %v", err)
 	}
+}
+
+func TestMihomo_RejectsUnsupportedTransportsBeforePersisting(t *testing.T) {
+	t.Run("FromProtocolParams rejects unsupported transports per protocol", func(t *testing.T) {
+		cases := []struct {
+			name      string
+			protocol  contracts.Protocol
+			transport contracts.Transport
+			buildPP   func(contracts.Transport) *protocolparams.ProtocolParams
+		}{
+			{
+				name:      "vless httpupgrade",
+				protocol:  contracts.ProtocolVLess,
+				transport: contracts.TransportHTTPUpgrade,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "vless-httpupgrade",
+						Protocol:  contracts.ProtocolVLess,
+						Port:      26001,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						VLESS:     &protocolparams.VLESSParams{UUID: "u1"},
+					}
+				},
+			},
+			{
+				name:      "vless h2",
+				protocol:  contracts.ProtocolVLess,
+				transport: "h2",
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "vless-h2",
+						Protocol:  contracts.ProtocolVLess,
+						Port:      26002,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						VLESS:     &protocolparams.VLESSParams{UUID: "u1"},
+					}
+				},
+			},
+			{
+				name:      "vmess httpupgrade",
+				protocol:  contracts.ProtocolVMess,
+				transport: contracts.TransportHTTPUpgrade,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "vmess-httpupgrade",
+						Protocol:  contracts.ProtocolVMess,
+						Port:      26003,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						VMess:     &protocolparams.VMessParams{UUID: "u1"},
+					}
+				},
+			},
+			{
+				name:      "vmess xhttp",
+				protocol:  contracts.ProtocolVMess,
+				transport: contracts.TransportXHTTP,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "vmess-xhttp",
+						Protocol:  contracts.ProtocolVMess,
+						Port:      26004,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						VMess:     &protocolparams.VMessParams{UUID: "u1"},
+					}
+				},
+			},
+			{
+				name:      "vmess splithttp",
+				protocol:  contracts.ProtocolVMess,
+				transport: contracts.TransportSplitHTTP,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "vmess-splithttp",
+						Protocol:  contracts.ProtocolVMess,
+						Port:      26005,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						VMess:     &protocolparams.VMessParams{UUID: "u1"},
+					}
+				},
+			},
+			{
+				name:      "vmess h2",
+				protocol:  contracts.ProtocolVMess,
+				transport: "h2",
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "vmess-h2",
+						Protocol:  contracts.ProtocolVMess,
+						Port:      26006,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						VMess:     &protocolparams.VMessParams{UUID: "u1"},
+					}
+				},
+			},
+			{
+				name:      "trojan httpupgrade",
+				protocol:  contracts.ProtocolTrojan,
+				transport: contracts.TransportHTTPUpgrade,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "trojan-httpupgrade",
+						Protocol:  contracts.ProtocolTrojan,
+						Port:      26007,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						Security:  &protocolparams.SecuritySpec{Kind: contracts.SecurityTLS, TLS: &protocolparams.TLSSpec{}},
+						Trojan:    &protocolparams.TrojanParams{Password: "pw"},
+					}
+				},
+			},
+			{
+				name:      "trojan xhttp",
+				protocol:  contracts.ProtocolTrojan,
+				transport: contracts.TransportXHTTP,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "trojan-xhttp",
+						Protocol:  contracts.ProtocolTrojan,
+						Port:      26008,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						Security:  &protocolparams.SecuritySpec{Kind: contracts.SecurityTLS, TLS: &protocolparams.TLSSpec{}},
+						Trojan:    &protocolparams.TrojanParams{Password: "pw"},
+					}
+				},
+			},
+			{
+				name:      "trojan splithttp",
+				protocol:  contracts.ProtocolTrojan,
+				transport: contracts.TransportSplitHTTP,
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "trojan-splithttp",
+						Protocol:  contracts.ProtocolTrojan,
+						Port:      26009,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						Security:  &protocolparams.SecuritySpec{Kind: contracts.SecurityTLS, TLS: &protocolparams.TLSSpec{}},
+						Trojan:    &protocolparams.TrojanParams{Password: "pw"},
+					}
+				},
+			},
+			{
+				name:      "trojan h2",
+				protocol:  contracts.ProtocolTrojan,
+				transport: "h2",
+				buildPP: func(tr contracts.Transport) *protocolparams.ProtocolParams {
+					return &protocolparams.ProtocolParams{
+						Tag:       "trojan-h2",
+						Protocol:  contracts.ProtocolTrojan,
+						Port:      26010,
+						Transport: &protocolparams.TransportSpec{Kind: tr},
+						Security:  &protocolparams.SecuritySpec{Kind: contracts.SecurityTLS, TLS: &protocolparams.TLSSpec{}},
+						Trojan:    &protocolparams.TrojanParams{Password: "pw"},
+					}
+				},
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := FromProtocolParams(tc.buildPP(tc.transport))
+				if !errors.Is(err, ErrProtocolNotSupported) {
+					t.Fatalf("FromProtocolParams err = %v, want wrapping ErrProtocolNotSupported", err)
+				}
+				wantMsg := string(tc.protocol) + " transport=" + string(tc.transport) + " not supported by mihomo listener"
+				if !strings.Contains(err.Error(), wantMsg) {
+					t.Errorf("err = %q, want containing %q", err.Error(), wantMsg)
+				}
+			})
+		}
+	})
+
+	t.Run("FastAddInbound rejects unsupported transports without persisting or leaking ports", func(t *testing.T) {
+		c, fm := newClaimingContainer(t, 26100, 26199)
+		cases := []struct {
+			tag    string
+			params map[string]any
+		}{
+			{"vless-up", map[string]any{"protocol": "vless", "port": uint32(26101), "uuid": "u1", "transport": "httpupgrade"}},
+			{"vless-h2", map[string]any{"protocol": "vless", "port": uint32(26102), "uuid": "u1", "transport": "h2"}},
+			{"vmess-up", map[string]any{"protocol": "vmess", "port": uint32(26103), "uuid": "u1", "transport": "httpupgrade"}},
+			{"vmess-xh", map[string]any{"protocol": "vmess", "port": uint32(26104), "uuid": "u1", "transport": "xhttp"}},
+			{"vmess-sh", map[string]any{"protocol": "vmess", "port": uint32(26105), "uuid": "u1", "transport": "splithttp"}},
+			{"vmess-h2", map[string]any{"protocol": "vmess", "port": uint32(26106), "uuid": "u1", "transport": "h2"}},
+			{"trojan-up", map[string]any{"protocol": "trojan", "port": uint32(26107), "password": "pw", "transport": "httpupgrade"}},
+			{"trojan-xh", map[string]any{"protocol": "trojan", "port": uint32(26108), "password": "pw", "transport": "xhttp"}},
+			{"trojan-sh", map[string]any{"protocol": "trojan", "port": uint32(26109), "password": "pw", "transport": "splithttp"}},
+			{"trojan-h2", map[string]any{"protocol": "trojan", "port": uint32(26110), "password": "pw", "transport": "h2"}},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.tag, func(t *testing.T) {
+				err := c.FastAddInbound(tc.tag, tc.params)
+				if !errors.Is(err, ErrProtocolNotSupported) {
+					t.Fatalf("FastAddInbound(%s) err = %v, want wrapping ErrProtocolNotSupported", tc.tag, err)
+				}
+				if _, getErr := c.GetInboundConfig(tc.tag); getErr == nil {
+					t.Errorf("rejected inbound %q must not be registered", tc.tag)
+				}
+				port := tc.params["port"].(uint32)
+				if allocErr := fm.AllocateSpecificPort(port); allocErr != nil {
+					t.Errorf("port %d leaked after failed FastAddInbound: %v", port, allocErr)
+				}
+				fm.ReleasePort(port)
+			})
+		}
+
+		records, err := c.storeMgr.InboundStore().Load()
+		if err != nil {
+			t.Fatalf("InboundStore.Load: %v", err)
+		}
+		if len(records) != 0 {
+			t.Fatalf("expected 0 persisted records after rejected FastAddInbound calls, got %d", len(records))
+		}
+	})
 }

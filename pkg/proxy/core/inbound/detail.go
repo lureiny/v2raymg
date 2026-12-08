@@ -379,6 +379,7 @@ func stringFromMap(m map[string]any, key string) string {
 type sanitizeContext struct {
 	inEntry        bool
 	inCert         bool
+	inECH          bool
 	inQuicSettings bool
 	inKcpSettings  bool
 	inSettings     bool
@@ -390,7 +391,7 @@ func sanitizeMapForMCP(m map[string]any, ctx sanitizeContext) map[string]any {
 	var hasCertField, hasUserField, hasPassField bool
 	for k := range m {
 		switch normalizeSecretKey(k) {
-		case "certificate", "certificatefile":
+		case "certificate", "certificatefile", "certificatepath":
 			hasCertField = true
 		case "user", "username":
 			hasUserField = true
@@ -407,7 +408,7 @@ func sanitizeMapForMCP(m map[string]any, ctx sanitizeContext) map[string]any {
 		norm := normalizeSecretKey(k)
 		if isSensitiveCredentialKey(norm) ||
 			(ctx.inEntry && norm == "id") ||
-			((certCtx || ctx.inQuicSettings) && norm == "key") ||
+			((certCtx || ctx.inQuicSettings || ctx.inECH) && norm == "key") ||
 			((ctx.inKcpSettings || ctx.inExtensions) && norm == "seed") ||
 			(accountCtx && norm == "pass") {
 			if isEmptyJSONValue(v) {
@@ -439,12 +440,22 @@ func sanitizeMapForMCP(m map[string]any, ctx sanitizeContext) map[string]any {
 				out[k] = cloneJSONValue(v)
 			}
 			continue
-		case "certificates":
+		case "certificates", "tls", "tlssettings":
 			switch typed := v.(type) {
 			case []any:
 				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inCert: true, inExtensions: ctx.inExtensions}, false)
 			case map[string]any:
 				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inCert: true, inExtensions: ctx.inExtensions})
+			default:
+				out[k] = cloneJSONValue(v)
+			}
+			continue
+		case "ech":
+			switch typed := v.(type) {
+			case map[string]any:
+				out[k] = sanitizeMapForMCP(typed, sanitizeContext{inECH: true, inExtensions: ctx.inExtensions})
+			case []any:
+				out[k] = sanitizeSliceForMCP(typed, sanitizeContext{inECH: true, inExtensions: ctx.inExtensions}, false)
 			default:
 				out[k] = cloneJSONValue(v)
 			}
@@ -593,6 +604,7 @@ func normalizeSecretKey(key string) string {
 func isSensitiveCredentialKey(normalizedKey string) bool {
 	switch normalizedKey {
 	case "password",
+		"passwd",
 		"psk",
 		"privatekey",
 		"realityprivatekey",

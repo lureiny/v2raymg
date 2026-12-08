@@ -162,8 +162,12 @@ func TestInboundGetHandler_ContainerValidation(t *testing.T) {
 			query: "src_tag=my-inbound&container=hysteria2",
 		},
 		{
-			name:  "future container=singbox — accepted (no whitelist)",
+			name:  "container=singbox — accepted",
 			query: "container=singbox",
+		},
+		{
+			name:  "container=sing-box alias — accepted",
+			query: "container=sing-box",
 		},
 	}
 

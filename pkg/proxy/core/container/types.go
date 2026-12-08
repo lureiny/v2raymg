@@ -13,4 +13,5 @@ const (
 	ContainerV2ray    ContainerType = contracts.ContainerV2ray
 	ContainerHysteria ContainerType = contracts.ContainerHysteria
 	ContainerSnell    ContainerType = contracts.ContainerSnell
+	ContainerSingbox  ContainerType = contracts.ContainerSingbox
 )

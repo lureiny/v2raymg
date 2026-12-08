@@ -26,7 +26,7 @@ const rotateInboundPortHelp = `/api/rotateInboundPort
 type RotateInboundPortReq struct {
 	Target    string `json:"target,omitempty"    form:"target"    jsonschema:"Target cluster node name or node_id (defaults to local node)."`
 	Username  string `json:"username,omitempty"  form:"username"  jsonschema:"Target username (required for X-Token callers; optional for admin JWT; normal JWT may only operate on self)."`
-	Container string `json:"container"           form:"container" jsonschema:"Proxy container name, such as 'xray', 'hysteria', 'snell', or 'mihomo'."`
+	Container string `json:"container"           form:"container" jsonschema:"Proxy container name, such as 'xray', 'mihomo', 'singbox', 'hysteria', or 'snell'."`
 	Inbound   string `json:"inbound"             form:"inbound"   jsonschema:"Inbound tag within the container whose forward port will be rotated."`
 	Port      uint32 `json:"port,omitempty"      form:"port"      jsonschema:"Preferred new port (0 for random allocation, >0 for a specific port)."`
 }

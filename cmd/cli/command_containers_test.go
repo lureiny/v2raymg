@@ -306,6 +306,9 @@ func TestCLI_InitPromptAndRegister_ContainerCommands(t *testing.T) {
 	if sugs, err := GetSuggest(getInbH, "GetInbound -container mi"); err != nil || len(sugs) != 1 || sugs[0].Text != "mihomo" {
 		t.Fatalf("unexpected GetSuggest for GetInbound -container: %+v, err=%v", sugs, err)
 	}
+	if sugs, err := GetSuggest(getInbH, "GetInbound -container sin"); err != nil || len(sugs) != 1 || sugs[0].Text != "singbox" {
+		t.Fatalf("unexpected singbox GetSuggest for GetInbound -container: %+v, err=%v", sugs, err)
+	}
 
 	listH := prompt.NewHandlerInfo("ListContainers", listContainers,
 		prompt.WithSuggests([]prompt.Suggest{
@@ -390,5 +393,8 @@ func TestCLI_InitPromptAndRegister_ContainerCommands(t *testing.T) {
 	}
 	if sugs, err := GetSuggest(setH, "SetContainerEnabled -container hy"); err != nil || len(sugs) != 1 || sugs[0].Text != "hysteria" {
 		t.Fatalf("expected hysteria suggestion, got %+v, err=%v", sugs, err)
+	}
+	if sugs, err := GetSuggest(setH, "SetContainerEnabled -container sin"); err != nil || len(sugs) != 1 || sugs[0].Text != "singbox" {
+		t.Fatalf("expected singbox suggestion, got %+v, err=%v", sugs, err)
 	}
 }

@@ -407,6 +407,9 @@ func TestFastAddInboundEndpoint_HTTP(t *testing.T) {
 			{"hysteria2 without transport reaches 502", `{"protocol":"hysteria2","container":"mihomo"}`, http.StatusBadGateway, "no available node"},
 			{"tuic with quic transport alias reaches 502", `{"protocol":"tuic","transport":"quic","container":"mihomo"}`, http.StatusBadGateway, "no available node"},
 			{"anytls with tcp transport alias reaches 502", `{"protocol":"anytls","transport":"tcp","container":"mihomo"}`, http.StatusBadGateway, "no available node"},
+			{"hysteria2 on singbox reaches 502", `{"protocol":"hysteria2","container":"singbox"}`, http.StatusBadGateway, "no available node"},
+			{"tuic on sing-box alias reaches 502", `{"protocol":"tuic","transport":"quic","container":"sing-box"}`, http.StatusBadGateway, "no available node"},
+			{"anytls on singbox reaches 502", `{"protocol":"anytls","transport":"tcp","container":"singbox"}`, http.StatusBadGateway, "no available node"},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {

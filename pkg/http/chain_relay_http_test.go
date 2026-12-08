@@ -203,9 +203,21 @@ func TestFastAddInbound_ChainTargetValidation(t *testing.T) {
 		},
 		{
 			name:       "unsupported chain_target.container",
-			body:       `{"chain_target":{"node":"id-b1","container":"singbox","inbound":"in1"}}`,
+			body:       `{"chain_target":{"node":"id-b1","container":"unknown","inbound":"in1"}}`,
 			wantStatus: http.StatusBadRequest,
 			wantSub:    "unsupported chain_target.container",
+		},
+		{
+			name:       "chain_target.container singbox passes validation",
+			body:       `{"target":"node-a","chain_target":{"node":"ghost-node","container":"singbox","inbound":"in1"}}`,
+			wantStatus: http.StatusBadGateway,
+			wantSub:    "no available exit node",
+		},
+		{
+			name:       "chain_target.container sing-box normalizes and passes validation",
+			body:       `{"target":"node-a","chain_target":{"node":"ghost-node","container":"sing-box","inbound":"in1"}}`,
+			wantStatus: http.StatusBadGateway,
+			wantSub:    "no available exit node",
 		},
 		{
 			name:       "missing chain_target.inbound",
@@ -317,6 +329,57 @@ func TestFastAddInbound_ChainTargetOrchestrationRollbackAndNoSecretLeak(t *testi
 		}
 		if fastReq.GetChainRef() == nil || fastReq.GetChainRef().GetRelayId() != "relay-auto-1" || fastReq.GetChainRef().GetExitContainer() != "hysteria" {
 			t.Fatalf("unexpected FastAddInboundReq.ChainRef: %+v", fastReq.GetChainRef())
+		}
+	})
+
+	t.Run("singbox and sing-box chain_target.container normalize to singbox end-to-end", func(t *testing.T) {
+		for _, rawExitContainer := range []string{"singbox", "sing-box"} {
+			t.Run(rawExitContainer, func(t *testing.T) {
+				rpcA := &chainRelayHTTPMockRPC{}
+				rpcB := &chainRelayHTTPMockRPC{}
+				nodeA := startChainRelayHTTPNode(t, "node-a", "id-a", clusterToken, rpcA)
+				nodeB := startChainRelayHTTPNode(t, "node-b", "id-b", clusterToken, rpcB)
+				s, ts := setupChainHTTPServer(t, clusterToken, nodeA, nodeB)
+
+				body := fmt.Sprintf(`{"target":"node-a","container":"singbox","protocol":"vless","security":"reality","reality_target":"www.microsoft.com:443","chain_target":{"node":"node-b","container":%q,"inbound":"sb-direct"}}`, rawExitContainer)
+				req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/inbound/fast", strings.NewReader(body))
+				req.Header.Set("X-Token", s.token)
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("POST /api/inbound/fast: %v", err)
+				}
+				var buf bytes.Buffer
+				_, _ = buf.ReadFrom(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					t.Fatalf("status=%d body=%s", resp.StatusCode, buf.String())
+				}
+
+				var out map[string]any
+				if err := json.Unmarshal(buf.Bytes(), &out); err != nil {
+					t.Fatalf("unmarshal response: %v", err)
+				}
+				refMap, ok := out["chain_ref"].(map[string]any)
+				if !ok || refMap["exit_container"] != "singbox" {
+					t.Fatalf("expected normalized exit_container=singbox, got %+v", out)
+				}
+
+				rpcB.mu.Lock()
+				if len(rpcB.provReqs) != 1 || rpcB.provReqs[0].GetContainer() != "singbox" {
+					rpcB.mu.Unlock()
+					t.Fatalf("expected ProvisionChainRelay container=singbox, got %+v", rpcB.provReqs)
+				}
+				rpcB.mu.Unlock()
+
+				rpcA.mu.Lock()
+				if len(rpcA.fastReqs) != 1 || rpcA.fastReqs[0].GetContainerType() != "singbox" ||
+					rpcA.fastReqs[0].GetChainRef().GetExitContainer() != "singbox" {
+					rpcA.mu.Unlock()
+					t.Fatalf("expected FastAddInbound container=singbox and exit_container=singbox, got %+v", rpcA.fastReqs)
+				}
+				rpcA.mu.Unlock()
+			})
 		}
 	})
 

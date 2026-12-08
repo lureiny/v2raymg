@@ -674,6 +674,18 @@ func (i *MihomoInbound) validateSS() error {
 	return nil
 }
 
+func validateMihomoTransport(proto contracts.Protocol, t *protocolparams.TransportSpec, unsupported ...contracts.Transport) error {
+	if t == nil {
+		return nil
+	}
+	for _, bad := range unsupported {
+		if t.Kind == bad {
+			return fmt.Errorf("%w: %s transport=%s not supported by mihomo listener", ErrProtocolNotSupported, proto, t.Kind)
+		}
+	}
+	return nil
+}
+
 // validateTrojan dispatches between the Phase 3 ProtocolParams path and the
 // legacy SharedCred path. Legacy records may omit certs (mihomo runtime will
 // reject such listeners); the structured path keeps the same pair-check while
@@ -682,6 +694,16 @@ func (i *MihomoInbound) validateTrojan() error {
 	if i.ProtocolParams != nil && i.ProtocolParams.Trojan != nil {
 		if i.ProtocolParams.Trojan.Password == "" {
 			return fmt.Errorf("%w: trojan requires password", ErrMissingCredential)
+		}
+		if err := validateMihomoTransport(
+			contracts.ProtocolTrojan,
+			i.ProtocolParams.Transport,
+			contracts.TransportHTTPUpgrade,
+			contracts.TransportXHTTP,
+			contracts.TransportSplitHTTP,
+			"h2",
+		); err != nil {
+			return err
 		}
 		if i.ProtocolParams.Security == nil {
 			return fmt.Errorf("%w: trojan requires tls or reality security", ErrMissingCredential)
@@ -729,6 +751,16 @@ func (i *MihomoInbound) validateVMess() error {
 		if i.ProtocolParams.VMess.UUID == "" {
 			return fmt.Errorf("%w: vmess requires uuid", ErrMissingCredential)
 		}
+		if err := validateMihomoTransport(
+			contracts.ProtocolVMess,
+			i.ProtocolParams.Transport,
+			contracts.TransportHTTPUpgrade,
+			contracts.TransportXHTTP,
+			contracts.TransportSplitHTTP,
+			"h2",
+		); err != nil {
+			return err
+		}
 		if sec := i.ProtocolParams.Security; sec != nil {
 			switch sec.Kind {
 			case contracts.SecurityTLS:
@@ -769,6 +801,14 @@ func (i *MihomoInbound) validateVLESS() error {
 	}
 	if i.ProtocolParams.VLESS.UUID == "" {
 		return fmt.Errorf("%w: vless requires uuid", ErrMissingCredential)
+	}
+	if err := validateMihomoTransport(
+		contracts.ProtocolVLess,
+		i.ProtocolParams.Transport,
+		contracts.TransportHTTPUpgrade,
+		"h2",
+	); err != nil {
+		return err
 	}
 	if sec := i.ProtocolParams.Security; sec != nil {
 		switch sec.Kind {

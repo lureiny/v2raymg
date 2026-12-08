@@ -254,6 +254,12 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 	if sugs, err := GetSuggest(fastH, "FastAddInbound -chain_container hy"); err != nil || len(sugs) != 1 || sugs[0].Text != "hysteria" {
 		t.Fatalf("expected hysteria suggestion for -chain_container, got %+v, err=%v", sugs, err)
 	}
+	if sugs, err := GetSuggest(fastH, "FastAddInbound -chain_container sin"); err != nil || len(sugs) != 1 || sugs[0].Text != "singbox" {
+		t.Fatalf("expected singbox suggestion for -chain_container, got %+v, err=%v", sugs, err)
+	}
+	if sugs, err := GetSuggest(fastH, "FastAddInbound -container sin"); err != nil || len(sugs) != 1 || sugs[0].Text != "singbox" {
+		t.Fatalf("expected singbox suggestion for -container, got %+v, err=%v", sugs, err)
+	}
 	if sugs, err := GetSuggest(fastH, "FastAddInbound -chain_node exit-node -chain_container hysteria -chain_inbound hy"); err != nil || len(sugs) != 1 || sugs[0].Text != "hysteria-default" {
 		t.Fatalf("expected hysteria-default suggestion for -chain_inbound, got %+v, err=%v", sugs, err)
 	}

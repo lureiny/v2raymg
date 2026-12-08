@@ -1095,3 +1095,493 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 		t.Errorf("expected nil ChainRef on direct inbound, got %+v", dDirect.ChainRef)
 	}
 }
+
+func TestSingboxDetail_HTTPVerbatimAndMCPRedactionAcrossProtocols(t *testing.T) {
+	type singboxCase struct {
+		name           string
+		tag            string
+		protocol       contracts.Protocol
+		port           uint32
+		transport      contracts.Transport
+		security       contracts.Security
+		extensions     map[string]any
+		native         string
+		secrets        []string
+		preserved      []string
+		verifyRedacted func(t *testing.T, parsed map[string]any)
+	}
+
+	cases := []singboxCase{
+		{
+			name:      "vless reality",
+			tag:       "sb-vless-reality",
+			protocol:  contracts.ProtocolVLess,
+			port:      10443,
+			transport: contracts.TransportTCP,
+			security:  contracts.SecurityReality,
+			extensions: map[string]any{
+				"reality_private_key": "SB-EXT-REALITY-PRIV",
+				"reality_public_key":  "SB-EXT-REALITY-PUB-KEEP",
+			},
+			native: `{
+				"type": "vless",
+				"tag": "sb-vless-reality",
+				"listen": "0.0.0.0",
+				"listen_port": 10443,
+				"users": [
+					{"name": "alice", "uuid": "11111111-1111-1111-1111-111111111111", "flow": "xtls-rprx-vision"}
+				],
+				"tls": {
+					"enabled": true,
+					"server_name": "www.microsoft.com",
+					"reality": {
+						"enabled": true,
+						"handshake": {"server": "www.microsoft.com", "server_port": 443},
+						"private_key": "SB-NATIVE-REALITY-PRIV",
+						"short_id": ["abcd1234"]
+					}
+				}
+			}`,
+			secrets:   []string{"SB-EXT-REALITY-PRIV", "11111111-1111-1111-1111-111111111111", "SB-NATIVE-REALITY-PRIV"},
+			preserved: []string{"SB-EXT-REALITY-PUB-KEEP", "alice", "xtls-rprx-vision", "www.microsoft.com", "abcd1234"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				ext := parsed["extensions"].(map[string]any)
+				if ext["reality_private_key"] != "[REDACTED]" || ext["reality_public_key"] != "SB-EXT-REALITY-PUB-KEEP" {
+					t.Errorf("unexpected vless extensions: %+v", ext)
+				}
+				native := parsed["native"].(map[string]any)
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["uuid"] != "[REDACTED]" || u0["name"] != "alice" || u0["flow"] != "xtls-rprx-vision" {
+					t.Errorf("unexpected vless user: %+v", u0)
+				}
+				reality := native["tls"].(map[string]any)["reality"].(map[string]any)
+				if reality["private_key"] != "[REDACTED]" {
+					t.Errorf("reality.private_key = %#v, want [REDACTED]", reality["private_key"])
+				}
+			},
+		},
+		{
+			name:      "vmess ws tls with certificate_path, key_path, inline key, and ech.key",
+			tag:       "sb-vmess-ws",
+			protocol:  contracts.ProtocolVMess,
+			port:      10444,
+			transport: contracts.TransportWS,
+			security:  contracts.SecurityTLS,
+			native: `{
+				"type": "vmess",
+				"tag": "sb-vmess-ws",
+				"listen": "127.0.0.1",
+				"listen_port": 10444,
+				"users": [
+					{"name": "bob", "uuid": "22222222-2222-2222-2222-222222222222", "alterId": 0}
+				],
+				"transport": {"type": "ws", "path": "/vmess"},
+				"tls": {
+					"enabled": true,
+					"server_name": "vmess.example.com",
+					"certificate_path": "/etc/ssl/vmess.crt",
+					"key_path": "/etc/ssl/vmess.key",
+					"key": ["-----BEGIN PRIVATE KEY-----", "SB-VMESS-INLINE-KEY", "-----END PRIVATE KEY-----"],
+					"ech": {
+						"enabled": true,
+						"key_path": "/etc/ssl/ech.key",
+						"key": ["-----BEGIN ECH KEYS-----", "SB-VMESS-ECH-KEY", "-----END ECH KEYS-----"]
+					}
+				}
+			}`,
+			secrets:   []string{"22222222-2222-2222-2222-222222222222", "SB-VMESS-INLINE-KEY", "SB-VMESS-ECH-KEY"},
+			preserved: []string{"bob", "/vmess", "/etc/ssl/vmess.crt", "/etc/ssl/vmess.key", "/etc/ssl/ech.key", "vmess.example.com"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				native := parsed["native"].(map[string]any)
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["uuid"] != "[REDACTED]" || u0["name"] != "bob" {
+					t.Errorf("unexpected vmess user: %+v", u0)
+				}
+				tls := native["tls"].(map[string]any)
+				if tls["certificate_path"] != "/etc/ssl/vmess.crt" || tls["key_path"] != "/etc/ssl/vmess.key" {
+					t.Errorf("tls paths altered: %+v", tls)
+				}
+				if tls["key"] != "[REDACTED]" {
+					t.Errorf("tls.key next to certificate_path = %#v, want [REDACTED]", tls["key"])
+				}
+				ech := tls["ech"].(map[string]any)
+				if ech["key"] != "[REDACTED]" || ech["key_path"] != "/etc/ssl/ech.key" || ech["enabled"] != true {
+					t.Errorf("tls.ech mismatch: %+v", ech)
+				}
+			},
+		},
+		{
+			name:      "trojan grpc tls with inline certificate and key",
+			tag:       "sb-trojan-grpc",
+			protocol:  contracts.ProtocolTrojan,
+			port:      10445,
+			transport: contracts.TransportGRPC,
+			security:  contracts.SecurityTLS,
+			native: `{
+				"type": "trojan",
+				"tag": "sb-trojan-grpc",
+				"listen": "0.0.0.0",
+				"listen_port": 10445,
+				"users": [
+					{"name": "carol", "password": "SB-TROJAN-USER-PASS"}
+				],
+				"transport": {"type": "grpc", "service_name": "TrojanSvc"},
+				"tls": {
+					"enabled": true,
+					"server_name": "trojan.example.com",
+					"certificate": ["-----BEGIN CERTIFICATE-----", "SB-TROJAN-CERT-KEEP", "-----END CERTIFICATE-----"],
+					"key": ["-----BEGIN PRIVATE KEY-----", "SB-TROJAN-TLS-KEY", "-----END PRIVATE KEY-----"]
+				}
+			}`,
+			secrets:   []string{"SB-TROJAN-USER-PASS", "SB-TROJAN-TLS-KEY"},
+			preserved: []string{"carol", "TrojanSvc", "SB-TROJAN-CERT-KEEP"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				native := parsed["native"].(map[string]any)
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["password"] != "[REDACTED]" || u0["name"] != "carol" {
+					t.Errorf("unexpected trojan user: %+v", u0)
+				}
+				tls := native["tls"].(map[string]any)
+				if tls["key"] != "[REDACTED]" {
+					t.Errorf("trojan tls.key = %#v, want [REDACTED]", tls["key"])
+				}
+			},
+		},
+		{
+			name:      "shadowsocks 2022 multi-user with password, users, and psk",
+			tag:       "sb-ss-2022",
+			protocol:  contracts.ProtocolShadowsocks,
+			port:      10446,
+			transport: contracts.TransportTCP,
+			security:  contracts.SecurityNone,
+			extensions: map[string]any{
+				"psk": "SB-SS-EXT-PSK",
+			},
+			native: `{
+				"type": "shadowsocks",
+				"tag": "sb-ss-2022",
+				"listen": "0.0.0.0",
+				"listen_port": 10446,
+				"method": "2022-blake3-aes-256-gcm",
+				"password": "SB-SS-SERVER-PASSWORD",
+				"users": [
+					{"name": "dave", "password": "SB-SS-USER-PASSWORD"}
+				]
+			}`,
+			secrets:   []string{"SB-SS-EXT-PSK", "SB-SS-SERVER-PASSWORD", "SB-SS-USER-PASSWORD"},
+			preserved: []string{"2022-blake3-aes-256-gcm", "dave"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				if parsed["extensions"].(map[string]any)["psk"] != "[REDACTED]" {
+					t.Errorf("extensions.psk not redacted")
+				}
+				native := parsed["native"].(map[string]any)
+				if native["password"] != "[REDACTED]" || native["method"] != "2022-blake3-aes-256-gcm" {
+					t.Errorf("unexpected shadowsocks native: %+v", native)
+				}
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["password"] != "[REDACTED]" || u0["name"] != "dave" {
+					t.Errorf("unexpected shadowsocks user: %+v", u0)
+				}
+			},
+		},
+		{
+			name:     "hysteria2 salamander",
+			tag:      "sb-hy2-salamander",
+			protocol: contracts.ProtocolHysteria2,
+			port:     10447,
+			security: contracts.SecurityTLS,
+			extensions: map[string]any{
+				"obfs_password": "SB-HY2-EXT-OBFS-PW",
+			},
+			native: `{
+				"type": "hysteria2",
+				"tag": "sb-hy2-salamander",
+				"listen": "0.0.0.0",
+				"listen_port": 10447,
+				"up_mbps": 50,
+				"down_mbps": 100,
+				"ignore_client_bandwidth": true,
+				"masquerade": "https://example.com",
+				"obfs": {"type": "salamander", "password": "SB-HY2-SALAMANDER-PW"},
+				"users": [
+					{"name": "eve", "password": "SB-HY2-USER-PW"}
+				],
+				"tls": {
+					"enabled": true,
+					"certificate_path": "/etc/ssl/hy2.crt",
+					"key_path": "/etc/ssl/hy2.key"
+				}
+			}`,
+			secrets:   []string{"SB-HY2-EXT-OBFS-PW", "SB-HY2-SALAMANDER-PW", "SB-HY2-USER-PW"},
+			preserved: []string{"salamander", "https://example.com", "eve", "/etc/ssl/hy2.crt", "/etc/ssl/hy2.key"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				if parsed["extensions"].(map[string]any)["obfs_password"] != "[REDACTED]" {
+					t.Errorf("extensions.obfs_password not redacted")
+				}
+				native := parsed["native"].(map[string]any)
+				obfs := native["obfs"].(map[string]any)
+				if obfs["type"] != "salamander" || obfs["password"] != "[REDACTED]" {
+					t.Errorf("unexpected hy2 obfs: %+v", obfs)
+				}
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["password"] != "[REDACTED]" || u0["name"] != "eve" {
+					t.Errorf("unexpected hy2 user: %+v", u0)
+				}
+				tls := native["tls"].(map[string]any)
+				if tls["certificate_path"] != "/etc/ssl/hy2.crt" || tls["key_path"] != "/etc/ssl/hy2.key" {
+					t.Errorf("hy2 tls paths altered: %+v", tls)
+				}
+			},
+		},
+		{
+			name:     "tuic",
+			tag:      "sb-tuic",
+			protocol: contracts.ProtocolTUIC,
+			port:     10448,
+			security: contracts.SecurityTLS,
+			native: `{
+				"type": "tuic",
+				"tag": "sb-tuic",
+				"listen": "0.0.0.0",
+				"listen_port": 10448,
+				"congestion_control": "bbr",
+				"zero_rtt_handshake": true,
+				"heartbeat": "10s",
+				"users": [
+					{"name": "frank", "uuid": "33333333-3333-3333-3333-333333333333", "password": "SB-TUIC-USER-PW"}
+				],
+				"tls": {
+					"enabled": true,
+					"certificate_path": "/etc/ssl/tuic.crt",
+					"key_path": "/etc/ssl/tuic.key"
+				}
+			}`,
+			secrets:   []string{"33333333-3333-3333-3333-333333333333", "SB-TUIC-USER-PW"},
+			preserved: []string{"bbr", "10s", "frank", "/etc/ssl/tuic.crt", "/etc/ssl/tuic.key"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				native := parsed["native"].(map[string]any)
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["uuid"] != "[REDACTED]" || u0["password"] != "[REDACTED]" || u0["name"] != "frank" {
+					t.Errorf("unexpected tuic user: %+v", u0)
+				}
+				if native["congestion_control"] != "bbr" || native["heartbeat"] != "10s" {
+					t.Errorf("tuic non-secret fields altered: %+v", native)
+				}
+			},
+		},
+		{
+			name:     "anytls",
+			tag:      "sb-anytls",
+			protocol: contracts.ProtocolAnyTLS,
+			port:     10449,
+			security: contracts.SecurityTLS,
+			native: `{
+				"type": "anytls",
+				"tag": "sb-anytls",
+				"listen": "0.0.0.0",
+				"listen_port": 10449,
+				"padding_scheme": ["stop=8"],
+				"users": [
+					{"name": "grace", "password": "SB-ANYTLS-USER-PW"}
+				],
+				"tls": {
+					"enabled": true,
+					"certificate_path": "/etc/ssl/anytls.crt",
+					"key_path": "/etc/ssl/anytls.key"
+				}
+			}`,
+			secrets:   []string{"SB-ANYTLS-USER-PW"},
+			preserved: []string{"stop=8", "grace", "/etc/ssl/anytls.crt", "/etc/ssl/anytls.key"},
+			verifyRedacted: func(t *testing.T, parsed map[string]any) {
+				native := parsed["native"].(map[string]any)
+				u0 := native["users"].([]any)[0].(map[string]any)
+				if u0["password"] != "[REDACTED]" || u0["name"] != "grace" {
+					t.Errorf("unexpected anytls user: %+v", u0)
+				}
+				ps := native["padding_scheme"].([]any)
+				if len(ps) != 1 || ps[0] != "stop=8" {
+					t.Errorf("padding_scheme altered: %+v", ps)
+				}
+			},
+		},
+	}
+
+	var details []*inbound.Detail
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inb := &stubTransportSecurityInbound{
+				stubInbound: stubInbound{
+					tag:        tc.tag,
+					protocol:   tc.protocol,
+					port:       tc.port,
+					listenAddr: "127.0.0.1",
+					cfg:        &inbound.Config{Extensions: tc.extensions},
+					native:     []byte(tc.native),
+				},
+				transport: tc.transport,
+				security:  tc.security,
+			}
+
+			detail, err := inbound.BuildDetail(contracts.ContainerSingbox, inb, nil, nil)
+			if err != nil {
+				t.Fatalf("BuildDetail(%s): %v", tc.name, err)
+			}
+			if detail.Container != contracts.ContainerSingbox {
+				t.Fatalf("detail.Container = %q, want %q", detail.Container, contracts.ContainerSingbox)
+			}
+			details = append(details, detail)
+
+			httpBytes, err := json.Marshal(detail)
+			if err != nil {
+				t.Fatalf("json.Marshal(detail): %v", err)
+			}
+			httpJSON := string(httpBytes)
+			for _, sec := range tc.secrets {
+				if !strings.Contains(httpJSON, sec) {
+					t.Errorf("HTTP Detail JSON should keep %q verbatim, got: %s", sec, httpJSON)
+				}
+			}
+
+			mcpJSON := inbound.SanitizeDetailJSONForMCP(httpJSON)
+			for _, sec := range tc.secrets {
+				if strings.Contains(mcpJSON, sec) {
+					t.Errorf("MCP Detail JSON leaked secret %q: %s", sec, mcpJSON)
+				}
+			}
+			for _, keep := range tc.preserved {
+				if !strings.Contains(mcpJSON, keep) {
+					t.Errorf("MCP Detail JSON lost non-secret %q: %s", keep, mcpJSON)
+				}
+			}
+			var parsed map[string]any
+			if err := json.Unmarshal([]byte(mcpJSON), &parsed); err != nil {
+				t.Fatalf("unmarshal MCP JSON: %v\n%s", err, mcpJSON)
+			}
+			tc.verifyRedacted(t, parsed)
+		})
+	}
+
+	t.Run("array of all 7 singbox Details HTTP verbatim vs MCP redacted", func(t *testing.T) {
+		arrBytes, err := json.Marshal(details)
+		if err != nil {
+			t.Fatalf("json.Marshal(details): %v", err)
+		}
+		httpArr := string(arrBytes)
+		mcpArr := inbound.SanitizeDetailJSONForMCP(httpArr)
+		for _, tc := range cases {
+			for _, sec := range tc.secrets {
+				if !strings.Contains(httpArr, sec) {
+					t.Errorf("HTTP array missing verbatim secret %q for %s", sec, tc.name)
+				}
+				if strings.Contains(mcpArr, sec) {
+					t.Errorf("MCP array leaked secret %q for %s: %s", sec, tc.name, mcpArr)
+				}
+			}
+			for _, keep := range tc.preserved {
+				if !strings.Contains(mcpArr, keep) {
+					t.Errorf("MCP array lost non-secret %q for %s", keep, tc.name)
+				}
+			}
+		}
+	})
+
+	t.Run("standalone certificate_path + inline key, ech string/empty key, and non-secret meta.key", func(t *testing.T) {
+		input := `{
+			"container": "singbox",
+			"tag": "sb-edge",
+			"native": {
+				"certObj": {"certificate_path": "/etc/ssl/a.crt", "key_path": "/etc/ssl/a.key", "key": "INLINE-KEY-NEXT-TO-CERT-PATH"},
+				"echStringKey": {"ech": {"enabled": true, "key": "ECH-STRING-SECRET", "key_path": "/etc/ssl/ech.key"}},
+				"echEmpty": {"ech": {"enabled": false, "key": [], "key_path": ""}},
+				"tlsBareKey": {"tls": {"enabled": true, "key": "BARE-TLS-KEY-SECRET"}},
+				"meta": {"key": "KEEP-META-KEY"}
+			}
+		}`
+		got := inbound.SanitizeDetailJSONForMCP(input)
+		for _, sec := range []string{"INLINE-KEY-NEXT-TO-CERT-PATH", "ECH-STRING-SECRET", "BARE-TLS-KEY-SECRET"} {
+			if strings.Contains(got, sec) {
+				t.Errorf("secret %q leaked in %s", sec, got)
+			}
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		native := parsed["native"].(map[string]any)
+		certObj := native["certObj"].(map[string]any)
+		if certObj["key"] != "[REDACTED]" || certObj["certificate_path"] != "/etc/ssl/a.crt" || certObj["key_path"] != "/etc/ssl/a.key" {
+			t.Errorf("certObj mismatch: %+v", certObj)
+		}
+		echStr := native["echStringKey"].(map[string]any)["ech"].(map[string]any)
+		if echStr["key"] != "[REDACTED]" || echStr["key_path"] != "/etc/ssl/ech.key" {
+			t.Errorf("echStringKey mismatch: %+v", echStr)
+		}
+		echEmpty := native["echEmpty"].(map[string]any)["ech"].(map[string]any)
+		if keySlice, ok := echEmpty["key"].([]any); !ok || len(keySlice) != 0 {
+			t.Errorf("echEmpty.key should remain empty slice, got %#v", echEmpty["key"])
+		}
+		tlsBare := native["tlsBareKey"].(map[string]any)["tls"].(map[string]any)
+		if tlsBare["key"] != "[REDACTED]" {
+			t.Errorf("tlsBareKey.key = %#v, want [REDACTED]", tlsBare["key"])
+		}
+		if native["meta"].(map[string]any)["key"] != "KEEP-META-KEY" {
+			t.Errorf("meta.key altered: %+v", native["meta"])
+		}
+	})
+
+	t.Run("passwd in extensions plugin_opts and native JSON is redacted", func(t *testing.T) {
+		input := `{
+			"container": "singbox",
+			"tag": "sb-ss-plugin",
+			"extensions": {
+				"plugin": "shadow-tls",
+				"plugin_opts": {
+					"host": "edge.example.com",
+					"passwd": "EXT-PLUGIN-PASSWD-SECRET"
+				},
+				"passwd": "EXT-TOP-PASSWD-SECRET"
+			},
+			"native": {
+				"type": "shadowsocks",
+				"plugin_opts": {
+					"passwd": "NATIVE-PLUGIN-PASSWD-SECRET"
+				},
+				"passwd": "NATIVE-TOP-PASSWD-SECRET",
+				"empty_passwd_obj": {"passwd": ""}
+			}
+		}`
+		got := inbound.SanitizeDetailJSONForMCP(input)
+		for _, sec := range []string{
+			"EXT-PLUGIN-PASSWD-SECRET",
+			"EXT-TOP-PASSWD-SECRET",
+			"NATIVE-PLUGIN-PASSWD-SECRET",
+			"NATIVE-TOP-PASSWD-SECRET",
+		} {
+			if strings.Contains(got, sec) {
+				t.Errorf("secret %q leaked in %s", sec, got)
+			}
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal([]byte(got), &parsed); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		ext := parsed["extensions"].(map[string]any)
+		if ext["passwd"] != "[REDACTED]" {
+			t.Errorf("extensions.passwd = %#v, want [REDACTED]", ext["passwd"])
+		}
+		extOpts := ext["plugin_opts"].(map[string]any)
+		if extOpts["passwd"] != "[REDACTED]" || extOpts["host"] != "edge.example.com" {
+			t.Errorf("extensions.plugin_opts mismatch: %+v", extOpts)
+		}
+		native := parsed["native"].(map[string]any)
+		if native["passwd"] != "[REDACTED]" {
+			t.Errorf("native.passwd = %#v, want [REDACTED]", native["passwd"])
+		}
+		if native["plugin_opts"].(map[string]any)["passwd"] != "[REDACTED]" {
+			t.Errorf("native.plugin_opts.passwd = %#v, want [REDACTED]", native["plugin_opts"].(map[string]any)["passwd"])
+		}
+		if native["empty_passwd_obj"].(map[string]any)["passwd"] != "" {
+			t.Errorf("empty passwd should stay empty, got %+v", native["empty_passwd_obj"])
+		}
+	})
+}

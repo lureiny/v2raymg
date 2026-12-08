@@ -301,7 +301,8 @@ func TestInboundGetEndpoint_HTTP(t *testing.T) {
 			{"hysteria accepted and proceeds to node check (502)", "container=hysteria", http.StatusBadGateway, "no available node"},
 			{"hysteria2 alias accepted and proceeds to node check (502)", "container=hysteria2", http.StatusBadGateway, "no available node"},
 			{"mihomo accepted and proceeds to node check (502)", "container=mihomo", http.StatusBadGateway, "no available node"},
-			{"future singbox accepted without whitelist (502)", "container=singbox", http.StatusBadGateway, "no available node"},
+			{"singbox accepted and proceeds to node check (502)", "container=singbox", http.StatusBadGateway, "no available node"},
+			{"sing-box alias accepted and proceeds to node check (502)", "container=sing-box", http.StatusBadGateway, "no available node"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				w := httptest.NewRecorder()
@@ -1005,6 +1006,8 @@ func TestInboundGet_MultiContainer_HTTPAndMCP(t *testing.T) {
 			{"hysteria2", []string{"hysteria-default"}},
 			{"  HYSTERIA2 ", []string{"hysteria-default"}},
 			{"singbox", []string{"sb-tuic"}},
+			{"sing-box", []string{"sb-tuic"}},
+			{"  SING-BOX ", []string{"sb-tuic"}},
 			{"caddy", []string{}},
 		}
 		for _, tc := range cases {

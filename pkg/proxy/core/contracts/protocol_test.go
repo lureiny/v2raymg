@@ -123,3 +123,58 @@ func TestValidateCombinationRejectsUnknown(t *testing.T) {
 		t.Errorf("ValidateCombination rejected valid triple (anytls,tcp,tls): %v", err)
 	}
 }
+
+func TestContainerTypeIsValidAndString(t *testing.T) {
+	valid := map[ContainerType]string{
+		ContainerXray:     "xray",
+		ContainerV2ray:    "v2ray",
+		ContainerHysteria: "hysteria",
+		ContainerSnell:    "snell",
+		ContainerMihomo:   "mihomo",
+		ContainerSingbox:  "singbox",
+	}
+	for ct, wantStr := range valid {
+		if !ct.IsValid() {
+			t.Errorf("ContainerType(%q).IsValid() = false, want true", ct)
+		}
+		if got := ct.String(); got != wantStr {
+			t.Errorf("ContainerType(%q).String() = %q, want %q", ct, got, wantStr)
+		}
+	}
+
+	invalid := []ContainerType{"", "unknown", "hysteria2", "sing-box", "SINGBOX", "xray "}
+	for _, ct := range invalid {
+		if ct.IsValid() {
+			t.Errorf("ContainerType(%q).IsValid() = true, want false", ct)
+		}
+	}
+}
+
+func TestNormalizeContainerType(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want ContainerType
+	}{
+		{"", ""},
+		{"   \t\n ", ""},
+		{"xray", ContainerXray},
+		{"  XRAY ", ContainerXray},
+		{"v2ray", ContainerV2ray},
+		{"mihomo", ContainerMihomo},
+		{"  Mihomo\t", ContainerMihomo},
+		{"snell", ContainerSnell},
+		{"hysteria", ContainerHysteria},
+		{"hysteria2", ContainerHysteria},
+		{"  HYSTERIA2 ", ContainerHysteria},
+		{"singbox", ContainerSingbox},
+		{"  SingBox ", ContainerSingbox},
+		{"sing-box", ContainerSingbox},
+		{"  SING-BOX\t", ContainerSingbox},
+		{"Custom-Core_V2", ContainerType("custom-core_v2")},
+	}
+	for _, tc := range cases {
+		if got := NormalizeContainerType(tc.raw); got != tc.want {
+			t.Errorf("NormalizeContainerType(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

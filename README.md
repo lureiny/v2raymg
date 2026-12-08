@@ -1,6 +1,6 @@
 # v2raymg
 
-Proxy node management tool that orchestrates multiple proxy kernels (xray / hysteria / snell / mihomo). Supports multi-node peer-to-peer cluster deployment with SQLite-backed container and inbound state persistence.
+Proxy node management tool that orchestrates multiple proxy kernels (xray / hysteria / snell / mihomo / singbox). Supports multi-node peer-to-peer cluster deployment with SQLite-backed container and inbound state persistence.
 
 ## Architecture
 
@@ -14,6 +14,7 @@ Proxy node management tool that orchestrates multiple proxy kernels (xray / hyst
 | hysteria | `hysteria` | Hysteria2 (UDP) | Single-inbound specialization (`Mode A`) |
 | snell    | `snell`    | Snell v5 (default `v5.0.1`) | Single-inbound kernel (`Mode A`) |
 | mihomo   | `mihomo`   | VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / AnyTLS | Shared-credential listener per inbound; user-level isolation via the forward layer; supports `direct` and `chain` inbounds. Tracks MetaCubeX/mihomo Alpha |
+| singbox  | `singbox` (alias `sing-box`) | VLESS / VMess / Trojan / Shadowsocks (+ ShadowTLS v1–v3) / Hysteria2 / TUIC / AnyTLS | Mode B multi-inbound container; supports `direct` and `chain` inbounds; pre-flight `sing-box check`, atomic `0600` config write, and graceful restart with rollback. Tracks `SagerNet/sing-box` releases; see [`docs/singbox-container.md`](docs/singbox-container.md) |
 
 All kernels plug into the same Container abstraction (`pkg/proxy/core/container`), share the forward layer for user-facing ports (`pkg/proxy/forward`), support dynamic runtime enable/disable via `PUT /api/containers/:type` (persisted in SQLite `container_states`), and are driven by the same HTTP / RPC / MCP / subscription / updater surface. Adding a new kernel follows the three principles in [`docs/container-design-principles.md`](docs/container-design-principles.md).
 

@@ -1,0 +1,1215 @@
+package singbox
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/lureiny/v2raymg/pkg/log"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
+	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
+	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
+	"github.com/lureiny/v2raymg/pkg/store"
+)
+
+const reconcileInterval = 30 * time.Second
+
+// SingboxContainer implements the Container interface for Mode B sing-box.
+//
+// Lock ordering (strictly outermost -> innermost):
+//
+//	BaseContainer.opMu -> inboundsMu -> procMu -> lifecycleMu -> mu
+//
+// mu is ONLY held for brief in-memory field reads/writes and is never held
+// across blocking I/O or while acquiring another lock.
+type SingboxContainer struct {
+	*container.BaseContainer
+	cfg SingboxConfig
+
+	procMu sync.Mutex
+
+	mu                sync.RWMutex
+	runner            *process.Runner
+	cachedVersion     string
+	lastAppliedConfig []byte
+
+	inboundsMu sync.Mutex
+	inbounds   map[string]*SingboxInbound
+
+	storeMgr    *store.StoreManager
+	portClaimer container.PortClaimer
+	updater     *Updater
+
+	userMgr       *usermanager.UserManager
+	userEventCh   chan usermanager.UserEvent
+	userMgrSubCh  <-chan usermanager.UserEvent
+	forwardStopCh chan struct{}
+
+	reconcileStopCh         chan struct{}
+	reconcileWg             sync.WaitGroup
+	userEventHandlerStarted bool
+
+	closeOnce sync.Once
+	closeWg   sync.WaitGroup
+	closed    bool
+
+	lifecycleMu sync.Mutex
+	session     *singboxSession
+}
+
+var (
+	_ container.Container                  = (*SingboxContainer)(nil)
+	_ container.ChainCapable               = (*SingboxContainer)(nil)
+	_ container.InboundGroupUpdater        = (*SingboxContainer)(nil)
+	_ container.InboundMetaProvider        = (*SingboxContainer)(nil)
+	_ container.ChainRelayEndpointProvider = (*SingboxContainer)(nil)
+	_ container.Closable                   = (*SingboxContainer)(nil)
+	_ container.StateProvider              = (*SingboxContainer)(nil)
+	_ container.Restorable                 = (*SingboxContainer)(nil)
+)
+
+// SingboxOption configures optional dependencies on SingboxContainer.
+type SingboxOption func(*SingboxContainer)
+
+// WithStoreMgr wires SQLite InboundStore persistence.
+func WithStoreMgr(sm *store.StoreManager) SingboxOption {
+	return func(c *SingboxContainer) { c.storeMgr = sm }
+}
+
+// WithPortClaimer wires the process-wide port authority.
+func WithPortClaimer(pc container.PortClaimer) SingboxOption {
+	return func(c *SingboxContainer) { c.portClaimer = pc }
+}
+
+// WithUserManager wires the UserManager for event-driven forward rules and subscriptions.
+func WithUserManager(um *usermanager.UserManager) SingboxOption {
+	return func(c *SingboxContainer) { c.userMgr = um }
+}
+
+// WithUpdater injects a custom Updater (primarily for tests).
+func WithUpdater(u *Updater) SingboxOption {
+	return func(c *SingboxContainer) { c.updater = u }
+}
+
+// CertScratchDir returns DataDir so FastAddInbound writes PEM/self-signed
+// certs to singbox's own writable directory instead of /tmp.
+func (c *SingboxContainer) CertScratchDir() string { return c.cfg.DataDir }
+
+type singboxSession struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+type singboxHooks struct {
+	c *SingboxContainer
+}
+
+func (h *singboxHooks) GetRunFunc() (func() error, func() error) {
+	run := func() error {
+		s := &singboxSession{}
+		s.ctx, s.cancel = context.WithCancel(context.Background())
+		h.c.lifecycleMu.Lock()
+		if old := h.c.session; old != nil {
+			old.cancel()
+		}
+		h.c.session = s
+		h.c.lifecycleMu.Unlock()
+
+		h.c.startUserEventHandlerWithSession(s)
+		h.c.startReconcileLoopWithSession(s)
+
+		cleanupSession := func() {
+			h.c.stopReconcileLoop()
+			h.c.lifecycleMu.Lock()
+			if h.c.session == s {
+				h.c.session = nil
+			}
+			h.c.lifecycleMu.Unlock()
+			s.cancel()
+			s.wg.Wait()
+		}
+
+		if err := h.c.startProcess(s.ctx); err != nil {
+			cleanupSession()
+			return err
+		}
+		h.c.reconcileUsers()
+		return nil
+	}
+	stop := func() error {
+		h.c.stopReconcileLoop()
+		h.c.lifecycleMu.Lock()
+		s := h.c.session
+		h.c.session = nil
+		h.c.lifecycleMu.Unlock()
+		if s != nil {
+			s.cancel()
+			s.wg.Wait()
+		}
+		return h.c.stopProcess()
+	}
+	return run, stop
+}
+
+type singboxProcessController struct {
+	c *SingboxContainer
+}
+
+func (p *singboxProcessController) Start() error { return p.c.Start() }
+func (p *singboxProcessController) Stop() error  { return p.c.Stop() }
+func (p *singboxProcessController) IsRunning() bool {
+	return p.c.BaseContainer.State() != container.ContainerStateStopped
+}
+func (p *singboxProcessController) WaitReady(ctx context.Context) error {
+	return p.c.WaitReady(ctx)
+}
+
+// NewSingboxContainer constructs a SingboxContainer from cfg and options.
+func NewSingboxContainer(cfg SingboxConfig, opts ...SingboxOption) (*SingboxContainer, error) {
+	if strings.TrimSpace(cfg.LogLevel) == "" {
+		cfg.LogLevel = "info"
+	}
+	c := &SingboxContainer{
+		cfg:      cfg,
+		inbounds: make(map[string]*SingboxInbound),
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	c.BaseContainer = container.NewBaseContainer(contracts.ContainerSingbox, &singboxHooks{c: c})
+
+	if c.updater == nil {
+		downloadDir := cfg.DataDir
+		if downloadDir == "" {
+			downloadDir = "/tmp"
+		}
+		updater, err := NewUpdater(UpdaterConfig{
+			BinaryPath:  cfg.BinaryPath,
+			DownloadDir: downloadDir,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("singbox: init updater: %w", err)
+		}
+		updater.SetProcessController(&singboxProcessController{c: c})
+		c.updater = updater
+	}
+
+	if c.userMgr != nil {
+		c.userEventCh = make(chan usermanager.UserEvent, 100)
+		c.forwardStopCh = make(chan struct{})
+		c.userMgrSubCh = c.userMgr.Subscribe()
+		c.closeWg.Add(1)
+		go c.forwardUserEvents(c.userMgrSubCh)
+	}
+
+	return c, nil
+}
+
+// Close idempotently tears down the reconcile loop, session, and user event subscription.
+func (c *SingboxContainer) Close() {
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		stopCh := c.forwardStopCh
+		sub := c.userMgrSubCh
+		c.userMgrSubCh = nil
+		reconcileStopCh := c.reconcileStopCh
+		c.reconcileStopCh = nil
+		c.mu.Unlock()
+
+		c.lifecycleMu.Lock()
+		s := c.session
+		c.session = nil
+		c.lifecycleMu.Unlock()
+		if s != nil {
+			s.cancel()
+		}
+
+		if reconcileStopCh != nil {
+			close(reconcileStopCh)
+		}
+		if s != nil {
+			s.wg.Wait()
+		}
+		c.reconcileWg.Wait()
+
+		if stopCh != nil {
+			close(stopCh)
+		}
+		if c.userMgr != nil && sub != nil {
+			c.userMgr.Unsubscribe(sub)
+		}
+		c.closeWg.Wait()
+	})
+}
+
+func (c *SingboxContainer) isClosed() bool {
+	c.mu.RLock()
+	closed := c.closed
+	c.mu.RUnlock()
+	return closed
+}
+
+func (c *SingboxContainer) ensureSession() *singboxSession {
+	c.lifecycleMu.Lock()
+	defer c.lifecycleMu.Unlock()
+	if c.session == nil {
+		s := &singboxSession{}
+		s.ctx, s.cancel = context.WithCancel(context.Background())
+		c.session = s
+	}
+	return c.session
+}
+
+func (c *SingboxContainer) Init(_ any) error { return nil }
+
+// IsRunning reports true only when both BaseContainer and the child sing-box process are running.
+func (c *SingboxContainer) IsRunning() bool {
+	return c.BaseContainer.IsRunning() && c.isProcessRunning()
+}
+
+// State reports the container lifecycle state reconciled with actual process liveness.
+func (c *SingboxContainer) State() container.ContainerState {
+	st := c.BaseContainer.State()
+	if st == container.ContainerStateRunning && !c.isProcessRunning() {
+		return container.ContainerStateStopped
+	}
+	return st
+}
+
+// Reload re-renders sing-box.json from the current inbound set, validates with sing-box check,
+// and restarts sing-box if running (no-op if stopped).
+func (c *SingboxContainer) Reload() error {
+	if c.isClosed() {
+		return fmt.Errorf("singbox: container is closed")
+	}
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+	cur := c.snapshotInboundsLocked()
+	return c.applyConfigLocked(cur, cur)
+}
+
+func (c *SingboxContainer) ConfigFile() string { return c.cfg.ConfigFilePath }
+
+func (c *SingboxContainer) SupportsChainOutbound() bool { return true }
+
+// ValidateChainURI verifies rawURI parses and renders cleanly for sing-box outbounds.
+func (c *SingboxContainer) ValidateChainURI(rawURI string) error {
+	spec, err := chain.ParseURI(rawURI)
+	if err != nil {
+		return err
+	}
+	if _, err := chain.RenderSingboxOutbounds("__validate__", spec); err != nil {
+		return err
+	}
+	return nil
+}
+
+// GetInboundMeta returns chain and access-group metadata for tag.
+func (c *SingboxContainer) GetInboundMeta(tag string) (contracts.InboundMeta, bool) {
+	c.inboundsMu.Lock()
+	inb, exists := c.inbounds[tag]
+	c.inboundsMu.Unlock()
+	if !exists {
+		return contracts.InboundMeta{}, false
+	}
+	return inb.Meta(), true
+}
+
+// SetInboundGroups updates an inbound's access groups in memory and InboundStore
+// WITHOUT modifying sing-box.json or restarting sing-box, then reconciles users.
+func (c *SingboxContainer) SetInboundGroups(tag string, groups []string) error {
+	if c.isClosed() {
+		return fmt.Errorf("singbox: container is closed")
+	}
+	normalized, err := contracts.NormalizeGroups(groups)
+	if err != nil {
+		return fmt.Errorf("singbox: %w", err)
+	}
+
+	c.inboundsMu.Lock()
+	inb, exists := c.inbounds[tag]
+	if !exists {
+		c.inboundsMu.Unlock()
+		return fmt.Errorf("singbox: inbound %q not found", tag)
+	}
+
+	prevGroups := inb.GetGroups()
+	inb.SetGroups(normalized)
+	if err := c.persistInbound(inb); err != nil {
+		inb.SetGroups(prevGroups)
+		c.inboundsMu.Unlock()
+		return fmt.Errorf("singbox: persist groups for inbound %q: %w", tag, err)
+	}
+	c.inboundsMu.Unlock()
+
+	c.reconcileUsersForInbound(tag)
+	return nil
+}
+
+// Restore reloads persisted singbox inbounds from InboundStore, cleans up dropped
+// forward rules/ports, and restarts sing-box only when running and rendered config differs.
+func (c *SingboxContainer) Restore(_ context.Context) error {
+	if c.isClosed() {
+		return fmt.Errorf("singbox: container is closed")
+	}
+
+	var dropped []*SingboxInbound
+	var dbTags map[string]struct{}
+	var keptPorts map[uint32]struct{}
+
+	c.inboundsMu.Lock()
+	if c.storeMgr != nil {
+		loaded, err := c.loadInboundsFromStoreLocked()
+		if err != nil {
+			c.inboundsMu.Unlock()
+			return fmt.Errorf("singbox: load inbound records: %w", err)
+		}
+		data, err := BuildConfig(c.cfg, loaded.snapshot)
+		if err != nil {
+			c.inboundsMu.Unlock()
+			return err
+		}
+		if c.isProcessRunning() && !bytes.Equal(data, c.getLastAppliedConfig()) {
+			prevSnapshot := c.snapshotInboundsLocked()
+			if err := c.applyConfigRunningLocked(data, prevSnapshot, loaded.snapshot); err != nil {
+				c.inboundsMu.Unlock()
+				return err
+			}
+		}
+		c.inbounds = loaded.nextInbounds
+		dropped = loaded.dropped
+		dbTags = loaded.dbTags
+		keptPorts = loaded.keptPorts
+	} else {
+		snapshot := c.snapshotInboundsLocked()
+		data, err := BuildConfig(c.cfg, snapshot)
+		if err != nil {
+			c.inboundsMu.Unlock()
+			return err
+		}
+		if c.isProcessRunning() && !bytes.Equal(data, c.getLastAppliedConfig()) {
+			if err := c.applyConfigRunningLocked(data, snapshot, snapshot); err != nil {
+				c.inboundsMu.Unlock()
+				return err
+			}
+		}
+	}
+	c.inboundsMu.Unlock()
+
+	c.cleanupDroppedInbounds(dropped, dbTags, keptPorts)
+	c.reconcileUsers()
+	return nil
+}
+
+func (c *SingboxContainer) Version() string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.cachedVersion
+}
+
+// WaitReady verifies the child sing-box process is alive and its TCP listeners (if any) accept connections.
+func (c *SingboxContainer) WaitReady(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.mu.RLock()
+	runner := c.runner
+	c.mu.RUnlock()
+	if runner == nil || !runner.IsRunning() {
+		return fmt.Errorf("singbox: WaitReady: process is not running")
+	}
+	snapshot := c.snapshotInbounds()
+	return waitProcessReady(ctx, runner, snapshot)
+}
+
+// Update downloads, verifies, swaps, and optionally restarts the sing-box binary.
+func (c *SingboxContainer) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
+	if c.updater == nil {
+		return nil, container.ErrNotSupported
+	}
+	if c.isClosed() {
+		return nil, fmt.Errorf("singbox: container is closed")
+	}
+	if strings.TrimSpace(req.TargetTag) == "" && strings.TrimSpace(c.cfg.ReleaseTag) != "" {
+		req.TargetTag = c.cfg.ReleaseTag
+	}
+	fromVersion := c.Version()
+
+	result, err := c.updater.Update(ctx, req)
+	if result != nil {
+		result.FromVersion = fromVersion
+	}
+	if err != nil {
+		return result, err
+	}
+	if result != nil && result.Restarted && !c.isClosed() {
+		c.refreshCachedVersionAfterRestart()
+	}
+	return result, nil
+}
+
+func (c *SingboxContainer) refreshCachedVersionAfterRestart() {
+	verCtx, cancel := context.WithTimeout(context.Background(), versionProbeTimeout)
+	defer cancel()
+	v, err := c.probeVersion(verCtx)
+	if err != nil {
+		log.Warnf("singbox: post-update version probe failed: %v", err)
+		return
+	}
+	if v != "" {
+		c.mu.Lock()
+		c.cachedVersion = v
+		c.mu.Unlock()
+	}
+}
+
+// FastAddInbound validates, claims a backend port, persists, applies config, and reconciles users.
+func (c *SingboxContainer) FastAddInbound(tag string, params map[string]any) error {
+	if c.isClosed() {
+		return fmt.Errorf("singbox: container is closed")
+	}
+	if err := contracts.ValidateInboundTag(tag); err != nil {
+		return fmt.Errorf("singbox: %w", err)
+	}
+	if params == nil {
+		return fmt.Errorf("singbox: params must not be nil")
+	}
+
+	meta, listen, listenAddr, err := c.parseFastAddMetadata(tag, params)
+	if err != nil {
+		return err
+	}
+
+	resolved, claimed, err := c.claimPortForParams(params)
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			container.ReleaseInboundPort(c.portClaimer, claimed)
+		}
+	}()
+
+	if meta.InboundType == contracts.InboundTypeChain {
+		resolved["listen"] = "127.0.0.1"
+		resolved["listen_addr"] = "127.0.0.1"
+	} else if listen != "" && listenAddr == "" {
+		resolved["listen_addr"] = listen
+	}
+
+	inb, err := fastAddBuildInbound(tag, resolved)
+	if err != nil {
+		return err
+	}
+	if meta.InboundType == contracts.InboundTypeChain && inb.ListenAddr() != "127.0.0.1" {
+		return fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got %q)", tag, inb.ListenAddr())
+	}
+	inb.SetMeta(meta)
+
+	if c.userMgr != nil {
+		inb.SetUserManager(c.userMgr)
+	}
+
+	if err := c.addInboundLocked(tag, inb); err != nil {
+		return err
+	}
+	committed = true
+
+	c.reconcileUsersForInbound(tag)
+	return nil
+}
+
+func (c *SingboxContainer) parseFastAddMetadata(tag string, params map[string]any) (contracts.InboundMeta, string, string, error) {
+	rawType, err := optionalParamString(params, "inbound_type")
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", err
+	}
+	chainURI, err := optionalParamString(params, "chain_uri")
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", err
+	}
+	chainURI = strings.TrimSpace(chainURI)
+
+	remark, err := optionalParamString(params, "remark")
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", err
+	}
+	remark = strings.TrimSpace(remark)
+
+	listen, err := optionalParamString(params, "listen")
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", err
+	}
+	listen = strings.TrimSpace(listen)
+
+	listenAddr, err := optionalParamString(params, "listen_addr")
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", err
+	}
+	listenAddr = strings.TrimSpace(listenAddr)
+
+	rawGroups, err := parseGroupsParam(params["groups"])
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", err
+	}
+	inboundGroups, err := contracts.NormalizeGroups(rawGroups)
+	if err != nil {
+		return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: %w", err)
+	}
+
+	var inboundType contracts.InboundType
+	if strings.TrimSpace(rawType) == "" {
+		if chainURI != "" {
+			inboundType = contracts.InboundTypeChain
+		} else {
+			inboundType = contracts.InboundTypeDirect
+		}
+	} else {
+		inboundType, err = contracts.NormalizeInboundType(rawType)
+		if err != nil {
+			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: %w", err)
+		}
+	}
+
+	if inboundType == contracts.InboundTypeChain && chainURI == "" {
+		return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain_uri is required when inbound_type is %q", contracts.InboundTypeChain)
+	}
+	if inboundType == contracts.InboundTypeDirect && chainURI != "" {
+		return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain_uri must be empty when inbound_type is %q", contracts.InboundTypeDirect)
+	}
+
+	if inboundType == contracts.InboundTypeChain {
+		if listen != "" && listen != "127.0.0.1" {
+			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got listen=%q)", tag, listen)
+		}
+		if listenAddr != "" && listenAddr != "127.0.0.1" {
+			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got listen_addr=%q)", tag, listenAddr)
+		}
+		if err := c.ValidateChainURI(chainURI); err != nil {
+			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: validate chain_uri for %q: %w", tag, err)
+		}
+		if remark == "" {
+			if spec, parseErr := chain.ParseURI(chainURI); parseErr == nil {
+				remark = strings.TrimSpace(spec.Remark)
+			}
+		}
+	}
+
+	chainRef := extractChainRefParam(params)
+	if inboundType != contracts.InboundTypeChain {
+		chainRef = nil
+	}
+
+	return contracts.InboundMeta{
+		InboundType:      inboundType,
+		Groups:           inboundGroups,
+		ChainOutboundURI: chainURI,
+		Remark:           remark,
+		ChainRef:         chainRef,
+	}, listen, listenAddr, nil
+}
+
+func optionalParamString(params map[string]any, key string) (string, error) {
+	v, ok := params[key]
+	if !ok || v == nil {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("singbox: param %q must be string, got %T", key, v)
+	}
+	return s, nil
+}
+
+func parseGroupsParam(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	switch v := raw.(type) {
+	case []string:
+		return v, nil
+	case []any:
+		out := make([]string, 0, len(v))
+		for i, elem := range v {
+			s, ok := elem.(string)
+			if !ok {
+				return nil, fmt.Errorf("singbox: param \"groups\"[%d] must be string, got %T", i, elem)
+			}
+			out = append(out, s)
+		}
+		return out, nil
+	default:
+		return nil, fmt.Errorf("singbox: param \"groups\" must be []string, got %T", raw)
+	}
+}
+
+func (c *SingboxContainer) claimPortForParams(params map[string]any) (map[string]any, uint32, error) {
+	requested, err := requirePort(params, "port")
+	if err != nil {
+		return nil, 0, err
+	}
+	claimed, err := container.ClaimInboundPort(c.portClaimer, requested)
+	if err != nil {
+		return nil, 0, fmt.Errorf("singbox: claim listen port for inbound: %w", err)
+	}
+
+	resolved := make(map[string]any, len(params))
+	for k, v := range params {
+		resolved[k] = v
+	}
+	resolved["port"] = claimed
+	return resolved, claimed, nil
+}
+
+func (c *SingboxContainer) addInboundLocked(tag string, inb *SingboxInbound) error {
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+
+	if _, exists := c.inbounds[tag]; exists {
+		return fmt.Errorf("singbox: inbound %q already exists", tag)
+	}
+
+	prevSnapshot := c.snapshotInboundsLocked()
+	nextSnapshot := append(slices.Clone(prevSnapshot), inb)
+
+	if err := c.persistInbound(inb); err != nil {
+		return fmt.Errorf("singbox: persist inbound: %w", err)
+	}
+
+	if err := c.applyConfigLocked(prevSnapshot, nextSnapshot); err != nil {
+		if storeErr := c.deleteInboundRecord(tag); storeErr != nil {
+			log.Errorf("singbox: rollback store delete for %q failed: %v", tag, storeErr)
+			return fmt.Errorf("singbox: apply config and rollback: %w", errors.Join(err, storeErr))
+		}
+		return fmt.Errorf("singbox: apply config: %w", err)
+	}
+
+	c.inbounds[tag] = inb
+	return nil
+}
+
+// RemoveInboundConfig removes an inbound by tag, pre-validates the resulting config,
+// tears down forward rules, applies the updated sing-box config (restoring forward
+// rules if apply fails), deletes the store record, releases its port, and cleans up
+// v2raymg-owned cert files if unreferenced.
+func (c *SingboxContainer) RemoveInboundConfig(tag string) error {
+	if c.isClosed() {
+		return fmt.Errorf("singbox: container is closed")
+	}
+
+	needsReconcile := false
+	c.inboundsMu.Lock()
+	defer func() {
+		if needsReconcile {
+			c.reconcileUsersForInbound(tag)
+		}
+	}()
+	defer c.inboundsMu.Unlock()
+
+	inb, exists := c.inbounds[tag]
+	if !exists {
+		return fmt.Errorf("singbox: inbound %q not found", tag)
+	}
+
+	prevSnapshot := c.snapshotInboundsLocked()
+	nextSnapshot := make([]*SingboxInbound, 0, len(c.inbounds)-1)
+	for t, v := range c.inbounds {
+		if t == tag {
+			continue
+		}
+		nextSnapshot = append(nextSnapshot, v)
+	}
+
+	// Pre-validate resulting config while running BEFORE tearing down user forward rules.
+	if c.isProcessRunning() {
+		newData, err := BuildConfig(c.cfg, nextSnapshot)
+		if err != nil {
+			return fmt.Errorf("singbox: apply config: %w", err)
+		}
+		checkCtx, checkCancel := context.WithTimeout(context.Background(), checkConfigTimeout)
+		checkErr := c.checkConfigBytes(checkCtx, newData)
+		checkCancel()
+		if checkErr != nil {
+			return fmt.Errorf("singbox: apply config: %w", checkErr)
+		}
+	}
+
+	inb.removed.Store(true)
+	if err := inb.ReleaseAllUserPorts(); err != nil {
+		inb.removed.Store(false)
+		needsReconcile = true
+		return fmt.Errorf("singbox: release forward rules for inbound %q: %w", tag, err)
+	}
+
+	if err := c.applyConfigLocked(prevSnapshot, nextSnapshot); err != nil {
+		inb.removed.Store(false)
+		needsReconcile = true
+		return fmt.Errorf("singbox: apply config: %w", err)
+	}
+
+	if err := c.deleteInboundRecord(tag); err != nil {
+		inb.removed.Store(false)
+		needsReconcile = true
+		return fmt.Errorf("singbox: delete inbound record %q: %w", tag, err)
+	}
+
+	delete(c.inbounds, tag)
+	container.ReleaseInboundPort(c.portClaimer, inb.Port())
+
+	stillReferenced := make(map[string]struct{})
+	for _, other := range c.inbounds {
+		for _, f := range other.cleanupCertFiles() {
+			if f != "" {
+				stillReferenced[f] = struct{}{}
+			}
+		}
+	}
+	for _, p := range inb.cleanupCertFiles() {
+		if p == "" {
+			continue
+		}
+		if _, shared := stillReferenced[p]; shared {
+			log.Debugf("singbox: keep cert file %q while removing inbound %q; still used by another inbound", p, tag)
+			continue
+		}
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			log.Warnf("singbox: cleanup cert file %q for inbound %q: %v", p, tag, err)
+		}
+	}
+	return nil
+}
+
+func (c *SingboxContainer) GetInboundConfig(tag string) (inbound.Inbound, error) {
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+	inb, exists := c.inbounds[tag]
+	if !exists {
+		return nil, fmt.Errorf("singbox: inbound %q not found", tag)
+	}
+	return inb, nil
+}
+
+func (c *SingboxContainer) ListInboundConfigs() []inbound.Inbound {
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+	out := make([]inbound.Inbound, 0, len(c.inbounds))
+	for _, inb := range c.inbounds {
+		out = append(out, inb)
+	}
+	return out
+}
+
+func (c *SingboxContainer) UserEventChannel() <-chan usermanager.UserEvent { return c.userEventCh }
+
+func (c *SingboxContainer) persistInbound(inb *SingboxInbound) error {
+	if c.storeMgr == nil {
+		return nil
+	}
+	native, err := inb.ToNative()
+	if err != nil {
+		return fmt.Errorf("serialise: %w", err)
+	}
+	meta := inb.Meta()
+	inboundType := string(meta.InboundType)
+	if inboundType == "" {
+		inboundType = string(contracts.InboundTypeDirect)
+	}
+	rec := &store.InboundRecord{
+		Tag:              inb.Tag(),
+		ContainerType:    string(contracts.ContainerSingbox),
+		NativeJSON:       native,
+		InboundType:      inboundType,
+		Groups:           meta.Groups,
+		ChainOutboundURI: meta.ChainOutboundURI,
+		Remark:           meta.Remark,
+		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
+	}
+	return c.storeMgr.InboundStore().Save(rec)
+}
+
+func (c *SingboxContainer) deleteInboundRecord(tag string) error {
+	if c.storeMgr == nil {
+		return nil
+	}
+	return c.storeMgr.InboundStore().Delete(tag)
+}
+
+type restoredInboundsState struct {
+	nextInbounds map[string]*SingboxInbound
+	snapshot     []*SingboxInbound
+	dropped      []*SingboxInbound
+	dbTags       map[string]struct{}
+	keptPorts    map[uint32]struct{}
+}
+
+// loadInboundsFromStoreLocked reads persisted singbox records into a fresh map without
+// mutating c.inbounds until the caller commits. Caller MUST hold c.inboundsMu.
+func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState, error) {
+	records, err := c.storeMgr.InboundStore().Load()
+	if err != nil {
+		return nil, err
+	}
+
+	prevInbounds := c.inbounds
+	nextInbounds := make(map[string]*SingboxInbound, len(records))
+	dbTags := make(map[string]struct{})
+	keptPorts := make(map[uint32]struct{})
+
+	for _, rec := range records {
+		if rec.ContainerType != string(contracts.ContainerSingbox) {
+			continue
+		}
+		dbTags[rec.Tag] = struct{}{}
+		inb, err := FromNative(rec.NativeJSON)
+		if err != nil {
+			log.Warnf("singbox: skip unrecoverable inbound record %q: %v", rec.Tag, err)
+			continue
+		}
+		inboundType, err := contracts.NormalizeInboundType(rec.InboundType)
+		if err != nil {
+			log.Warnf("singbox: skip inbound record %q with invalid inbound_type %q: %v", rec.Tag, rec.InboundType, err)
+			continue
+		}
+		if inboundType == contracts.InboundTypeChain {
+			if err := c.ValidateChainURI(rec.ChainOutboundURI); err != nil {
+				log.Warnf("singbox: skip chain inbound record %q with invalid chain_outbound_uri (%s): %v",
+					rec.Tag, chain.RedactURI(rec.ChainOutboundURI), err)
+				continue
+			}
+			if inb.ListenAddr() != "127.0.0.1" {
+				inb.DefaultInbound.SetListenAddr("127.0.0.1")
+				if inb.ProtocolParams != nil {
+					inb.ProtocolParams.ListenAddr = "127.0.0.1"
+				}
+			}
+		}
+		inboundGroups, err := contracts.NormalizeGroups(rec.Groups)
+		if err != nil {
+			log.Warnf("singbox: skip inbound record %q with invalid groups: %v", rec.Tag, err)
+			continue
+		}
+		var chainRef *contracts.ChainRef
+		if inboundType == contracts.InboundTypeChain && strings.TrimSpace(rec.ChainRefJSON) != "" {
+			var refErr error
+			chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
+			if refErr != nil {
+				log.Warnf("singbox: invalid chain_ref_json for inbound %q, ignoring: %v", rec.Tag, refErr)
+			}
+		}
+		inb.SetMeta(contracts.InboundMeta{
+			InboundType:      inboundType,
+			Groups:           inboundGroups,
+			ChainOutboundURI: rec.ChainOutboundURI,
+			Remark:           rec.Remark,
+			ChainRef:         chainRef,
+		})
+		if c.userMgr != nil {
+			inb.SetUserManager(c.userMgr)
+		}
+		if prev, existed := prevInbounds[rec.Tag]; existed && prev.Port() == inb.Port() {
+			for _, u := range prev.listAddedUsers() {
+				inb.markAddedUser(u)
+			}
+		}
+		nextInbounds[rec.Tag] = inb
+		if inb.Port() != 0 {
+			keptPorts[inb.Port()] = struct{}{}
+		}
+	}
+
+	var dropped []*SingboxInbound
+	for tag, prev := range prevInbounds {
+		if next, kept := nextInbounds[tag]; !kept || next.Port() != prev.Port() {
+			dropped = append(dropped, prev)
+		}
+	}
+
+	snapshot := make([]*SingboxInbound, 0, len(nextInbounds))
+	for _, inb := range nextInbounds {
+		snapshot = append(snapshot, inb)
+	}
+
+	return &restoredInboundsState{
+		nextInbounds: nextInbounds,
+		snapshot:     snapshot,
+		dropped:      dropped,
+		dbTags:       dbTags,
+		keptPorts:    keptPorts,
+	}, nil
+}
+
+func (c *SingboxContainer) cleanupDroppedInbounds(dropped []*SingboxInbound, dbTags map[string]struct{}, keptPorts map[uint32]struct{}) {
+	for _, prev := range dropped {
+		prev.removed.Store(true)
+		if err := prev.ReleaseAllUserPorts(); err != nil {
+			log.Warnf("singbox: release forward rules for dropped inbound %q on restore failed: %v", prev.Tag(), err)
+		}
+		if _, stillPersisted := dbTags[prev.Tag()]; !stillPersisted {
+			if _, portUsed := keptPorts[prev.Port()]; !portUsed {
+				container.ReleaseInboundPort(c.portClaimer, prev.Port())
+			}
+		}
+	}
+}
+
+func (c *SingboxContainer) snapshotInboundsLocked() []*SingboxInbound {
+	out := make([]*SingboxInbound, 0, len(c.inbounds))
+	for _, inb := range c.inbounds {
+		out = append(out, inb)
+	}
+	return out
+}
+
+func (c *SingboxContainer) snapshotInbounds() []*SingboxInbound {
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+	return c.snapshotInboundsLocked()
+}
+
+func (c *SingboxContainer) forwardUserEvents(source <-chan usermanager.UserEvent) {
+	defer c.closeWg.Done()
+	for {
+		select {
+		case event, ok := <-source:
+			if !ok {
+				return
+			}
+			if c.userEventCh != nil {
+				select {
+				case c.userEventCh <- event:
+				default:
+				}
+			}
+		case <-c.forwardStopCh:
+			return
+		}
+	}
+}
+
+func (c *SingboxContainer) startUserEventHandler() {
+	c.startUserEventHandlerWithSession(c.ensureSession())
+}
+
+func (c *SingboxContainer) startUserEventHandlerWithSession(s *singboxSession) {
+	if c.userEventCh == nil || s == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed || c.userEventHandlerStarted {
+		c.mu.Unlock()
+		return
+	}
+	c.userEventHandlerStarted = true
+	stopCh := c.forwardStopCh
+	s.wg.Add(1)
+	c.closeWg.Add(1)
+	c.mu.Unlock()
+
+	go func(ctx context.Context) {
+		defer s.wg.Done()
+		defer c.closeWg.Done()
+		defer func() {
+			c.mu.Lock()
+			c.userEventHandlerStarted = false
+			c.mu.Unlock()
+		}()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case event, ok := <-c.userEventCh:
+				if !ok {
+					return
+				}
+				c.handleUserEvent(event)
+			}
+		}
+	}(s.ctx)
+}
+
+func (c *SingboxContainer) handleUserEvent(event usermanager.UserEvent) {
+	if c.userMgr == nil {
+		return
+	}
+	switch event.Type {
+	case usermanager.UserEventAdd, usermanager.UserEventUpdate:
+		if event.User == nil {
+			return
+		}
+		c.syncUserToInbound(event.Username, event.User)
+	case usermanager.UserEventRemove, usermanager.UserEventExpire:
+		c.removeUserFromInbounds(event.Username)
+	}
+}
+
+func (c *SingboxContainer) syncUserToInbound(username string, user *contracts.User) {
+	if user == nil || c.userMgr == nil {
+		return
+	}
+	for _, inb := range c.snapshotInbounds() {
+		if c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
+			if _, err := inb.AddUser(username, user); err != nil {
+				log.Warn("singbox: add user to inbound failed",
+					"user", username, "inbound", inb.Tag(), "err", err)
+				continue
+			}
+			if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
+				_ = inb.RemoveUser(username)
+			}
+		} else {
+			if err := inb.RemoveUser(username); err != nil {
+				log.Warn("singbox: remove unauthorized user from inbound failed",
+					"user", username, "inbound", inb.Tag(), "err", err)
+			}
+		}
+	}
+}
+
+func (c *SingboxContainer) removeUserFromInbounds(username string) {
+	for _, inb := range c.snapshotInbounds() {
+		if err := inb.RemoveUser(username); err != nil {
+			log.Warn("singbox: remove user from inbound failed",
+				"user", username, "inbound", inb.Tag(), "err", err)
+		}
+	}
+}
+
+func (c *SingboxContainer) reconcileUsers() {
+	if c.userMgr == nil {
+		return
+	}
+	users := c.userMgr.ListAllUsers()
+	active := indexUsersByName(users)
+
+	for _, inb := range c.snapshotInbounds() {
+		c.reconcileInboundUsers(inb, users, active)
+	}
+}
+
+func (c *SingboxContainer) reconcileUsersForInbound(tag string) {
+	if c.userMgr == nil {
+		return
+	}
+	c.inboundsMu.Lock()
+	inb, exists := c.inbounds[tag]
+	c.inboundsMu.Unlock()
+	if !exists {
+		return
+	}
+	users := c.userMgr.ListAllUsers()
+	c.reconcileInboundUsers(inb, users, indexUsersByName(users))
+}
+
+func indexUsersByName(users []*contracts.User) map[string]*contracts.User {
+	active := make(map[string]*contracts.User, len(users))
+	for _, u := range users {
+		active[u.Username] = u
+	}
+	return active
+}
+
+func (c *SingboxContainer) reconcileInboundUsers(inb *SingboxInbound, users []*contracts.User, active map[string]*contracts.User) {
+	inboundGroups := inb.GetGroups()
+	for _, username := range inb.listAddedUsers() {
+		user, ok := active[username]
+		if ok && c.userMgr.CanUserAccessInbound(user, inboundGroups) {
+			continue
+		}
+		if err := inb.RemoveUser(username); err != nil {
+			log.Warn("singbox: reconcile remove stale/unauthorized user failed",
+				"user", username, "inbound", inb.Tag(), "err", err)
+		}
+	}
+	for _, user := range users {
+		if !c.userMgr.CanUserAccessInbound(user, inboundGroups) {
+			continue
+		}
+		if inb.hasAddedUser(user.Username) {
+			continue
+		}
+		if _, err := inb.AddUser(user.Username, user); err != nil {
+			log.Warn("singbox: reconcile add user failed",
+				"user", user.Username, "inbound", inb.Tag(), "err", err)
+			continue
+		}
+		if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
+			_ = inb.RemoveUser(user.Username)
+		}
+	}
+}
+
+func (c *SingboxContainer) reconcileDrift() {
+	c.reconcileUsers()
+	c.restartDeadProcessIfNeeded()
+}
+
+func (c *SingboxContainer) startReconcileLoop() {
+	c.startReconcileLoopWithSession(c.ensureSession())
+}
+
+func (c *SingboxContainer) startReconcileLoopWithSession(s *singboxSession) {
+	if c.userMgr == nil || s == nil {
+		return
+	}
+	c.mu.Lock()
+	if c.closed || c.reconcileStopCh != nil {
+		c.mu.Unlock()
+		return
+	}
+	stopCh := make(chan struct{})
+	c.reconcileStopCh = stopCh
+	s.wg.Add(1)
+	c.reconcileWg.Add(1)
+	c.mu.Unlock()
+
+	go func(ctx context.Context, stopCh <-chan struct{}) {
+		defer s.wg.Done()
+		defer c.reconcileWg.Done()
+		ticker := time.NewTicker(reconcileInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				c.reconcileDrift()
+			case <-stopCh:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}(s.ctx, stopCh)
+}
+
+func (c *SingboxContainer) stopReconcileLoop() {
+	c.mu.Lock()
+	stopCh := c.reconcileStopCh
+	c.reconcileStopCh = nil
+	c.mu.Unlock()
+
+	if stopCh == nil {
+		return
+	}
+	close(stopCh)
+	c.reconcileWg.Wait()
+}

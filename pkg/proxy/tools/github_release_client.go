@@ -17,8 +17,9 @@ type GitHubRelease struct {
 
 // GitHubAsset represents a release asset.
 type GitHubAsset struct {
-	Name string
-	URL  string
+	Name   string
+	URL    string
+	Digest string
 }
 
 // GitHubReleaseClient queries GitHub releases.
@@ -67,6 +68,7 @@ func (c *GitHubReleaseClient) FetchRelease(ctx context.Context, owner, repo, tag
 		Assets  []struct {
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
+			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
 
@@ -76,7 +78,11 @@ func (c *GitHubReleaseClient) FetchRelease(ctx context.Context, owner, repo, tag
 
 	result := &GitHubRelease{TagName: release.TagName}
 	for _, a := range release.Assets {
-		result.Assets = append(result.Assets, GitHubAsset{Name: a.Name, URL: a.BrowserDownloadURL})
+		result.Assets = append(result.Assets, GitHubAsset{
+			Name:   a.Name,
+			URL:    a.BrowserDownloadURL,
+			Digest: a.Digest,
+		})
 	}
 	return result, nil
 }

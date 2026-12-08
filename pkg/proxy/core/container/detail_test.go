@@ -134,8 +134,10 @@ func TestNormalizeContainerType(t *testing.T) {
 		{"hysteria", contracts.ContainerHysteria},
 		{"hysteria2", contracts.ContainerHysteria},
 		{"  HYSTERIA2 ", contracts.ContainerHysteria},
-		{"singbox", contracts.ContainerType("singbox")},
-		{"  SingBox ", contracts.ContainerType("singbox")},
+		{"singbox", contracts.ContainerSingbox},
+		{"  SingBox ", contracts.ContainerSingbox},
+		{"sing-box", contracts.ContainerSingbox},
+		{"  SING-BOX ", contracts.ContainerSingbox},
 		{"Custom-Core_V2", contracts.ContainerType("custom-core_v2")},
 	}
 	for _, tc := range cases {
@@ -144,16 +146,15 @@ func TestNormalizeContainerType(t *testing.T) {
 		}
 	}
 
-	// Ensure ContainerType.IsValid remains unchanged for existing tests.
 	for _, valid := range []contracts.ContainerType{
 		contracts.ContainerXray, contracts.ContainerV2ray, contracts.ContainerHysteria,
-		contracts.ContainerSnell, contracts.ContainerMihomo,
+		contracts.ContainerSnell, contracts.ContainerMihomo, contracts.ContainerSingbox,
 	} {
 		if !valid.IsValid() {
 			t.Errorf("ContainerType(%q).IsValid() = false, want true", valid)
 		}
 	}
-	for _, invalid := range []contracts.ContainerType{"", "hysteria2", "singbox"} {
+	for _, invalid := range []contracts.ContainerType{"", "hysteria2", "sing-box", "unknown"} {
 		if invalid.IsValid() {
 			t.Errorf("ContainerType(%q).IsValid() = true, want false", invalid)
 		}

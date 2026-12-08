@@ -123,11 +123,12 @@ const (
 	ContainerHysteria ContainerType = "hysteria"
 	ContainerSnell    ContainerType = "snell"
 	ContainerMihomo   ContainerType = "mihomo"
+	ContainerSingbox  ContainerType = "singbox"
 )
 
 func (c ContainerType) IsValid() bool {
 	switch c {
-	case ContainerXray, ContainerV2ray, ContainerHysteria, ContainerSnell, ContainerMihomo:
+	case ContainerXray, ContainerV2ray, ContainerHysteria, ContainerSnell, ContainerMihomo, ContainerSingbox:
 		return true
 	}
 	return false
@@ -135,13 +136,17 @@ func (c ContainerType) IsValid() bool {
 
 func (c ContainerType) String() string { return string(c) }
 
-// NormalizeContainerType trims whitespace, lowercases raw, and maps the legacy
-// alias "hysteria2" to ContainerHysteria while preserving any other trimmed
-// lowercase container name without a hardcoded whitelist.
+// NormalizeContainerType trims whitespace, lowercases raw, and maps aliases
+// ("hysteria2" -> ContainerHysteria, "sing-box" -> ContainerSingbox) while
+// preserving any other trimmed lowercase container name without a hardcoded
+// whitelist.
 func NormalizeContainerType(raw string) ContainerType {
 	normalized := strings.ToLower(strings.TrimSpace(raw))
-	if normalized == "hysteria2" {
+	switch normalized {
+	case "hysteria2":
 		return ContainerHysteria
+	case "sing-box":
+		return ContainerSingbox
 	}
 	return ContainerType(normalized)
 }

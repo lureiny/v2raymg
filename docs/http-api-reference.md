@@ -1,6 +1,6 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-12-07 (v9 - 新增集群内直连入站联动作为链式下游 `chain_target` / Option A `ChainRelay`、Snell 出站支持、`DELETE /api/inbounds` `force` 与 `409 Conflict`、`GET /api/inbounds` / `GET /api/inbound` `chain_ref`、`AuthHysteria2` relay 鉴权与 CLI 同步)
+> 更新时间: 2026-12-08 (v10 - 新增 Mode B `singbox` / `sing-box` 容器支持：7 协议入站、10 协议链式出站、`chain_target` 联动与动态容器启停)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
@@ -473,7 +473,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 |---|---|---|---|
 | `target` | string | 否 | 目标节点名，空则默认本机 |
 | `username` | string | 视认证方式 | 见下方认证规则 |
-| `container` | string | **是** | 容器类型，如 `"xray"` |
+| `container` | string | **是** | 容器类型，如 `"xray"`、`"mihomo"`、`"singbox"`、`"hysteria"`、`"snell"` |
 | `inbound` | string | **是** | inbound tag |
 | `port` | uint32 | 否 | `0` = 随机分配，`>0` = 指定端口 |
 
@@ -576,7 +576,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 #### GET /api/inbound - 获取 Inbound 详细配置
 
-跨全容器（`xray`、`mihomo`、`snell`、`hysteria` 及未来通过 `ContainerMgr` 注册的新容器）查询单个或全部 inbound 的统一结构化详情（`inbound.Detail`）。
+跨全容器（`xray`、`mihomo`、`singbox`、`snell`、`hysteria` 及未来通过 `ContainerMgr` 注册的新容器）查询单个或全部 inbound 的统一结构化详情（`inbound.Detail`）。
 
 **Query:** `?target=节点名&src_tag=inbound-tag&container=all`
 
@@ -584,7 +584,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 |------|------|------|------|
 | `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（默认 `"all"`） |
 | `src_tag` | string | 否 | 可选 inbound tag；省略或留空返回该节点所有匹配 inbound 的 JSON 数组（`[]Detail`）；传入具体 tag 时返回单个 `Detail` JSON 对象 |
-| `container` | string | 否 | 可选容器过滤（如 `xray`、`mihomo`、`snell`、`hysteria` 等）；省略、留空或传 `"all"`（不区分大小写）表示不过滤、查询全部容器；通过 `NormalizeContainerType` 归一化（如 `"hysteria2"` 自动映射为 `"hysteria"`，无硬编码白名单）。同时指定 `src_tag` 与 `container` 时，若该 inbound 实际属于其他容器，对应节点将报错拒绝（全部目标节点均不匹配时返回 HTTP `500`） |
+| `container` | string | 否 | 可选容器过滤（如 `xray`、`mihomo`、`singbox`、`snell`、`hysteria` 等）；省略、留空或传 `"all"`（不区分大小写）表示不过滤、查询全部容器；通过 `NormalizeContainerType` 归一化（如 `"hysteria2"` 自动映射为 `"hysteria"`、`"sing-box"` 自动映射为 `"singbox"`，无硬编码白名单）。同时指定 `src_tag` 与 `container` 时，若该 inbound 实际属于其他容器，对应节点将报错拒绝（全部目标节点均不匹配时返回 HTTP `500`） |
 
 **Response (200):**
 ```json
@@ -600,7 +600,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `container` | string | 所属容器类型（如 `xray`、`mihomo`、`snell`、`hysteria`） |
+| `container` | string | 所属容器类型（如 `xray`、`mihomo`、`singbox`、`snell`、`hysteria`） |
 | `tag` | string | inbound tag（唯一标识） |
 | `protocol` | string | 代理协议（`vless`/`vmess`/`trojan`/`shadowsocks`/`snell`/`hysteria2`/`tuic`/`anytls` 等） |
 | `port` | uint32 | 容器监听端口 |
@@ -686,13 +686,13 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 |------|------|------|------|
 | `target` | string | 否 | 目标节点名或 `node_id`，空则为本节点 |
 | `tag` | string | 否 | inbound 唯一标识，空则自动生成；需匹配 `^[a-zA-Z0-9._-]{1,64}$`，禁止以保留前缀 `__` 开头，并在全容器与持久化存储间全局查重 |
-| `protocol` | string | 否 | 入站协议类型，默认 `vless`；支持 `vless` \| `vmess` \| `trojan` \| `ss`/`shadowsocks` \| `hysteria2` \| `tuic` \| `anytls`（后三者仅限 `container: "mihomo"`） |
+| `protocol` | string | 否 | 入站协议类型，默认 `vless`；支持 `vless` \| `vmess` \| `trojan` \| `ss`/`shadowsocks` \| `hysteria2` \| `tuic` \| `anytls`（后三者仅限 `container: "mihomo"` 或 `"singbox"`） |
 | `transport` | string | 否 | 传输层协议，默认 `tcp`（也可用 `stream` 字段，向后兼容；`hysteria2`/`tuic`/`anytls` 留空） |
 | `domain` | string | 否 | TLS 证书域名；为空时自动使用自签证书 |
 | `port` | int | 否 | 监听端口，0 则随机分配 |
 | `security` | string | 否 | 安全类型，默认 `tls`；支持 `tls` \| `reality` \| `xtls` \| `none` |
 | `self_signed` | bool | 否 | 是否使用自签证书（仅 TLS） |
-| `container` | string | 否 | 容器类型，默认 `xray`；支持 `xray` \| `mihomo` \| `hysteria` \| `snell` |
+| `container` | string | 否 | 容器类型，默认 `xray`；支持 `xray` \| `mihomo` \| `singbox` \| `hysteria` \| `snell`（支持 `"sing-box"` → `"singbox"`、`"hysteria2"` → `"hysteria"` 归一化） |
 
 **链式代理与分组控制字段（Chain Proxy & Inbound Groups）:**
 
@@ -709,7 +709,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | 子字段 | 类型 | 必填 | 说明 |
 |---|---|---|---|
 | `node` | string | **是** | 出口节点名称或 `node_id`；禁止 `"all"`，存在重名节点时必须传 `node_id`（匹配多个节点返回 `400`），且不能与入口节点相同（自环返回 `400`） |
-| `container` | string | **是** | 出口节点容器：`xray` \| `mihomo` \| `snell` \| `hysteria`（经 `NormalizeContainerType` 归一化，`hysteria2` → `hysteria`） |
+| `container` | string | **是** | 出口节点容器：`xray` \| `mihomo` \| `singbox` \| `snell` \| `hysteria`（经 `NormalizeContainerType` 归一化，`hysteria2` → `hysteria`，`sing-box` → `singbox`） |
 | `inbound` | string | **是** | 出口节点目标 `direct` 入站 tag（如 `xray`/`mihomo` 自建直连入站，或 Mode A 固定 tag `snell-default` / `hysteria-default`）；禁止指向 `chain` 入站（嵌套返回 `400`） |
 | `host_override` | string | 否 | 覆盖写入入口节点 `outbound_uri` 的出口连接主机/域名（例如反代/中转入口域名；省略时按出口节点 `proxy_host` → `s.Host` 顺序回退） |
 
@@ -751,10 +751,10 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 }
 ```
 - `chain_target` 多入口节点请求：`{"code": 0, "msg": "ok", "results": {"<node>": {"tag": "...", "chain_ref": {...}}}}`
-- **Option A 凭据隔离与无污染**：出口节点容器内不新增任何用户或修改现有直连入站，`chain_relays` 专属 Forward 端口（内部用户名 `__relay:<relay_id>`）不进入 `users`、`/sub`、用户流量统计或 `/api/metrics`；`xray` / `mihomo` / `snell` 复用入站既有共享凭据，`hysteria`（Mode A）额外签发每条 relay 独立的 `auth_token`。`outbound_uri` 与 `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或错误消息中；若入口创建失败会同步执行 `RevokeChainRelay` 回滚（5s 超时保护）。出口容器禁用/重启用及节点进程重启会自动保留原 `bind_port` 恢复 relay。
+- **Option A 凭据隔离与无污染**：出口节点容器内不新增任何用户或修改现有直连入站，`chain_relays` 专属 Forward 端口（内部用户名 `__relay:<relay_id>`）不进入 `users`、`/sub`、用户流量统计或 `/api/metrics`；`xray` / `mihomo` / `singbox` / `snell` 复用入站既有共享凭据，`hysteria`（Mode A）额外签发每条 relay 独立的 `auth_token`。`outbound_uri` 与 `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或错误消息中；若入口创建失败会同步执行 `RevokeChainRelay` 回滚（5s 超时保护）。出口容器禁用/重启用及节点进程重启会自动保留原 `bind_port` 恢复 relay。
 
 **Error（`POST /api/inbound/fast`）:**
-- `400`：参数不合法，含 `chain_uri` 与 `chain_target` 同时传入、`direct` 入站传 `chain_uri`/`chain_target`、`chain_target.node` 为空/`"all"`/重名歧义、自环、目标容器/入站不存在或 `disabled`、试图嵌套 `chain` 入站、不支持作为下游的协议（如 `xray` 下游仅支持 `vless`/`vmess`/`trojan`/`shadowsocks`），或非法 `tag`/`groups`
+- `400`：参数不合法，含 `chain_uri` 与 `chain_target` 同时传入、`direct` 入站传 `chain_uri`/`chain_target`、`chain_target.node` 为空/`"all"`/重名歧义、自环、目标容器/入站不存在或 `disabled`、试图嵌套 `chain` 入站、不支持作为下游的协议（如 `xray` 下游仅支持 `vless`/`vmess`/`trojan`/`shadowsocks`/`socks5`/`http`），或非法 `tag`/`groups`
 - `502`：入口或出口节点未就绪/未注册集群（`"no available node"` / `"no available exit node"` / gRPC 传输超时或不可达）
 - `500`：入口节点创建失败（已触发出口 relay 自动回滚；错误信息经 `SanitizeChainURIError` 脱敏，含 SIP002 `ss://` 与 `vmess://` base64 解码密钥）
 
@@ -762,8 +762,9 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 - **1:1 不可变绑定**：仅允许在**新建 inbound** 时绑定 `inbound_type="chain"` 与 `chain_uri` / `chain_target`，不支持原地修改已有 inbound 的类型或后端 URI（如需更换上游，请先 `DELETE /api/inbounds` 再新建）。
 - **容器能力矩阵**（可通过 `GET /api/containers` 的 `details[].supports_chain` 查询）：
   - `mihomo`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`、`snell`（v1..v5，`obfs`/`obfs-host`）、`hysteria2`/`hy2`、`tuic`、`anytls`、`socks5`、`http`/`https` 后端出站；入站同时支持 `vless`/`vmess`/`trojan`/`ss`/`hysteria2`/`tuic`/`anytls`。
+  - `singbox`（`supports_chain: true`）：入站支持 `vless`/`vmess`/`trojan`/`ss`（plain 及原生 `shadow-tls` v1–v3 伴生入站）/`hysteria2`/`tuic`/`anytls`（传输支持 `tcp`/`ws`/`grpc`/`httpupgrade`/`h2`，不支持 `xhttp`/`splithttp`；所有 TLS 入站强制 `cert_file`+`key_file`，Reality 仅支持单个 `server_names`，拒绝 `reject_unknown_sni` 与 `reality_min_client_ver`）；链式出站支持 `vless`、`vmess`（拒绝非 `none` `header_type`）、`trojan`（不支持 `flow`）、`ss`（含 `shadow-tls` 伴生出站+`detour` 及内置 `obfs-local`/`v2ray-plugin`）、`hysteria2`/`hy2`（支持 `salamander`/`gecko` 混淆；`pinSHA256` 仅支持 32 字节 Base64 SPKI，拒绝 hex/证书哈希 pin）、`tuic`、`anytls`、`socks5`、`http`/`https`、`snell`（**仅支持 v4 含 `obfs_mode`/`obfs_host` 与 v6**；v1–v3 与 v5 需改用 `mihomo`）。详见 [singbox-container.md](singbox-container.md)。
   - `xray`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`（不支持外部 SIP003 plugin）、`socks5`、`http`/`https` 后端出站；**不支持** `snell`/`hysteria2`/`tuic`/`anytls` 出站；且因 Xray 26.2.6+ 移除了 `allowInsecure`、`network: "http"`（`h2`）、`security: "xtls"` 及 legacy XTLS flow，含此类参数的 `chain_uri` 会被直接拒绝，请改用 `mihomo` 容器（或将传输改为 `xhttp`）。
-  - `hysteria` / `snell`（`supports_chain: false`）：不支持创建 `chain` 入站作为入口，但完整支持 `groups`、`PUT /api/inbounds/groups`，且均可作为 `chain_target` 的集群内出口直连下游（搭配 `mihomo` 作为入口）。
+  - `hysteria` / `snell`（`supports_chain: false`）：不支持创建 `chain` 入站作为入口，但完整支持 `groups`、`PUT /api/inbounds/groups`，且均可作为 `chain_target` 的集群内出口直连下游（搭配 `mihomo` 或 `singbox` 作为入口）。
 - **Loopback 收口与 Fail-Closed**：`FastAddInbound` 默认监听地址为 `127.0.0.1`；`inbound_type="chain"` 时**强制锁定 `listen` 与 `listen_addr` 均为 `127.0.0.1`**（若 `extra_params` 传入其他监听地址将直接拒绝），用户流量统一经 Forward 层复用既有用户级限速与流量统计。后端断连时严格 Fail-Closed，绝不回落直连。
 - **后端地址准入策略（方案 A）**：无条件拦截未指定地址（`0.0.0.0/8`、`::`）、非标准/尾部点号数值 IPv4（如 `127.1`、`2130706433`、`0x7f000001`、`127.0.0.1.`）、多播/广播、链路本地/云元数据段（`169.254.0.0/16`、`fe80::/10`）以及本机管理端口和已分配端口；默认放行公网、Tailscale（`100.64.0.0/10`）、RFC1918 与 IPv6 ULA（`fc00::/7`）；默认拒绝 loopback（`127.0.0.0/8`、`::1`、`localhost`），仅在节点配置显式开启 `end_node.allow_loopback_chain_target: true` 时放行（开启后仍硬拦截管理端口与已分配端口）；域名按原样保留以支持动态 DDNS（Xray 26+ 出站设 `targetStrategy: "AsIs"`）。
 
@@ -802,7 +803,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | key | 类型 | 说明 |
 |-----|------|------|
 | `tls_min_version` | string | TLS 最低版本，如 `1.3` |
-| `tls_reject_unknown_sni` | "true"/"false" | 拒绝未知 SNI |
+| `tls_reject_unknown_sni` | "true"/"false" | 拒绝未知 SNI（`singbox` 不支持） |
 | `ocsp_stapling` | string(int) | OCSP 装订间隔秒数 |
 | `sniffing_dest_override` | string | 嗅探目标覆盖，逗号分隔，如 `http,tls,quic` |
 | `sniffing_route_only` | "true"/"false" | 仅路由不替换目标 |
@@ -814,7 +815,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `utls_fingerprint` | string | Reality 客户端 fingerprint，如 `chrome` |
 | `skip_cert_verify` | "true"/"false" | 订阅侧跳过证书校验提示 |
 
-**Shadowsocks 插件便捷字段**（仅 mihomo container 接入）:
+**Shadowsocks 插件便捷字段**（`mihomo` / `singbox` container 接入）:
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
@@ -824,40 +825,41 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `plugin_path` | string | v2ray-plugin path |
 | `plugin_tls` | bool | v2ray-plugin TLS 开关 |
 | `plugin_password` | string | shadow-tls 密码 |
-| `plugin_version` | string | shadow-tls 版本（`2` / `3`） |
+| `plugin_version` | string | shadow-tls 版本（`mihomo`：`2`/`3`；`singbox`：`1`/`2`/`3`，默认 `3`） |
 
-> shadow-tls 是网络层 wrapper proxy，**不会下发到 mihomo SS listener**；服务端只跑 plain SS，shadow-tls 信息只写入订阅 Extensions 用于客户端 Clash 配置生成。
+> - `mihomo`：`shadow-tls` 不会下发到 mihomo SS listener，服务端跑 plain SS，shadow-tls 信息写入订阅 Extensions；`obfs` / `v2ray-plugin` 原生支持。
+> - `singbox`：原生支持 `shadow-tls`（v1–v3 伴生 `shadowtls` 入站 + `detour` 到无端口 `shadowsocks` 入站 `tag__ss`，`plugin_host` 必填且 v2/v3 必填 `plugin_password`）；因 `sing-box` `shadowsocks` inbound 无 `plugin` 字段，入站侧拒绝 `obfs`/`obfs-local`/`simple-obfs`/`v2ray-plugin`/`kcptun`。
 
-**Hysteria2 便捷字段**（仅 mihomo container 接入）:
+**Hysteria2 便捷字段**（`mihomo` / `singbox` container 接入）:
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `obfs` | string | 当前仅支持 `salamander`；空值代表不开 obfs |
 | `obfs_password` | string | obfs=salamander 时必填 |
-| `up` | string | 上行带宽宣告，如 `50 Mbps`（mihomo 字符串解析） |
-| `down` | string | 下行带宽宣告，如 `100 Mbps` |
-| `masquerade` | string | 服务端伪装，URL（`https://...`）/ `file:/path` / `proxy:...`；**仅服务端**,不下发到客户端配置 |
+| `up` | string | 上行带宽宣告，如 `50 Mbps`（`mihomo` 原样字符串；`singbox` 换算为整数 `up_mbps` ≥ 1） |
+| `down` | string | 下行带宽宣告，如 `100 Mbps`（`singbox` 换算为整数 `down_mbps` ≥ 1） |
+| `masquerade` | string | 服务端伪装，URL（`http(s)://...`）/ `file:/path`（或 `file://...`）/ `proxy:http(s)://...`；**仅服务端**,不下发到客户端配置 |
 | `ignore_client_bandwidth` | bool | 服务端忽略客户端宣告的 up/down,使用 BBR 拥塞控制；可与 up/down 共存 |
 
-> Hysteria2 是 QUIC over UDP；mihomo 容器创建 hy2 inbound 时 forward 层自动用 UDP 转发规则（其它协议保持 TCP 默认）。证书与 vless/vmess/trojan 共用 `cert_file`/`key_file`/`certificate`/`key`/`domain`/`self_signed` 来源（mihomo yaml 中映射为 `certificate`/`private-key`）。
+> Hysteria2 是 QUIC over UDP；`mihomo` 与 `singbox` 容器创建 hy2 inbound 时 forward 层均自动使用 UDP 转发规则（其它除 `tuic` 外的协议保持 TCP 默认）。证书与 vless/vmess/trojan 共用 `cert_file`/`key_file`/`certificate`/`key`/`domain`/`self_signed` 来源（`mihomo` 映射为 `certificate`/`private-key`，`singbox` 映射为 `certificate_path`/`key_path`）。
 >
 > Hysteria2 的标准 `hysteria2://` URI 仅携带 `obfs`/`obfs-password`/`sni`/`insecure`/`pinSHA256`；`up`/`down`/`masquerade` 不在 URI 标准中,通过订阅 Extensions 透传到客户端 Clash 配置。
 
-**TUIC 便捷字段**（仅 mihomo container 接入）:
+**TUIC 便捷字段**（`mihomo` / `singbox` container 接入）:
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
 | `congestion_controller` | string | 拥塞控制算法：`bbr` \| `cubic` \| `new_reno` |
-| `udp_relay_mode` | string | UDP 中继模式：`native` \| `quic` |
-| `zero_rtt_handshake` | bool | 客户端侧提示参数，开启 0-RTT 握手（`reduce-rtt`） |
-| `heartbeat_interval` | string | 客户端侧心跳间隔，如 `"10s"` 或纯毫秒数 |
+| `udp_relay_mode` | string | UDP 中继模式：`native` \| `quic`（服务端透传订阅，`singbox`/`mihomo` listener 由客户端控制） |
+| `zero_rtt_handshake` | bool | 开启 0-RTT 握手（`singbox` 同时写入服务端 `zero_rtt_handshake` 与客户端 `reduce-rtt`；`mihomo` 仅客户端 hint） |
+| `heartbeat_interval` | string | 心跳间隔，如 `"10s"` 或纯毫秒数（`singbox` 写入服务端 `heartbeat` 并透传订阅；`mihomo` 仅客户端 hint） |
 | `disable_sni` | bool | 客户端侧提示参数，关闭 SNI |
 
-**AnyTLS 便捷字段**（仅 mihomo container 接入）:
+**AnyTLS 便捷字段**（`mihomo` / `singbox` container 接入）:
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `padding_scheme` | string | 服务端内联 padding scheme 文本（仅服务端） |
+| `padding_scheme` | string | 服务端内联 padding scheme 文本（仅服务端；`singbox` 按行拆分为 `[]string`） |
 | `idle_session_check_interval_seconds` | int | 客户端侧空闲会话检测间隔秒数（`0` 使用运行时默认值） |
 | `idle_session_timeout_seconds` | int | 客户端侧空闲会话超时秒数（`0` 使用运行时默认值） |
 | `min_idle_session` | int | 客户端侧最小空闲会话数（`0` 使用运行时默认值） |
@@ -866,7 +868,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 **Transport:** `tcp` | `ws` | `h2`（`http` 自动 normalize 为 `h2`）| `grpc` | `httpupgrade` | `xhttp` | `splithttp`（Hysteria2 / TUIC 是 QUIC 固定，AnyTLS 是 TCP 原生，三者无需填写 transport 字段）
 
-> 注意:mihomo container 的 FastAdd 支持范围按协议收窄。HTTP 层接受的 transport 是跨 container 的全集,具体组合以表格为准。
+> 注意:`mihomo` 与 `singbox` container 的 FastAdd 支持范围按各自内核能力收窄。HTTP 层接受的 transport 是跨 container 的全集,具体组合以表格为准。
 
 **支持的协议组合:**
 
@@ -879,6 +881,13 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | Hysteria2(mihomo) | QUIC(固定,不接受 transport 字段) | tls(reality / none 拒绝) | 必填 cert；可选 obfs=salamander、up/down 带宽宣告、ignore_client_bandwidth、masquerade(server-only) |
 | TUIC(mihomo) | QUIC(固定,不接受 transport 字段) | tls | 必填 cert；Forward 层走 UDP；可选 `congestion_controller` / `udp_relay_mode` 及客户端侧 hints |
 | AnyTLS(mihomo) | TCP(原生,无需 transport 字段) | tls | 必填 cert；可选 `padding_scheme`(server-only) 及客户端侧空闲会话参数 |
+| VLESS(singbox) | tcp, ws, grpc, httpupgrade, h2 | none, tls, reality | TLS 必填 `cert_file`+`key_file`；Reality 仅单 `server_names`；不支持 `xhttp`/`splithttp`、非 `none` `decryption`、`xtls`、`reject_unknown_sni`/`reality_min_client_ver`；`flow=xtls-rprx-vision` 仅限 `tcp`+`tls`/`reality` |
+| VMess(singbox) | tcp, ws, grpc, httpupgrade, h2 | none, tls, reality | TLS 必填 `cert_file`+`key_file`；Reality 仅单 `server_names`；不支持 `xhttp`/`splithttp`、`xtls`、`reject_unknown_sni`/`reality_min_client_ver` |
+| Trojan(singbox) | tcp, ws, grpc, httpupgrade, h2 | tls, reality | 需 `tls`（必填 `cert_file`+`key_file`）或 `reality`（单 `server_names`）；不支持 `xhttp`/`splithttp`、`flow`、`reject_unknown_sni`/`reality_min_client_ver` |
+| Shadowsocks(singbox) | tcp | none | 支持 AEAD 与 `2022-blake3-*`；原生支持 `shadow-tls`（v1–v3 伴生入站，内部 `<tag>__ss` 仅绑 `127.0.0.1` TCP），拒绝其他 SIP003 入站插件 |
+| Hysteria2(singbox) | QUIC(固定,不接受 transport 字段) | tls(reality / none 拒绝) | 必填 cert；Forward 层走 UDP；支持 `obfs=salamander`、整数 Mbps `up`/`down`、`ignore_client_bandwidth`、`masquerade` |
+| TUIC(singbox) | QUIC(固定,不接受 transport 字段) | tls | 必填 cert；Forward 层走 UDP；支持 `congestion_controller`/`zero_rtt_handshake`/`heartbeat_interval` 及客户端侧 hints |
+| AnyTLS(singbox) | TCP(原生,无需 transport 字段) | tls | 必填 cert；支持多行 `padding_scheme` 及客户端侧空闲会话参数 |
 | Xray | 见 xray 协议矩阵 | 见 xray 协议矩阵 | `inbound_type="chain"` 时仅支持 `vless`/`vmess`/`trojan`/`ss`(无外部插件)/`socks5`/`http` 出站 |
 
 Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`domain` 或 `self_signed`)；Trojan+Reality 使用 `reality-config`，不需要也不会由 `FillDefaults` 强制补 TLS 证书。
@@ -1030,7 +1039,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### GET /api/inbounds - 列出所有 Inbound
 
-跨容器（`xray`、`snell`、`hysteria`、`mihomo`）列出全量 inbound 元数据（管理员控制面不受用户分组过滤）。
+跨容器（`xray`、`snell`、`hysteria`、`mihomo`、`singbox`）列出全量 inbound 元数据（管理员控制面不受用户分组过滤）。
 
 **Query:** `?target=节点名`（省略或为空时默认 `"all"`，支持节点名或 `node_id`）
 
@@ -1076,7 +1085,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 | 字段 | 类型 | 说明 |
 |------|------|------|
-| `container` | string | 所属容器类型：`xray` \| `snell` \| `hysteria` \| `mihomo` |
+| `container` | string | 所属容器类型：`xray` \| `snell` \| `hysteria` \| `mihomo` \| `singbox` |
 | `name` | string | inbound tag（唯一标识） |
 | `inbound_type` | string | `"direct"` 或 `"chain"` |
 | `groups` | []string | 允许访问的用户组（为空或未设置时省略，表示继承 `node.groups`） |
@@ -1091,7 +1100,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### PUT /api/inbounds/groups - 动态更新 Inbound 允许的用户分组
 
-支持跨节点、跨全部 4 个容器（`xray` / `snell` / `hysteria` / `mihomo`）在运行期原子替换指定 inbound 的 `groups`，**不重启代理进程**、不断开仍合法用户的现有连接，并立即持久化到 SQLite 与双向重算 Forward 端口分配/回收。
+支持跨节点、跨全部 5 个容器（`xray` / `snell` / `hysteria` / `mihomo` / `singbox`）在运行期原子替换指定 inbound 的 `groups`，**不重启代理进程**、不断开仍合法用户的现有连接，并立即持久化到 SQLite 与双向重算 Forward 端口分配/回收。
 
 **Request:**
 ```json
@@ -1106,7 +1115,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
 | `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
-| `container` | string | **是** | 所属容器：`xray` \| `snell` \| `hysteria` \| `mihomo`（经 `NormalizeContainerType` 去空白、小写化并支持 `hysteria2` → `hysteria`） |
+| `container` | string | **是** | 所属容器：`xray` \| `snell` \| `hysteria` \| `mihomo` \| `singbox`（经 `NormalizeContainerType` 去空白、小写化并支持 `hysteria2` → `hysteria`、`sing-box` → `singbox`） |
 | `name` | string | **是** | inbound tag/名称 |
 | `groups` | []string | 否 | 新的入站允许用户组数组（全量替换；非空时覆盖 `node.groups`，传入 `[]` 或省略则清空并继承 `node.groups`，集群模式下空 `node.groups` 为 Fail-Closed）。组名需匹配 `^[a-zA-Z0-9._-]{1,64}$` |
 
@@ -1130,12 +1139,12 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 ```json
 {
   "target": "节点名",
-  "container": "xray|snell|hysteria|mihomo",
+  "container": "xray|snell|hysteria|mihomo|singbox",
   "name": "inbound-tag",
   "force": false
 }
 ```
-- `container` 和 `name` 必填（`container` 经 `NormalizeContainerType` 归一化，支持 `hysteria2` → `hysteria`，**空串直接拒绝，绝不默认映射到 `xray`**）。
+- `container` 和 `name` 必填（`container` 经 `NormalizeContainerType` 归一化，支持 `hysteria2` → `hysteria`、`sing-box` → `singbox`，**空串直接拒绝，绝不默认映射到 `xray`**）。
 - **下游引用冲突保护（409 Conflict）**：若目标入站正被活跃上游 `chain` 入站引用，默认（`force: false`）返回 `409`（RPC Code `602`）列出引用来源 `source_node:source_tag`；显式传入 `force: true` 可强制删除并吊销本节点关联的 chain relay 规则。
 - **Mode A 容器特殊语义（`snell` / `hysteria`）**：删除 `snell-default` / `hysteria-default` 不会停止容器进程，而是持久化 `inboundEnabled=false`（Fail-Closed）并拆除所有活跃用户的转发规则；该禁用状态跨进程重启及容器禁用/重新启用周期均保持 Fail-Closed，直至显式重建启用。
 
@@ -1298,7 +1307,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 > **配置废弃提示**：在节点配置文件 `containers:` 段中配置或开关容器已标记废弃，仅保留用于首次升级引导迁移（写入 SQLite `container_states`）。持久化后 SQLite `container_states` 在重启时优先于配置文件；推荐统一通过本接口动态管理容器启停。
 
-**Path:** `:type` - 容器类型（如 `xray`、`mihomo`、`hysteria`、`hysteria2`、`snell` 等；`hysteria2` 自动归一化为 `hysteria`）
+**Path:** `:type` - 容器类型（如 `xray`、`mihomo`、`singbox`、`hysteria`、`hysteria2`、`snell` 等；`hysteria2` 自动归一化为 `hysteria`，`sing-box` 自动归一化为 `singbox`）
 
 **Request（禁用示例）:**
 ```json
@@ -1614,7 +1623,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
 - **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 34 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
-- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
+- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
 

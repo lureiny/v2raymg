@@ -11,8 +11,10 @@ import (
 // Contract:
 //
 //   - KeyPassword is required — caller-supplied or fabricated by FillDefaults.
-//   - Transport defaults to TCP. mihomo Alpha Trojan accepts tcp / ws / grpc;
-//     httpupgrade, xhttp, splithttp, and h2 are rejected early.
+//   - Transport defaults to TCP. All transports accepted by parseTransport
+//     (tcp, ws, grpc, httpupgrade, xhttp, splithttp, h2) are allowed here;
+//     container-specific listener restrictions (such as mihomo accepting
+//     only tcp / ws / grpc) are enforced at the container validation layer.
 //   - Security defaults to TLS. Trojan is TLS-based at the wire level; explicit
 //     security=none is rejected. Reality is allowed and carries its key material
 //     through SecuritySpec.Reality.
@@ -28,22 +30,6 @@ func parseTrojan(raw map[string]any, pp *ProtocolParams) error {
 	}
 	if transport == nil {
 		transport = &TransportSpec{Kind: contracts.TransportTCP}
-	}
-	switch transport.Kind {
-	case contracts.TransportTCP, contracts.TransportWS, contracts.TransportGRPC:
-		// ok
-	case contracts.TransportHTTPUpgrade:
-		return fmt.Errorf("%w: trojan transport=httpupgrade not supported by mihomo listener; use ws or grpc",
-			ErrInvalidCombination)
-	case contracts.TransportXHTTP, contracts.TransportSplitHTTP:
-		return fmt.Errorf("%w: trojan transport=%s not supported by mihomo listener; use ws or grpc",
-			ErrInvalidCombination, transport.Kind)
-	case "h2":
-		return fmt.Errorf("%w: trojan transport=h2 not supported by mihomo listener; use ws or grpc",
-			ErrInvalidCombination)
-	default:
-		return fmt.Errorf("%w: trojan transport %q not supported by mihomo listener",
-			ErrInvalidCombination, transport.Kind)
 	}
 
 	security, err := parseSecurity(raw)

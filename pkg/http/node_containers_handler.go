@@ -56,7 +56,7 @@ func (s *HttpServer) containersEndpoint() Endpoint[ContainersReq, ContainersResp
 		Scope:          ScopeAdmin,
 		Help:           containersHelp,
 		MCPName:        "list_containers",
-		MCPDescription: "List proxy container types (such as xray, hysteria, snell, mihomo) on target cluster nodes. Set include_disabled=true to include disabled or unloaded containers in details.",
+		MCPDescription: "List proxy container types (such as xray, mihomo, singbox, hysteria, snell) on target cluster nodes. Set include_disabled=true to include disabled or unloaded containers in details.",
 		ReadOnly:       true,
 		Execute: func(ctx context.Context, caller Caller, req ContainersReq) (ContainersResp, error) {
 			target := req.Target
@@ -159,12 +159,12 @@ func (handler *ContainersHandler) help() string {
 
 const setContainerEnabledHelp = `PUT /api/containers/:type
 	动态启用或禁用指定 container（状态持久化至 SQLite container_states）
-	path: type — container 类型（xray/mihomo/hysteria/snell 等）
+	path: type — container 类型（xray/mihomo/singbox/hysteria/snell 等）
 	body: {"target": "", "enabled": true|false, "config": {...}}`
 
 // SetContainerEnabledReq is the request payload for PUT /containers/:type (MCP tool: set_container_enabled).
 type SetContainerEnabledReq struct {
-	Type    string         `json:"type" path:"type" jsonschema:"Container type to enable or disable (e.g. 'xray', 'mihomo', 'hysteria', 'snell')."`
+	Type    string         `json:"type" path:"type" jsonschema:"Container type to enable or disable (e.g. 'xray', 'mihomo', 'singbox', 'hysteria', 'snell')."`
 	Target  string         `json:"target,omitempty" jsonschema:"Target cluster node name, node_id, or 'all' (defaults to the local node when omitted)."`
 	Enabled *bool          `json:"enabled" jsonschema:"Whether the container should be enabled (true) or disabled (false) (required)."`
 	Config  map[string]any `json:"config,omitempty" jsonschema:"Optional container config overrides (JSON object); only supported when enabled is true."`
@@ -183,7 +183,7 @@ func (s *HttpServer) setContainerEnabledEndpoint() Endpoint[SetContainerEnabledR
 		Scope:          ScopeAdmin,
 		Help:           setContainerEnabledHelp,
 		MCPName:        "set_container_enabled",
-		MCPDescription: "Dynamically enable or disable a proxy container (xray, mihomo, hysteria, snell, etc.) on target cluster node(s). Disabling stops the container and suspends active forward rules while preserving persisted inbounds and port mappings. Target defaults to the local node when omitted.",
+		MCPDescription: "Dynamically enable or disable a proxy container (xray, mihomo, singbox, hysteria, snell, etc.) on target cluster node(s). Disabling stops the container and suspends active forward rules while preserving persisted inbounds and port mappings. Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    true,
 		Execute: func(ctx context.Context, caller Caller, req SetContainerEnabledReq) (SetContainerEnabledResp, error) {

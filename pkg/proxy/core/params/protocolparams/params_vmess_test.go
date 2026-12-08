@@ -208,22 +208,65 @@ func TestParseVMessRequiresUUID(t *testing.T) {
 	}
 }
 
-// TestParseVMessRejectsUnsupportedTransports locks the parseVMess gate
-// against mihomo-unsupported transports. mihomo Alpha VmessOption only
-// has ws-path and grpc-service-name; httpupgrade / xhttp / splithttp /
-// h2 are never valid. Give the caller a pointed error rather than
-// letting profilegen's default branch fail later.
-func TestParseVMessRejectsUnsupportedTransports(t *testing.T) {
-	for _, kind := range []string{"httpupgrade", "xhttp", "splithttp", "h2"} {
-		t.Run(kind, func(t *testing.T) {
-			_, err := Parse(map[string]any{
+// TestParseVMessAcceptsPluggableTransports verifies that protocolparams.Parse
+// accepts httpupgrade, h2 (and "http" alias), xhttp, and splithttp cleanly,
+// leaving container-specific rejections (such as mihomo) to the container layer.
+func TestParseVMessAcceptsPluggableTransports(t *testing.T) {
+	t.Run("httpupgrade", func(t *testing.T) {
+		pp, err := Parse(map[string]any{
+			KeyProtocol:        "vmess",
+			KeyPort:            uint32(443),
+			KeyUUID:            "abc",
+			KeyTransport:       "httpupgrade",
+			KeyHTTPUpgradePath: "/vm-up",
+			KeyHTTPUpgradeHost: "up.vmess.example",
+		})
+		if err != nil {
+			t.Fatalf("Parse(httpupgrade) unexpected err: %v", err)
+		}
+		if pp.Transport == nil || pp.Transport.Kind != contracts.TransportHTTPUpgrade ||
+			pp.Transport.HTTPUpgradePath != "/vm-up" || pp.Transport.HTTPUpgradeHost != "up.vmess.example" {
+			t.Fatalf("unexpected transport spec: %+v", pp.Transport)
+		}
+	})
+
+	for _, rawKind := range []string{"h2", "http"} {
+		t.Run(rawKind, func(t *testing.T) {
+			pp, err := Parse(map[string]any{
 				KeyProtocol:  "vmess",
 				KeyPort:      uint32(443),
 				KeyUUID:      "abc",
-				KeyTransport: kind,
+				KeyTransport: rawKind,
+				KeyHTTPPath:  "/vm-h2",
+				KeyHTTPHost:  []string{"h1.example", "h2.example"},
 			})
-			if !errors.Is(err, ErrInvalidCombination) {
-				t.Errorf("%s err = %v, want ErrInvalidCombination", kind, err)
+			if err != nil {
+				t.Fatalf("Parse(%s) unexpected err: %v", rawKind, err)
+			}
+			if pp.Transport == nil || pp.Transport.Kind != "h2" ||
+				pp.Transport.HTTPPath != "/vm-h2" || !reflect.DeepEqual(pp.Transport.HTTPHost, []string{"h1.example", "h2.example"}) {
+				t.Fatalf("unexpected transport spec: %+v", pp.Transport)
+			}
+		})
+	}
+
+	for _, kind := range []contracts.Transport{contracts.TransportXHTTP, contracts.TransportSplitHTTP} {
+		t.Run(string(kind), func(t *testing.T) {
+			pp, err := Parse(map[string]any{
+				KeyProtocol:  "vmess",
+				KeyPort:      uint32(443),
+				KeyUUID:      "abc",
+				KeyTransport: string(kind),
+				KeyXHTTPPath: "/vm-xh",
+				KeyXHTTPHost: "xh.example",
+				KeyXHTTPMode: "auto",
+			})
+			if err != nil {
+				t.Fatalf("Parse(%s) unexpected err: %v", kind, err)
+			}
+			if pp.Transport == nil || pp.Transport.Kind != kind ||
+				pp.Transport.XHTTPPath != "/vm-xh" || pp.Transport.XHTTPHost != "xh.example" || pp.Transport.XHTTPMode != "auto" {
+				t.Fatalf("unexpected transport spec: %+v", pp.Transport)
 			}
 		})
 	}

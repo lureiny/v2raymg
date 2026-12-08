@@ -19,11 +19,11 @@ import (
 //     cipher either. The clash converter hardcodes "auto" on the client
 //     side. Leaving Cipher empty when unspecified keeps this layer
 //     byte-identical with xray's handling.
-//   - Transport defaults to TCP when KeyTransport is absent. mihomo
-//     VmessOption only accepts tcp / ws / grpc — httpupgrade, xhttp,
-//     splithttp and h2 are rejected here with ErrInvalidCombination so
-//     callers see a pointed error instead of a later profilegen default.
-//     Move the gate to the adapter layer if a second consumer wants them.
+//   - Transport defaults to TCP when KeyTransport is absent. All
+//     transports accepted by parseTransport (tcp, ws, grpc, httpupgrade,
+//     xhttp, splithttp, h2) are allowed here; container-specific listener
+//     restrictions (such as mihomo accepting only tcp / ws / grpc) are
+//     enforced at the container validation layer.
 //   - Security may be none / tls / reality — identical to vless.
 func parseVMess(raw map[string]any, pp *ProtocolParams) error {
 	uuid, err := requireString(raw, KeyUUID)
@@ -37,20 +37,6 @@ func parseVMess(raw map[string]any, pp *ProtocolParams) error {
 	}
 	if transport == nil {
 		transport = &TransportSpec{Kind: contracts.TransportTCP}
-	}
-	// mihomo Alpha's VmessOption exposes ws-path / grpc-service-name /
-	// reality-config only — no httpupgrade, xhttp, splithttp, or h2 field.
-	// Reject early; the mihomo-specific gate mirrors parseVLESS.
-	switch transport.Kind {
-	case contracts.TransportHTTPUpgrade:
-		return fmt.Errorf("%w: vmess transport=httpupgrade not supported by mihomo listener; use ws or grpc",
-			ErrInvalidCombination)
-	case contracts.TransportXHTTP, contracts.TransportSplitHTTP:
-		return fmt.Errorf("%w: vmess transport=%s not supported by mihomo listener; use ws or grpc",
-			ErrInvalidCombination, transport.Kind)
-	case "h2":
-		return fmt.Errorf("%w: vmess transport=h2 not supported by mihomo listener; use ws or grpc",
-			ErrInvalidCombination)
 	}
 
 	security, err := parseSecurity(raw)

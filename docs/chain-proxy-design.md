@@ -2,7 +2,7 @@
 
 ## 1. 背景、目标与整体架构
 
-当前 `v2raymg` 各代理容器（`xray`、`mihomo`、`hysteria`、`snell`）管理的 Inbound 均在本节点直接出站（`DIRECT` / `freedom`）。当后端存在**非网络优化线路**（如各地家庭宽带、动态公网 IPv4/IPv6 DDNS、软路由或住宅落地代理）时，客户端本地配置前置代理链不够灵活、难以跨设备统一维护且容易暴露后端凭据。
+当前 `v2raymg` 各代理容器（`xray`、`mihomo`、`singbox`、`hysteria`、`snell`）管理的 Inbound 均在本节点直接出站（`DIRECT` / `freedom`）。当后端存在**非网络优化线路**（如各地家庭宽带、动态公网 IPv4/IPv6 DDNS、软路由或住宅落地代理）时，客户端本地配置前置代理链不够灵活、难以跨设备统一维护且容易暴露后端凭据。
 
 本方案在不破坏现有直连 Inbound 与核心架构原则（见 [PROJECT_GUIDE.md](file:///workspace/v2raymg/PROJECT_GUIDE.md#L65-L93) 与 [container-design-principles.md](file:///workspace/v2raymg/docs/container-design-principles.md#L10-L138)）的前提下，从**代理协议编排**与**多维资源隔离**两个视角构建服务端链式代理体系。
 
@@ -52,9 +52,10 @@ ALTER TABLE inbounds ADD COLUMN remark TEXT NOT NULL DEFAULT '';
   - `InboundTypeDirect = "direct"`（默认，兼容全部历史存量记录）
   - `InboundTypeChain = "chain"`（1:1 专属链式出站）
 - **`store.InboundRecord`**（[inbound_store.go](file:///workspace/v2raymg/pkg/store/inbound_store.go#L9-L15)）：包含 `InboundType string`、`Groups []string`（映射 DB `access_tags` 列）、`ChainOutboundURI string`、`Remark string`。
-- **消除双容器持久化分叉**：
+- **消除多容器持久化分叉**：
   - `xray`：在 `XrayInbound`（[exec_runner.go](file:///workspace/v2raymg/pkg/proxy/containers/xray/exec_runner.go#L1281-L1331)）持有上述元数据，并修复 `AddInboundNative`（[exec_runner.go](file:///workspace/v2raymg/pkg/proxy/containers/xray/exec_runner.go#L790-L800)）硬编码默认 `InboundRecord` 覆盖元数据的问题。
   - `mihomo`：在 `MihomoContainer.persistInbound` 与 `restoreAndPushInbounds`（[container.go](file:///workspace/v2raymg/pkg/proxy/containers/mihomo/container.go#L717-L731)、[L820-L845](file:///workspace/v2raymg/pkg/proxy/containers/mihomo/container.go#L820-L845)）持久化并恢复 `InboundType`、`Groups`、`ChainOutboundURI`、`Remark`。
+  - `singbox`：在 `SingboxInbound`（[inbound.go](file:///workspace/v2raymg/pkg/proxy/containers/singbox/inbound.go#L46-L63)）持有 `InboundType`、`Groups`、`ChainOutboundURI`、`Remark`、`ChainRef`，并在 `SingboxContainer.persistInbound` 与 `loadInboundsFromStoreLocked`（[container.go](file:///workspace/v2raymg/pkg/proxy/containers/singbox/container.go#L785-L920)）持久化并恢复（含 `127.0.0.1` 夹紧）。
 
 ### 2.2 强制“仅限全新 Inbound 绑定”与前置校验流水线
 
@@ -91,6 +92,7 @@ type ChainCapable interface {
 | Container | 适配模式 | `SupportsChainOutbound` | 支持的前置 Inbound 协议 | 支持拨号的后端 `chain_uri` 协议 | 架构依据与边界说明 |
 | :--- | :---: | :---: | :--- | :--- | :--- |
 | **`mihomo`** | 模式 B | **支持（主力推荐）** | `vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `tuic`, `anytls` | `vless`(加密 `none`), `vmess`, `trojan`, `ss`(含 `obfs`/`v2ray-plugin`/`shadow-tls`), `hy2`/`hysteria2`(含 `user:pass` 与 `mport`), `tuic`(v5), `anytls`, `socks5`, `http(s)` | REST `PUT /configs?force=false` 原生支持 `proxies[]` + `listener.proxy` 1:1 绑定且热更不断流；**不支持** `httpupgrade`/`xhttp` 出站及 Xray 专属 VLESS `mlkem768` 加密（由 `ValidateChainURI` 拦截并提示改用 `xray`） |
+| **`singbox`** | 模式 B | **支持** | `vless`, `vmess`, `trojan`, `ss`（plain 及原生 `shadow-tls` v1–v3 伴生入站）, `hysteria2`, `tuic`, `anytls` | `vless`(加密 `none`, 支持 `tcp`/`ws`/`grpc`/`httpupgrade`/`h2`), `vmess`(不支持非 `none` `header_type`), `trojan`(不支持 `flow`), `ss`(含 `shadow-tls` 伴生出站+`detour` 及内置 `obfs-local`/`v2ray-plugin`), `hy2`/`hysteria2`(支持 `mport`、`salamander`/`gecko` 混淆；`pinSHA256` 仅支持 32 字节 Base64 SPKI), `tuic`(v5), `anytls`, `socks5`, `http(s)`, `snell`(仅 v4 含 `obfs_mode`/`obfs_host` 与 v6) | 通过 `BuildConfig` 锁定 `chain` 监听 `127.0.0.1` 并生成 `__chain_out__:<tag>` 出站与 `action: "route"` 规则，经 pre-flight `sing-box check` + `0600` 原子写入后平滑重启（失败自动回滚）；受 `sing-box` 原生限制，**不支持** `xhttp`/`splithttp`、VMess 非 `none` `header_type`、非 `none` VLESS `encryption`/`decryption`、`xtls`、Trojan `flow`、SS 入站其他 SIP003 插件、Snell v1–v3/v5 出站与 hex/证书哈希 `pinSHA256`（详见 [singbox-container.md](file:///workspace/v2raymg/docs/singbox-container.md)） |
 | **`xray`** | 模式 B | **支持** | `vless`, `vmess`, `trojan`, `ss` | `vless`(含 `httpupgrade`/`xhttp`/`reality`/`encryption`), `vmess`, `trojan`, `ss`(纯协议及 2022，不含外部 SIP003 插件进程), `socks5`, `http(s)` | 通过 `HandlerService` + `RoutingService` 动态增删 Outbound 与 `inboundTag -> outboundTag` 规则；**不支持** `hy2`/`tuic`/`anytls` 出站（由 `ValidateChainURI` 拦截并提示改用 `mihomo`） |
 | **`hysteria`** | 模式 A | **不支持** | 固定 `hysteria-default` | — | 单进程单固定占位 Inbound，无法按新建 Inbound 挂载独立上游（需用 Hy2 做前置入口时请指定 `container="mihomo"`） |
 | **`snell`** | 模式 A | **不支持** | 固定 `snell-default` | — | 单进程单固定 Inbound，且官方闭源 `snell-server` 二进制无上游代理出站能力 |
@@ -137,7 +139,7 @@ flowchart TD
 > **必须同步修复的存量并发/权限漏洞**
 > 1. **新节点首次启动 `node.groups` 为空问题**：在 [server.go](file:///workspace/v2raymg/cmd/server.go#L288-L295) 中，必须先向空 `ngStore` 播种 `DefaultGroup`，再调用 `userMgr.EnableClusterSync(...)` 并执行 `BackfillClusterFields()`（同时将空/空白 `Group` 的活跃用户按单调递增版本号回填为配置的 `defaultGroup`），避免首启节点默认可见性 Fail-Closed 拦截默认用户。
 > 2. **`UserSpec.Clone()` 并发安全性**：`UserEvent` 跨协程投递依赖深拷贝 `Clone()`（[user.go](file:///workspace/v2raymg/pkg/proxy/core/contracts/user.go)）。
-> 3. **四容器全量遍历与 `UserEventAdd` 逐入站鉴权**：`xray`/`mihomo`/`hysteria`/`snell` 在对账与 `UserEventAdd`/`UserEventUpdate` 统一通过 `ListAllUsers()` + 逐 Inbound `CanUserAccessInbound` 判定，既保证未授权用户从创建/同步一刻起即零入口，也确保仅通过 Inbound `groups` 覆盖授权的用户不被节点级列表提前过滤。
+> 3. **全容器全量遍历与 `UserEventAdd` 逐入站鉴权**：`xray`/`mihomo`/`singbox`/`hysteria`/`snell` 在对账与 `UserEventAdd`/`UserEventUpdate` 统一通过 `ListAllUsers()` + 逐 Inbound `CanUserAccessInbound` 判定，既保证未授权用户从创建/同步一刻起即零入口，也确保仅通过 Inbound `groups` 覆盖授权的用户不被节点级列表提前过滤。
 
 在 [usermanager.go](file:///workspace/v2raymg/pkg/proxy/usermanager/usermanager.go) 统一收口两个线程安全入口：
 - `CanUserAccessInbound(user *contracts.User, inboundGroups []string) bool`
@@ -149,9 +151,9 @@ flowchart TD
 
 因此，统一分组访问控制在全栈 6 个切面同步闭环：
 
-1. **Forward 端口分配与动态回收（覆盖 `xray` / `mihomo` / `hysteria` / `snell` 全部 4 容器）**：
+1. **Forward 端口分配与动态回收（覆盖 `xray` / `mihomo` / `singbox` / `hysteria` / `snell` 全部 5 容器）**：
    - `FastAddInbound` 先将含 `Groups` 的 Inbound 持久化并写入容器内存，再执行 `reconcileUsersForInbound(tag)`：仅对 `CanUserAccessInbound == true` 的用户调用 `AddUser`（`GetBindPort`），未授权用户 **0 端口占用、0 Relay 协程**。
-   - **运行期免重建动态修改 `groups`（`SetInboundGroups`）**：在可选能力接口 `InboundGroupUpdater`（[interface.go](file:///workspace/v2raymg/pkg/proxy/core/container/interface.go)）提供 `SetInboundGroups(tag string, groups []string) error`（4 个容器统一实现，直连与链式 Inbound 通用），在锁内原子更新内存与 SQLite `inbounds.access_tags`（DB 写入失败回滚内存），**全程不重启、不重载底层代理进程，既有合法用户的长连接零中断**；随后立即调用**双向对账**的 `reconcileUsersForInbound(tag)`（遍历 `listAddedUsers()` 对不再满足 `CanUserAccessInbound` 的失权用户立即 `RemoveUser` 回收端口并断开 Relay）。
+   - **运行期免重建动态修改 `groups`（`SetInboundGroups`）**：在可选能力接口 `InboundGroupUpdater`（[interface.go](file:///workspace/v2raymg/pkg/proxy/core/container/interface.go)）提供 `SetInboundGroups(tag string, groups []string) error`（5 个容器统一实现，直连与链式 Inbound 通用），在锁内原子更新内存与 SQLite `inbounds.access_tags`（DB 写入失败回滚内存），**全程不重启、不重载底层代理进程，既有合法用户的长连接零中断**；随后立即调用**双向对账**的 `reconcileUsersForInbound(tag)`（遍历 `listAddedUsers()` 对不再满足 `CanUserAccessInbound` 的失权用户立即 `RemoveUser` 回收端口并断开 Relay）。
    - 容器 `handleUserEvent(Add/Update)` 与 30s `reconcileUsers` 对每个 `(user, inbound)` 对执行二次校验：**原先不可见变为可见 $\rightarrow$ 立即 `AddUser` 分配端口；原先可见因切换 `group` 变为不可见 $\rightarrow$ 立即 `RemoveUser` 销毁 Forward 规则并释放公网端口**。
    - `UserManager.SetNodeGroups`（[usermanager.go](file:///workspace/v2raymg/pkg/proxy/usermanager/usermanager.go#L267-L281)）更新节点分组后主动触发一次事件广播，消除最长 30s 的对账延迟窗口。
 2. **清理旧 Inbound 端口残留（修复 `ReleaseInboundPorts` 越权撞口隐患）**：
@@ -190,6 +192,7 @@ flowchart TD
    - `ParseAndValidate(rawURI string, policy AddressPolicy) (*OutboundSpec, error)`：调用 `codec.Decode` 产出协议无关的 `OutboundSpec`，执行端口范围、防自环及 SSRF 安全策略校验（含 `0.0.0.0/8` 及非标准/尾部点号 IPv4 字面量拦截），并提取 URI `#fragment` 作为默认 `Remark`；
    - `RenderMihomoProxy(proxyName string, spec *OutboundSpec) (map[string]any, error)`：渲染 `mihomo` `proxies[]` 字典；
    - `RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error)`：渲染 `xray` 原生 Outbound JSON（使用 Xray 26+ 真实生效字段 `"targetStrategy": "AsIs"`；由于 Xray 26.2.6 已移除 `allowInsecure`、`network: "http"` (`h2`) 与 `security: "xtls"`，渲染阶段直接明确拒绝并提示改用 `mihomo` 或 `xhttp`）；
+   - `RenderSingboxOutbounds(tag string, spec *OutboundSpec) ([]map[string]any, error)`（[render_singbox.go](file:///workspace/v2raymg/pkg/proxy/core/chain/render_singbox.go)）：渲染 `sing-box v1.14+` 出站对象切片（常规协议为 1 个元素；`shadowsocks` + `shadow-tls` 渲染为 `[companionShadowTLS, primaryShadowsocks]` 并通过 `detour` 串联；Hysteria2 支持 `salamander` 与 `gecko` 混淆），严格校验并拒绝 `sing-box` 原生不支持的 `xhttp`/`splithttp`、VMess 非 `none` `header_type`、`xtls`、非 `none` VLESS `encryption`、Trojan `flow`、Snell v1–v3/v5（及未指定版本）与 Hy2 hex/证书哈希 `pinSHA256`（仅接受 32 字节 Base64 SPKI）；
    - `RedactURI(rawURI string) string`：统一剥离所有协议（含 `vmess://` 整串 JSON、`socks://` Base64 userinfo 以及缺失 `@` 的畸形含密协议 URI）的密钥信息供日志、错误返回与查询脱敏使用（解析报错同时剥离 `*url.Error` 中的原始 URL）。
 
 ### 4.2 `mihomo` 容器动态 Outbound 编排（已实机验证）
@@ -236,6 +239,22 @@ sequenceDiagram
 > - **Sniffing 防篡改**：链式 Inbound 若开启 `sniffing`，强制设置 `"routeOnly": true`，防止前置机嗅探将目标域名改写为前置机视角解析出的 IP。
 > - **删除与重启重放闭环**：`RemoveInboundConfig` 按 `ReleaseAllUserPorts` $\rightarrow$ `Store.Delete` $\rightarrow$ `RemoveInbound` $\rightarrow$ `rmrules` $\rightarrow$ `rmo` 严格逆序清理；修复 `Executor.Restart()` 与 [updater.go](file:///workspace/v2raymg/pkg/proxy/containers/xray/updater.go#L183-L195) 升级重启后自动调用 `Restore()` 按正序重放所有链式 Outbound、路由规则与 Inbound。
 
+### 4.4 `singbox` 容器动态 Outbound 编排
+
+`singbox` 容器（[pkg/proxy/containers/singbox/](file:///workspace/v2raymg/pkg/proxy/containers/singbox/container.go)）同样遵循“外部进程优先 + 共享凭据走 Forward 层”，针对 `sing-box` 无运行时增删 listener API / `SIGHUP` 的特性，采用确定性全量 JSON 构建 + pre-flight 校验 + 原子替换重启回滚模型：
+
+1. **1:1 链式配置构建**（[config_builder.go](file:///workspace/v2raymg/pkg/proxy/containers/singbox/config_builder.go)）：
+   - 按 `Tag()` 排序所有入站以保证配置字节确定性；`inbound_type == "chain"` 强制锁定 `listen: "127.0.0.1"`（`Restore` 重放亦夹紧）且校验 `chain_outbound_uri` 非空并可解析渲染（Fail-Closed）；
+   - 通过 `chain.RenderSingboxOutbounds("__chain_out__:" + inb.Tag(), spec)` 渲染出站（含 `vless` 默认 `"packet_encoding": "xudp"`、`hy2` `server_ports` 冒号区间归一化、以及 `shadow-tls` 伴生 `shadowtls` 出站 + `detour`）；
+   - 在 `route.rules` 中追加 `{"inbound": routeInboundTags, "action": "route", "outbound": "__chain_out__:" + inb.Tag()}`（当入口为 `shadow-tls` SS 时同时包含入口 `tag` 与内部仅绑 `127.0.0.1` TCP 的无端口入站 `tag__ss`），`route.final` 为 `"direct"`、`route.default_domain_resolver` 为 `"local"`（DNS server `{"type": "local", "tag": "local"}`）。
+2. **Pre-flight 校验与原子重启回滚**（[process.go](file:///workspace/v2raymg/pkg/proxy/containers/singbox/process.go)）：
+   - 任何运行时配置变更先执行 `sing-box check -c <tmp> -D <dataDir>`，失败立即返回错误并保持当前运行中进程与磁盘配置纹丝不动；
+   - `applyConfigRunningLocked` 显式区分 `(prevSnapshot, nextSnapshot)`，校验通过后备份上一版配置、停旧进程、以 `0600` 权限原子写入 `sing-box.json`、拉起新进程并针对 `nextSnapshot` 执行 `WaitReady`（TCP 监听环回拨测或 200ms 稳定性检查）；任一步失败自动恢复上一版配置并重启旧进程（仅对 `prevSnapshot` 执行就绪探测）。
+3. **幂等 `Restore` 与免重启 `SetInboundGroups`**：
+   - `Restore` 重新加载持久化记录后若新旧配置字节完全一致（`lastAppliedConfig`），跳过重启；
+   - `SetInboundGroups` 仅更新内存与 SQLite 并触发 `ForwardManager` 双向对账，不重写 `sing-box.json` 也不重启 `sing-box`。
+   - 完整支持范围与 `sing-box` 原生限制表见 [singbox-container.md](file:///workspace/v2raymg/docs/singbox-container.md)。
+
 ---
 
 ## 5. 查缺补漏：代理工程与资源隔离 8 大深水区风险对策
@@ -250,7 +269,7 @@ sequenceDiagram
   1. **无条件硬拦截**：未指定及 `0.0.0.0/8` 地址（`0.0.0.0/8`、`::`）、非标准/尾部点号数值 IPv4 字面量（如 `127.1`、`2130706433`、`0177.0.0.1`、`0x7f000001`、`127.0.0.1.`）、多播、云元数据与链路本地段（`169.254.0.0/16`、`fe80::/10`）、以及目标指向本机 IP / Loopback / `ProxyHost` 且端口命中 `reservedManagementPorts` 或 `DefaultForwardManager.IsPortAllocated`（覆盖已分配 Forward 端口、已声明容器端口及自定义管理预留端口）的 URI；
   2. **默认放行公网与内网组网段**：默认允许公网 IP/域名 + Tailscale CGNAT（`100.64.0.0/10`）+ RFC1918 私网段（`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`）+ IPv6 ULA（`fc00::/7`）；
   3. **Loopback 默认拦截 + 配置开关**：默认拒绝 `127.0.0.0/8` 与 `::1`，在 `end_node` 配置新增 `allow_loopback_chain_target: false`（默认 `false`，供本机 `frps` 端口映射场景按需显式开启，开启后仍硬拦截本机管理端口与 `PortAllocator` 自管端口）；
-  4. **动态 DDNS 域名保鲜**：`chain_uri` 若为 DDNS 域名，在 `mihomo` 与 `xray`（`"targetStrategy": "AsIs"`）中均原样保留域名，绝不在添加时解析固化为静态 IP，确保家宽 PPPoE 重拨换 IP 后自动随 DNS TTL 恢复。
+  4. **动态 DDNS 域名保鲜**：`chain_uri` 若为 DDNS 域名，在 `mihomo`、`xray`（`"targetStrategy": "AsIs"`）与 `singbox`（目标域名原样写入出站 `server`）中均原样保留域名，绝不在添加时解析固化为静态 IP，确保家宽 PPPoE 重拨换 IP 后自动随 DNS TTL 恢复。
 
 ### 漏洞 3：限速与并发控制边界（已确认：复用现有用户级限速）
 - **定稿边界**：首期不引入单 Inbound 独立限速桶，直接 100% 复用现有 Forward 层的用户级带宽限速（`upload_bps` / `download_bps` $\rightarrow$ `DefaultForwardManager.userBandwidth[username]`，见 [forward_manager.go](file:///workspace/v2raymg/pkg/proxy/forward/forward_manager.go#L103)）与用户级最大客户端限制（`max_clients` $\rightarrow$ `userClientLimiters[username]`）。
@@ -265,7 +284,7 @@ sequenceDiagram
 
 ### 漏洞 5：UDP / QUIC 跨链式承载兼容性与 MTU 分片陷阱
 - **协议组合指引**：
-  - **后端为 TCP 类代理（VLESS / VMess / Trojan / SS / AnyTLS）**：`mihomo` 与 `xray` 均支持 UDP-over-TCP（UoT / XUDP），客户端 DNS/游戏/QUIC UDP 流量可正常封装穿透；
+  - **后端为 TCP 类代理（VLESS / VMess / Trojan / SS / AnyTLS）**：`mihomo`、`xray` 与 `singbox` 均支持 UDP-over-TCP（UoT / XUDP；`singbox` VLESS 出站设 `"packet_encoding": "xudp"`），客户端 DNS/游戏/QUIC UDP 流量可正常封装穿透；
   - **后端为裸 `http(s)://` 代理**：HTTP CONNECT **仅支持 TCP**，不支持 UDP 转发（文档与日志明确提示）；
   - **双层 QUIC 套娃预警**：若前置入口选 `hy2`/`tuic` 且后端家宽也是 `hy2`/`tuic`，虽 `mihomo` 支持拨号，但双层加密叠加会使内层 QUIC 负载超过外层 ~1200B MTU 阈值导致握手超时或吞吐骤降。**最佳实践**：前置机入口优先使用 `vless+reality/tls` 或 `anytls`（TCP），后端家宽按线路质量选 `hy2`（带 `mport` 防 QoS）或 `vless`/`ss`/`socks5`。
 
@@ -312,7 +331,7 @@ sequenceDiagram
      "groups": ["home-sh"]
    }
    ```
-   - 支持跨节点（`target`）对任意容器（`xray` / `mihomo` / `hysteria` / `snell`）下的已有 Inbound 动态更新允许的用户组；
+   - 支持跨节点（`target`）对任意容器（`xray` / `mihomo` / `singbox` / `hysteria` / `snell`）下的已有 Inbound 动态更新允许的用户组；
    - 传 `"groups": []` 即清空覆盖，继承 `node.groups` 默认可见性（集群模式下空 `node.groups` 严格 Fail-Closed）；
    - 不触碰代理内核、不断开仍然合法的长连接，即时持久化并执行双向 `reconcileUsersForInbound(name)` 回收失权用户端口 / 分配新授权用户端口。
 3. **`POST /api/user` & `PUT /api/user` & `GET /api/user`（MCP: `add_user` / `update_user` / `list_users`）**：

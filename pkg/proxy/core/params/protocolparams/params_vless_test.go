@@ -223,22 +223,45 @@ func TestParseVLESSRequiresUUID(t *testing.T) {
 	}
 }
 
-// TestParseVLESSRejectsUnsupportedTransports locks the parseVLESS gate
-// for mihomo-unsupported transports (P1-4 from review): rejecting early
-// gives the caller a pointed error instead of letting profilegen fail
-// later with a generic message. If mihomo's VlessOption gains these
-// fields, move the check to an adapter-level validator.
-func TestParseVLESSRejectsUnsupportedTransports(t *testing.T) {
-	for _, kind := range []string{"httpupgrade", "h2"} {
-		t.Run(kind, func(t *testing.T) {
-			_, err := Parse(map[string]any{
+// TestParseVLESSAcceptsHTTPUpgradeAndH2 verifies that protocolparams.Parse
+// accepts httpupgrade and h2 (plus its "http" alias) and populates their
+// transport-specific fields; container-specific rejections live in each
+// container's validation layer.
+func TestParseVLESSAcceptsHTTPUpgradeAndH2(t *testing.T) {
+	t.Run("httpupgrade", func(t *testing.T) {
+		pp, err := Parse(map[string]any{
+			KeyProtocol:        "vless",
+			KeyPort:            uint32(443),
+			KeyUUID:            "abc",
+			KeyTransport:       "httpupgrade",
+			KeyHTTPUpgradePath: "/up",
+			KeyHTTPUpgradeHost: "up.example.com",
+		})
+		if err != nil {
+			t.Fatalf("Parse(httpupgrade) unexpected err: %v", err)
+		}
+		if pp.Transport == nil || pp.Transport.Kind != contracts.TransportHTTPUpgrade ||
+			pp.Transport.HTTPUpgradePath != "/up" || pp.Transport.HTTPUpgradeHost != "up.example.com" {
+			t.Fatalf("unexpected transport spec: %+v", pp.Transport)
+		}
+	})
+
+	for _, rawKind := range []string{"h2", "http"} {
+		t.Run(rawKind, func(t *testing.T) {
+			pp, err := Parse(map[string]any{
 				KeyProtocol:  "vless",
 				KeyPort:      uint32(443),
 				KeyUUID:      "abc",
-				KeyTransport: kind,
+				KeyTransport: rawKind,
+				KeyHTTPPath:  "/h2",
+				KeyHTTPHost:  "a.example.com,b.example.com",
 			})
-			if !errors.Is(err, ErrInvalidCombination) {
-				t.Errorf("err = %v, want ErrInvalidCombination", err)
+			if err != nil {
+				t.Fatalf("Parse(%s) unexpected err: %v", rawKind, err)
+			}
+			if pp.Transport == nil || pp.Transport.Kind != "h2" ||
+				pp.Transport.HTTPPath != "/h2" || !reflect.DeepEqual(pp.Transport.HTTPHost, []string{"a.example.com", "b.example.com"}) {
+				t.Fatalf("unexpected transport spec: %+v", pp.Transport)
 			}
 		})
 	}

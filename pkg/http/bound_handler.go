@@ -77,14 +77,14 @@ func (handler *InboundAddHandler) help() string {
 }
 
 const inboundGetHelp = `GET /api/inbound
-	获取inbound详细配置（支持所有 container: xray/mihomo/snell/hysteria 等）
-	query: target(默认all), src_tag(可选，留空返回全部inbound数组), container(可选，""或"all"查询全部container；支持hysteria2->hysteria归一化)`
+	获取inbound详细配置（支持所有 container: xray/mihomo/singbox/snell/hysteria 等）
+	query: target(默认all), src_tag(可选，留空返回全部inbound数组), container(可选，""或"all"查询全部container；支持hysteria2->hysteria、sing-box->singbox归一化)`
 
 // InboundGetReq is the request payload for GET /api/inbound and MCP tool get_inbound.
 type InboundGetReq struct {
 	Target    string `json:"target,omitempty" query:"target" default:"all" jsonschema:"Target node name, node_id, or 'all' to query every cluster node (defaults to 'all')"`
 	SrcTag    string `json:"src_tag,omitempty" query:"src_tag" jsonschema:"Optional inbound tag to filter by; omit or leave empty to fetch detailed configurations for all inbounds"`
-	Container string `json:"container,omitempty" query:"container" jsonschema:"Optional container filter (e.g. 'xray', 'mihomo', 'snell', 'hysteria', or 'all'); omit or pass 'all' to query every container ('hysteria2' normalizes to 'hysteria')"`
+	Container string `json:"container,omitempty" query:"container" jsonschema:"Optional container filter (e.g. 'xray', 'mihomo', 'singbox', 'snell', 'hysteria', or 'all'); omit or pass 'all' to query every container ('hysteria2' normalizes to 'hysteria', 'sing-box' normalizes to 'singbox')"`
 }
 
 func (s *HttpServer) inboundGetEndpoint() Endpoint[InboundGetReq, any] {
@@ -94,7 +94,7 @@ func (s *HttpServer) inboundGetEndpoint() Endpoint[InboundGetReq, any] {
 		Scope:          ScopeAdmin,
 		Help:           inboundGetHelp,
 		MCPName:        "get_inbound",
-		MCPDescription: "Get detailed inbound configuration across all containers (xray, mihomo, snell, hysteria, etc.) on target cluster node(s). Omit src_tag to list detailed inbound configurations; omit container or pass 'all' to query every container ('hysteria2' normalizes to 'hysteria'). Credentials are redacted in MCP responses.",
+		MCPDescription: "Get detailed inbound configuration across all containers (xray, mihomo, singbox, snell, hysteria, etc.) on target cluster node(s). Omit src_tag to list detailed inbound configurations; omit container or pass 'all' to query every container ('hysteria2' normalizes to 'hysteria', 'sing-box' normalizes to 'singbox'). Credentials are redacted in MCP responses.",
 		ReadOnly:       true,
 		MCPSanitize:    sanitizeInboundGetResponseForMCP,
 		Execute: func(ctx context.Context, caller Caller, req InboundGetReq) (any, error) {

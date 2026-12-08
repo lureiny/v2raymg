@@ -4,9 +4,9 @@
 
 ## 项目概述
 
-v2raymg 是一个 Go 语言编写的**多节点代理管理服务**,底层支持 xray/hysteria/snell/mihomo 等代理内核。集群是**去中心的对等结构**(2026-07 移除了 center node):
+v2raymg 是一个 Go 语言编写的**多节点代理管理服务**,底层支持 xray/hysteria/snell/mihomo/singbox 等代理内核。集群是**去中心的对等结构**(2026-07 移除了 center node):
 
-- **End Node** — 唯一的节点角色。运行代理容器(xray/hysteria/snell/mihomo),对外暴露 HTTP 管理 API,节点之间用 gRPC 互相注册、同步用户与节点目录
+- **End Node** — 唯一的节点角色。运行代理容器(xray/hysteria/snell/mihomo/singbox),对外暴露 HTTP 管理 API,节点之间用 gRPC 互相注册、同步用户与节点目录
 - **发现** — 靠 `end_node.cluster.static_nodes` 播种 + 节点间目录传播,并把动态发现的节点持久化到本地 DB 以抗重启
 
 核心能力:用户/inbound CRUD、订阅生成与多格式转换、证书自动签发(ACME)、端口转发与流量统计、节点集群、配置热更新、自动升级二进制。
@@ -15,32 +15,33 @@ v2raymg 是一个 Go 语言编写的**多节点代理管理服务**,底层支持
 
 > **注意**:老文档(`PROJECT.md`/`STATUS.md`/`TASKS.md`/`DECISIONS.md`)里频繁出现的 `pkg/proxyrefactor/` **已经不存在了**。那轮重构在 `f3ebd40 refactor!: complete rewrite` 之后整体迁移为当前的主干 `pkg/proxy/`,旧 `proxy/manager` 模块已被替换。读到这些老文档时请以当前代码为准。
 
-当前 `pkg/proxy/` 继承了原重构的分层设计:`core/contracts` 领域模型 + `core/container` 容器抽象 + `containers/{xray,hysteria,snell,mihomo}` 具体实现 + `forward/` 端口转发 + `usermanager/` 用户管理。
+当前 `pkg/proxy/` 继承了原重构的分层设计:`core/contracts` 领域模型 + `core/container` 容器抽象 + `containers/{xray,hysteria,snell,mihomo,singbox}` 具体实现 + `forward/` 端口转发 + `usermanager/` 用户管理。
 
 ## 仓库结构
 
 ```
 cmd/                       # CLI 命令(server / cli / 版本等)
-  server.go                # 端节点入口(main → cmd.Execute)
+  server.go                # 端节点入口(main → cmd.Execute,注册 xray/hysteria/snell/mihomo/singbox 容器工厂)
   cli/                     # 交互式管理 CLI(cobra + go-prompt)
 main.go                    # 程序入口
 pkg/
   proxy/                   # 代理核心(原 proxyrefactor,现为主干)
     core/
-      chain/               # 链式代理后端 URI 解析/安全策略(Plan A)/脱敏与 mihomo/xray 出站渲染(含 snell://)
-      contracts/           # 领域模型(InboundSpec/InboundType/InboundMeta/ChainRef/UserSpec/ContainerModel/Protocol/NormalizeContainerType)
+      chain/               # 链式代理后端 URI 解析/安全策略(Plan A)/脱敏与 mihomo/xray/singbox(render_singbox.go) 出站渲染(含 snell://)
+      contracts/           # 领域模型(InboundSpec/InboundType/InboundMeta/ChainRef/UserSpec/ContainerModel/Protocol/NormalizeContainerType,含 "sing-box"→"singbox" 别名)
       container/           # Container 抽象(Manager/Registry/Factory + ChainCapable/ChainRelayEndpointProvider/RelayLifecycleHook/InboundGroupUpdater/InboundMetaProvider + GetInboundDetail/ListInboundDetails)
       inbound/             # Inbound 抽象(Inbound/TransportSecurityProvider/Detail/BuildDetail/SanitizeDetailJSONForMCP)
       subscription/        # 订阅核心(codec + converter:clash/surge/qv2ray)
     chainrelay/            # 集群内直连入站作为链式下游(Option A): 隔离 relay 生命周期管理/端口预占与重启恢复
     containers/
-      xray/                # xray 实现(exec + grpc + adapter + profilegen + updater)
-      hysteria/            # hysteria 实现
-      snell/               # snell 实现
-      mihomo/              # mihomo 实现(模式 B + per-user listener + 1:1 链式出站)
+      xray/                # xray 实现(模式 B: exec + grpc + adapter + profilegen + updater)
+      hysteria/            # hysteria 实现(模式 A)
+      snell/               # snell 实现(模式 A)
+      mihomo/              # mihomo 实现(模式 B + 共享凭据 listener + 1:1 链式出站)
+      singbox/             # singbox 实现(模式 B 多入站 + pre-flight sing-box check + 原子配置写入与重启/回滚 + 1:1 链式出站)
     forward/               # TCP/UDP 转发层(relay + port_allocator + traffic + ratelimit + clientlimit)
     usermanager/           # 用户管理(CRUD + 带宽统计 + 端口轮转 + sync 一致性)
-    systemtest/            # 系统测试(xray 协议矩阵 / e2e / 降级链)
+    systemtest/            # 系统测试(xray/mihomo/singbox 协议矩阵 / e2e / 降级链)
     appconfig/             # 应用配置加载与全局实例
     errors/                # 统一错误码 + ProxyError
     tools/                 # 通用工具(process/binary_swapper/checksum/downloader/github_release_client)
@@ -160,25 +161,25 @@ Makefile                   # build / build-full (full_dns tag) / proto
     (`git tag -a` 写长文,`git tag -l --format='%(contents)' <tag>` 可读回)。
     两边都不写只写 commit message 的话,运维升级前无处可查。
 12. **服务端链式代理(Chained Proxy)与统一分组访问控制(Migration 18)** — 详见 `docs/chain-proxy-design.md`:
-    - **协议解析、安全准入与脱敏收口在 `pkg/proxy/core/chain`**:补齐 `pkg/proxy/core/subscription/codec/{socks5,http}.go` 及家宽 URI 兼容(含 VMess `httpupgrade`/`alpn`、Hy2 `pinSHA256` 剥离可选 `sha256:` 前缀)后,由 `chain` 包统一负责 `ParseAndValidate`/`ValidateSpec`、`RenderMihomoProxy`/`RenderXrayOutbound` 与 `RedactURI`/`SummarizeURI`(同时剥离 `*url.Error` 与缺失 `@` 的畸形含密 URI 凭据)。域名按原样保留(Xray 26+ 出站设 `targetStrategy: "AsIs"`,替代已忽略的顶层 `domainStrategy`),不在添加时解析固化 DNS,以支持动态 DDNS 后端;因 Xray 26.2.6 已移除 `allowInsecure`、`network: "http"`(`h2`) 与 `security: "xtls"`,Xray 链式渲染与校验直接拒绝这三类配置并引导改用 `mihomo`(或 `xhttp`)。
+    - **协议解析、安全准入与脱敏收口在 `pkg/proxy/core/chain`**:补齐 `pkg/proxy/core/subscription/codec/{socks5,http}.go` 及家宽 URI 兼容(含 VMess `httpupgrade`/`alpn`、Hy2 `pinSHA256` 剥离可选 `sha256:` 前缀)后,由 `chain` 包统一负责 `ParseAndValidate`/`ValidateSpec`、`RenderMihomoProxy`/`RenderXrayOutbound`/`RenderSingboxOutbounds` 与 `RedactURI`/`SummarizeURI`(同时剥离 `*url.Error` 与缺失 `@` 的畸形含密 URI 凭据)。域名按原样保留(Xray 26+ 出站设 `targetStrategy: "AsIs"`,替代已忽略的顶层 `domainStrategy`),不在添加时解析固化 DNS,以支持动态 DDNS 后端;因 Xray 26.2.6 已移除 `allowInsecure`、`network: "http"`(`h2`) 与 `security: "xtls"`,Xray 链式渲染与校验直接拒绝这三类配置并引导改用 `mihomo`(或 `xhttp`)。
     - **后端地址准入策略(方案 A + `allow_loopback_chain_target`)**:`chain.AddressPolicy` 无条件拦截 `0.0.0.0/8`、未指定地址、非标准/尾部点号数值 IPv4 字面量(`127.1`/`2130706433`/`0177.0.0.1`/`0x7f000001`/`127.0.0.1.`)、多播/广播、链路本地/云元数据段(`169.254.0.0/16`、`fe80::/10`),以及命中本机地址/`LocalHosts` 上 `reservedManagementPorts`、`DefaultForwardManager.IsPortAllocated`(含已声明容器端口、Forward 端口与自定义管理预留端口)或活跃容器入站端口的 URI;默认放行公网、Tailscale(`100.64.0.0/10`)、RFC1918 与 IPv6 ULA(`fc00::/7`);默认拒绝 loopback(`127.0.0.0/8`、`::1`、`localhost`),除非显式配置 `end_node.allow_loopback_chain_target: true`(开启后仍拦截本机管理端口与已分配端口)。
-    - **可选容器能力接口(`pkg/proxy/core/container/interface.go`)**:通过窄接口 `ChainCapable`(`SupportsChainOutbound`/`ValidateChainURI`)、`InboundGroupUpdater`(`SetInboundGroups`)、`InboundMetaProvider`(`GetInboundMeta`) 扩展能力而不破坏 `Container` 契约。模式 B(`mihomo`/`xray`)支持链式出站;模式 A(`hysteria`/`snell`)`SupportsChainOutbound() == false`。
+    - **可选容器能力接口(`pkg/proxy/core/container/interface.go`)**:通过窄接口 `ChainCapable`(`SupportsChainOutbound`/`ValidateChainURI`)、`InboundGroupUpdater`(`SetInboundGroups`)、`InboundMetaProvider`(`GetInboundMeta`) 扩展能力而不破坏 `Container` 契约。模式 B(`xray`/`mihomo`/`singbox`,在 `cmd/server.go` 注册全部工厂)支持链式出站;模式 A(`hysteria`/`snell`)`SupportsChainOutbound() == false`。
     - **新建 1:1 不可变绑定 + 全局 tag 防覆盖**:仅允许通过 `POST /api/inbound/fast` 在**全新 inbound** 上设置 `inbound_type="chain"` 与 `chain_uri`(空 `inbound_type` + 非空 `chain_uri` 归一为 `"chain"`),禁止原地修改已有 inbound 的类型或后端 URI。`tag` 必须匹配 `^[a-zA-Z0-9._-]{1,64}$`、禁止 `__` 前缀,并在 `ContainerMgr` 全部已注册容器及 `InboundStore` 间全局查重(仅对同一容器下处于禁用态 `"enabled": false` 的模式 A 记录允许以 `direct` 重新启用),防止 SQLite `INSERT OR REPLACE` 跨容器静默覆盖。
-    - **Loopback 收口与 Fail-Closed 零直连泄漏**:`FastAddInbound` 默认监听地址收紧为 `127.0.0.1`,且 `inbound_type="chain"` 强制锁定 `listen` 与 `listen_addr` 均为 `127.0.0.1`(重放 `Restore` 亦夹紧)。`mihomo` 切为 `Mode: "rule"` + `IPv6: true` + `proxies[]` + `listener.proxy` + 顶部 `"IN-NAME,<tag>,<proxy>"` 双重锁死,`Restore` 保留同 tag 同端口 `addedUsers` 快照以确保撤销用户被回收;`xray` 启用 `RoutingService`,通过 `inboundOpMu` 串行化入站生命周期并发操作,经 `stdin:` 管道按 `ado` → `adrules -append` → `AddInbound` 顺序注入(失败逆序回滚,`Restore`/`Restart`/升级重启等待 gRPC 就绪后重放并剔除失效残留,启用嗅探时强制 `routeOnly: true`)。后端断连、持久化 `groups`(DB `access_tags` 列)损坏或 `hysteria-default` 禁用(`AuthHysteria2` 403)时均严格 Fail-Closed。
+    - **Loopback 收口与 Fail-Closed 零直连泄漏**:`FastAddInbound` 默认监听地址收紧为 `127.0.0.1`,且 `inbound_type="chain"` 强制锁定 `listen` 与 `listen_addr` 均为 `127.0.0.1`(重放 `Restore` 亦夹紧)。`mihomo` 切为 `Mode: "rule"` + `IPv6: true` + `proxies[]` + `listener.proxy` + 顶部 `"IN-NAME,<tag>,<proxy>"` 双重锁死,`Restore` 保留同 tag 同端口 `addedUsers` 快照以确保撤销用户被回收;`xray` 启用 `RoutingService`,通过 `inboundOpMu` 串行化入站生命周期并发操作,经 `stdin:` 管道按 `ado` → `adrules -append` → `AddInbound` 顺序注入(失败逆序回滚,`Restore`/`Restart`/升级重启等待 gRPC 就绪后重放并剔除失效残留,启用嗅探时强制 `routeOnly: true`);`singbox` 通过 `BuildConfig` 为 `chain` 入站生成 `__chain_out__:<tag>` 出站与 `{"inbound": [...], "action": "route", "outbound": "__chain_out__:<tag>"}` 路由规则(含 `shadow-tls` 伴生 `shadowtls` + `tag__ss` 双入站),经 pre-flight `sing-box check` 校验与 `0600` 原子写入后重启进程(失败自动恢复旧配置并重启旧进程,`Restore` 配置未变更时跳过重启)。后端断连、持久化 `groups`(DB `access_tags` 列)损坏或 `hysteria-default` 禁用(`AuthHysteria2` 403)时均严格 Fail-Closed。
     - **持久化扩展(SQLite Migration 18)**:`inbounds` 表包含 `inbound_type`(`'direct'`)、`access_tags`(`'[]'`,映射为代码层 `Groups`)、`chain_outbound_uri`、`remark` 及 `chain_relays` 关联(历史遗留列 `users.inbound_tags` 保留但应用层已废弃不再读写)。只读查询(`GET /api/inbounds`/MCP `list_inbounds`)仅返回脱敏后的 `chain_protocol` 与 `chain_target`,绝不回显原始 `chain_uri`。
     - **统一 `user.group` 访问控制与 Fail-Closed 不变量**:
       - 用户仅凭单一 `UserSpec.Group`（API 字段 `"group"`）统一参与入站与节点默认分组判定，不再存在独立 `inbound_tags`。
       - **覆盖与继承语义（`InboundMeta.Groups` vs `local_node_groups`）**：当 inbound `groups` **非空**时，覆盖 `node.groups`（只要用户有效且 `user.Group ∈ inbound.Groups` 即可访问，即使 `user.Group` 不在 `node.groups` 中）；当 inbound `groups` **为空（`[]`）**时，继承 `node.groups` 默认可见性。
       - **集群模式严格校验与空 `node.groups` Fail-Closed**：集群模式下，`user.Group` 为空/纯空白直接拒绝（Fail-Closed）并输出 `log.Warn` 日志；当入站继承 `node.groups`（`inbound.Groups` 为空）时，若 `local_node_groups` 为空同样 **Fail-Closed**（不放行任何用户），非空时要求 `user.Group ∈ local_node_groups`。单机模式下 `inbound.Groups` 为空则对活跃用户放行，非空时要求 `user.Group` 非空且存在于 `inbound.Groups`（否则拒绝访问并记录 `log.Debug`）。
-      - `UserManager.CanUserAccessInbound` / `CanUserAccessInboundByUsername` 恒定按「未删除/未过期 → `inbound.Groups` 非空覆盖或为空继承 `node.groups`」顺序判定，同时约束数据面（4 容器全量遍历 `ListAllUsers()` + 逐 inbound `CanUserAccessInbound` 分配/回收 Forward 端口，以及 `AuthHysteria2` 本地鉴权）与用户侧视图（`/sub`、`GetProfile`/`/api/profile`、普通用户 `GET /api/user`），管理员控制面始终返回全量 inbound。
-      - **`UserEventAdd` 与配置不变量**:4 个容器(`xray`/`mihomo`/`hysteria`/`snell`)在 `UserEventAdd` 与 `UserEventUpdate` 分支均执行 `CanUserAccessInbound`,避免跨组或无权限用户先泄漏 Forward 端口再等对账回收;`AddUser` 在配置了非空 `defaultGroup` 时留空自动回填该默认值，集群模式解析结果仍为空则拒绝（单机模式可保持为空）；`SetUserGroup` 拒绝空/空白 group；`BackfillClusterFields` 对空/空白 `Group` 的活跃用户按单调递增版本号回填 `defaultGroup`；集群摘要 `pkg/proxy/usermanager/sync/hash.go` 仅对稳定主字段计算摘要。
+      - `UserManager.CanUserAccessInbound` / `CanUserAccessInboundByUsername` 恒定按「未删除/未过期 → `inbound.Groups` 非空覆盖或为空继承 `node.groups`」顺序判定，同时约束数据面（5 容器全量遍历 `ListAllUsers()` + 逐 inbound `CanUserAccessInbound` 分配/回收 Forward 端口，以及 `AuthHysteria2` 本地鉴权）与用户侧视图（`/sub`、`GetProfile`/`/api/profile`、普通用户 `GET /api/user`），管理员控制面始终返回全量 inbound。
+      - **`UserEventAdd` 与配置不变量**:5 个容器(`xray`/`mihomo`/`singbox`/`hysteria`/`snell`)在 `UserEventAdd` 与 `UserEventUpdate` 分支均执行 `CanUserAccessInbound`,避免跨组或无权限用户先泄漏 Forward 端口再等对账回收;`AddUser` 在配置了非空 `defaultGroup` 时留空自动回填该默认值，集群模式解析结果仍为空则拒绝（单机模式可保持为空）；`SetUserGroup` 拒绝空/空白 group；`BackfillClusterFields` 对空/空白 `Group` 的活跃用户按单调递增版本号回填 `defaultGroup`；集群摘要 `pkg/proxy/usermanager/sync/hash.go` 仅对稳定主字段计算摘要。
       - **启动顺序与本地接线不变量(`cmd/server.go`)**:`initClusterSync` 必须在调用 `userMgr.EnableClusterSync` **之前**将 `DefaultGroup` 播种进空 `local_node_groups` 并随后 `BackfillClusterFields()`,否则 `cachedNodeGroups` 为空导致首启节点默认可见性 Fail-Closed;同时 `httpServer` 显式调用 `httpServer.SetContainerMgr(containerMgr)`,确保本地 `AuthHysteria2` 门控能读取 `hysteria-default` 的 `groups` 覆盖配置（即使 `ContainerMgr` 未装配，`UserManager` 仍通过 `CanUserAccessInboundByUsername(name, nil)` 强制执行 `node.groups` 默认可见性）。
       - **UDP 轮转与端口回收不变量(`pkg/proxy/usermanager/usermanager.go`)**:`RotateUserPortForInbound` 重建 `tmpRule` 与 `finalRule` 时必须保留 `Network`、`ListenStack`、`UDPSessionIdleSec`(防止 `hy2`/`tuic` 端口轮转后退化为纯 TCP 断流);`ReleaseInboundPorts` 同步清理对应 `BindPorts` 与 `PortMappings`,防止后端端口复用命中旧映射。
-    - **运行期免重启改组与订阅防重名**:`PUT /api/inbounds/groups`(MCP `set_inbound_groups` / gRPC `SetInboundGroups`)支持跨节点、跨全 4 容器在锁内原子更新内存与 SQLite(写库失败回滚内存),不重启代理进程且不断开仍合法用户的连接,并立即触发双向 `reconcileUsersForInbound`。链式入站订阅显示名直接使用 `remark` 或 `chain_uri` 后端代理名(不拼前置节点名,均为空回退 `tag`),直连入站为 `<NodeName>` 或 `<NodeName>-<remark>`;所有客户端格式(`Clash`/`Surge`/`Qv2ray`/`Common` Base64)统一输出 `🌿 <PROTO>_<Name>`(协议全大写,外部订阅 `ext_sub` 保留原名),发生重名时对全部重复项按 `_01`/`_02`/`_03` 去重。
+    - **运行期免重启改组与订阅防重名**:`PUT /api/inbounds/groups`(MCP `set_inbound_groups` / gRPC `SetInboundGroups`)支持跨节点、跨全 5 容器(`xray`/`mihomo`/`singbox`/`hysteria`/`snell`)在锁内原子更新内存与 SQLite(写库失败回滚内存),不重启代理进程且不断开仍合法用户的连接,并立即触发双向 `reconcileUsersForInbound`。链式入站订阅显示名直接使用 `remark` 或 `chain_uri` 后端代理名(不拼前置节点名,均为空回退 `tag`),直连入站为 `<NodeName>` 或 `<NodeName>-<remark>`;所有客户端格式(`Clash`/`Surge`/`Qv2ray`/`Common` Base64)统一输出 `🌿 <PROTO>_<Name>`(协议全大写,外部订阅 `ext_sub` 保留原名),发生重名时对全部重复项按 `_01`/`_02`/`_03` 去重。
 13. **全容器统一 Inbound 详情查询与 MCP 凭据脱敏(`GET /api/inbound` / `get_inbound`)**:
     - **多态聚合查询**:`EndNodeServer.GetInbound` 不再硬编码 `xray`,统一通过 `ContainerMgr.GetInboundDetail(tag, "", chain.SummarizeURI)`(指定 `tag` 时按升序 `Types()` 跨容器查找并传播 `ToNative()` 错误)与 `ContainerMgr.ListInboundDetails("", chain.SummarizeURI)`(空 `tag` 时按 `(container, tag)` 确定性排序输出非 nil `[]*inbound.Detail`)返回统一 `inbound.Detail` JSON。
-    - **无白名单容器归一化与过滤**:`contracts.NormalizeContainerType` 仅做空白裁剪、小写及 `"hysteria2"` → `"hysteria"` 别名映射,保留任意未来容器名(零硬编码白名单)。HTTP/MCP `GET /api/inbound` 将 `container=""` 或 `"all"` 视为无过滤(查询全部容器);非空过滤时,指定 `src_tag` 若命中其他容器则将该节点记入 `failedList`(全部失败返回 500 / MCP `IsError: true`),未指定 `src_tag` 则按 `container` 过滤数组(无匹配返回 `"[]"`),单对象与数组元素均将缺少 `"container"` 字段的旧版条目视为 `"xray"`;多节点部分失败时先记录 `OpType=getInbound` 错误日志再返回成功节点 `map[string]string`。
-    - **HTTP 原样 vs MCP 脱敏**:`inbound.BuildDetail` 对扩展字段深拷贝并无条件剥离 `chain_uri`/`chain_outbound_uri`(hysteria `ToNative()` 亦不输出 `traffic_stats_secret`),HTTP Admin `GET /api/inbound` 原样返回 `Detail` 便于排障;MCP `get_inbound` 通过 `MCPSanitize` 调用 `inbound.SanitizeDetailJSONForMCP` 深拷贝并递归脱敏 `password`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 及上下文敏感凭据(`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass`)的非空值为 `"[REDACTED]"`。
+    - **无白名单容器归一化与过滤**:`contracts.NormalizeContainerType` 仅做空白裁剪、小写及 `"hysteria2"` → `"hysteria"`、`"sing-box"` → `"singbox"` 别名映射,保留任意未来容器名(零硬编码白名单)。HTTP/MCP `GET /api/inbound` 将 `container=""` 或 `"all"` 视为无过滤(查询全部容器);非空过滤时,指定 `src_tag` 若命中其他容器则将该节点记入 `failedList`(全部失败返回 500 / MCP `IsError: true`),未指定 `src_tag` 则按 `container` 过滤数组(无匹配返回 `"[]"`),单对象与数组元素均将缺少 `"container"` 字段的旧版条目视为 `"xray"`;多节点部分失败时先记录 `OpType=getInbound` 错误日志再返回成功节点 `map[string]string`。
+    - **HTTP 原样 vs MCP 脱敏**:`inbound.BuildDetail` 对扩展字段深拷贝并无条件剥离 `chain_uri`/`chain_outbound_uri`(hysteria `ToNative()` 亦不输出 `traffic_stats_secret`),HTTP Admin `GET /api/inbound` 原样返回 `Detail` 便于排障;MCP `get_inbound` 通过 `MCPSanitize` 调用 `inbound.SanitizeDetailJSONForMCP` 深拷贝并递归脱敏 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users` 及上下文敏感凭据(`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass`)的非空值为 `"[REDACTED]"`。
 14. **动态容器启停、SQLite 权威状态与边界/并发安全(Migration 19)**:
     - **SQLite 持久化与升级引导**:新增 `container_states` 表(Migration 19)与 `store.ContainerStateStore`(`SQLiteContainerStateStore`)。`ContainerMgr.LoadFromConfig` 在 SQLite 无记录时以配置文件 `containers.containers` 的 `enabled` 与规范化 `config_json` 完成引导播种;允许集群节点以 0 个启用容器启动(`appconfig.Validate` 放行)。运行期通过 `PUT /api/containers/:type`(RPC `pkg/rpc/server/end_node_containers.go`:`SetContainerEnabled` / MCP `set_container_enabled`)与 `GET /api/containers?include_disabled=true`(RPC `GetContainers`)动态启停容器并持久化到 `container_states`。
     - **SQLite 优先与配置文件废弃**:SQLite 已有对应容器行且与配置文件存在差异时,以 SQLite 为准并打印仅含顶层 `diff_keys`(不含配置明文值)的 `WARN`(`"container state in SQLite differs from config; SQLite takes precedence"`);`ContainerEntry.Enabled`/`ContainerMgrConfig` 与 `config.example.yaml` `containers:` 已标记废弃,启动时 `appconfig.WarnRuntimeConfig` 会打印废弃告警。
@@ -189,11 +190,11 @@ Makefile                   # build / build-full (full_dns tag) / proto
       - HTTP `PUT /api/containers/:type` 对未完成集群注册(`!RegisteredRemote()`)的目标节点记入 `failed[name] = "node not registered with cluster yet"`(全部失败返回 `500` 而非空 `200`);`GET /api/containers` 对省略 `enabled`/`state` 的旧版对端回退在 `include_disabled=true/false` 下保持一致。
       - `ContainerMgr.EnableContainer` 结合 `PortDeclarator`/`PortReserver`(`DefaultForwardManager.ReservePort`)与 `cmd/port_claim.go` 启动预扫保护默认/自定义管理端口及固定/持久化入站端口不被转发层抢占,启动就绪并回放持久化 inbound 后无缝恢复用户原 forward 端口。
 15. **集群内节点直连入站联动作为链式下游(ChainRelay, Option A, Migration 20)**:
-    - **核心架构(Option A — 转发层隔离端口 + 差异化凭据模型)**:出口节点容器内不新增任何用户或修改现有直连入站结构,由 `pkg/proxy/chainrelay.Manager` 通过容器接口 `ChainRelayEndpointProvider` 读取真实本地端点(`xray` 原生 vless/vmess/trojan/ss、`mihomo` 全部支持协议、Mode A `snell`/`hysteria` 固定单入口),分配独立 `Forward` 端口并插入专属隔离规则(`Username: "__relay:<relay_id>"`)。其中 `xray`/`mihomo`/`snell` 复用原直连入站共享凭据并由独立 Forward 端口边界管控通断;`hysteria`(Mode A)额外签发每条 relay 独立的 UUID `auth_token`,并通过 `HttpServer.SetChainRelayAuth` → `AuthHysteria2` 在现有 Fail-Closed 门控与常规用户遍历之后以常量时间核验 `ValidateAuthToken`(命中返回 `{"ok": true, "id": "__relay:" + relayID}`)。`userMgr.statsCollector` 跳过 `__relay:` 记录,确保不污染人类用户订阅、`/api/user` 列表或流量指标。
+    - **核心架构(Option A — 转发层隔离端口 + 差异化凭据模型)**:出口节点容器内不新增任何用户或修改现有直连入站结构,由 `pkg/proxy/chainrelay.Manager` 通过容器接口 `ChainRelayEndpointProvider` 读取真实本地端点(`xray` 原生 vless/vmess/trojan/ss、`mihomo` 与 `singbox` 全部 7 种支持协议、Mode A `snell`/`hysteria` 固定单入口),分配独立 `Forward` 端口并插入专属隔离规则(`Username: "__relay:<relay_id>"`)。其中 `xray`/`mihomo`/`singbox`/`snell` 复用原直连入站共享凭据并由独立 Forward 端口边界管控通断;`hysteria`(Mode A)额外签发每条 relay 独立的 UUID `auth_token`,并通过 `HttpServer.SetChainRelayAuth` → `AuthHysteria2` 在现有 Fail-Closed 门控与常规用户遍历之后以常量时间核验 `ValidateAuthToken`(命中返回 `{"ok": true, "id": "__relay:" + relayID}`)。`userMgr.statsCollector` 跳过 `__relay:` 记录,确保不污染人类用户订阅、`/api/user` 列表或流量指标。
     - **持久化、锁序与启动顺序不变量(Migration 20 + `cmd/server.go`)**:新增 `chain_relays` 表与 `inbounds.chain_ref_json` 列。锁序严格固定为 `inboundOpMu → ContainerMgr.opMu[ct] (WithContainer) → chainrelay.Manager.mu → ForwardManager.mu / SQLite`(`m.mu` 绝不跨 `WithContainer`/`ResolveRelayTarget`/`BuildRelayURI` 持有,所有 `Revoke`/恢复检查在 `m.mu` 内原子同步)。启动阶段(`cmd/server.go`)必须在 `containerMgr.LoadFromConfig` **之前**调用 `chainRelayMgr.PreClaimPersistedPorts()` 预占已持久化 relay 绑定的 `bind_port`,随后注入 `containerMgr.SetRelayLifecycleHook` / `rpcServer.SetChainRelayManager` / `httpServer.SetChainRelayAuth`,并在 `containerMgr.StartAll(ctx)` 完成后调用 `chainRelayMgr.RestoreAll()` 按原端口恢复活跃 relay。
     - **gRPC 与编排契约(不新增 HTTP 路由 / MCP 工具)**:
       - 新增 gRPC `ProvisionChainRelay` / `RevokeChainRelay`,并在 `FastAddInboundReq.chain_ref=19`、`InboundInfo.chain_ref=8`、`DeleteInboundByNameReq.force=4` 扩展拓扑元数据与引用保护。
-      - `POST /api/inbound/fast`(MCP `fast_add_inbound` / CLI `-chain_node`/`-chain_container`/`-chain_inbound`/`-chain_host_override`)通过 `chain_target` 编排:禁止 `node="all"`、重名节点歧义(需传 `node_id`)、入口/出口自环、链式嵌套(目标入站必须为 `direct`),支持 `snell://` 下游连入 `mihomo`(由 `xray` 拒收),目标容器或入站处于 `disabled` 时返回 HTTP `400`,未指定 `tag` 时按 `chain-<proto>-<6hex>` 生成,入口创建失败同步执行 `RevokeChainRelay` 回滚(5s 超时保护)。
+      - `POST /api/inbound/fast`(MCP `fast_add_inbound` / CLI `-chain_node`/`-chain_container`/`-chain_inbound`/`-chain_host_override`)通过 `chain_target` 编排:禁止 `node="all"`、重名节点歧义(需传 `node_id`)、入口/出口自环、链式嵌套(目标入站必须为 `direct`),支持 `snell://` 下游连入 `mihomo` 与 `singbox`(其中 `singbox` 出站支持 Snell v4/v6,v1–v3 与 v5 需改用 `mihomo`;`xray` 拒收 `snell://`),目标容器或入站处于 `disabled` 时返回 HTTP `400`,未指定 `tag` 时按 `chain-<proto>-<6hex>` 生成,入口创建失败同步执行 `RevokeChainRelay` 回滚(5s 超时保护)。
       - **删除保护与级联回收(`DeleteInboundByName` / `DELETE /api/inbounds`)**:在 `inboundOpMu` 持有 `WithContainer(ct)` 回调内原子执行 `chainRelayMgr.ListByInbound` + 删除 + 强删 `RevokeByInbound`,未传 `force=true` 被引用时返回 Code `602` / HTTP `409 Conflict`;删除带有 `chain_ref.relay_id` 的上游 `chain` 入站时,在释放锁**之后**同步执行 best-effort `RevokeChainRelay` 级联吊销(出口节点离线时仅记 `WARN` 不阻断本地删除)。
     - **凭据安全不变量**:`outbound_uri` 与 relay `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或返回错误信息中;`client.SanitizeChainURIError`(配合 `chain.ParseURI` 解码 SIP002 `ss://` 与 `vmess://` base64 凭据)在 RPC client / RPC server / HTTP 三层统一脱敏。
 
@@ -270,6 +271,9 @@ go test ./pkg/proxy/systemtest -run TestDegradedLocalSocks5ProxyChain -v
 # 系统测试(真实 xray,需 XRAY_BIN 环境变量)
 XRAY_BIN=/path/to/xray go test ./pkg/proxy/systemtest -tags=integration -v
 
+# 系统测试(真实 sing-box,需 SINGBOX_BIN 环境变量)
+SINGBOX_BIN=/path/to/sing-box go test ./pkg/proxy/systemtest -tags=integration -run Singbox -v
+
 # 集群回归套件(3 个真实 end node 进程,全接口;CI 的 cluster-e2e job 跑的就是这条)
 # 不需要外网/代理二进制,约 1 分钟
 go test ./pkg/proxy/systemtest -tags=integration -run TestClusterE2E -v -timeout 20m
@@ -295,7 +299,8 @@ go test ./pkg/http -run TestMCP_RouteDriftGuard -v
   - `review-2026-04-09.md` — 上一轮 `pkg/proxy/` review 全量清单（已被 2026-07-10 覆盖，遗留状态见 `review-2026-07-10/10-legacy-status.md`）
   - `xray-container-architecture.md` / `xray-container-flow.md` — xray container 设计
   - `snell-container-design.md` — snell container 设计
-  - `mihomo-container-design.md` — mihomo container 设计(模式 B + per-user listener 变种)
+  - `mihomo-container-design.md` — mihomo container 设计(模式 B + 共享凭据 listener)
+  - `singbox-container.md` — singbox container 设计与运维指南(模式 B 多入站 + pre-flight `sing-box check`/原子写入/重启回滚与原生限制)
   - `cluster-user-*` — 集群用户体系各阶段设计
   - `inbound-user-tracker-refactor.md` — 延后的用户追踪架构统一方案
   - `http-api-reference.md` — HTTP API 参考

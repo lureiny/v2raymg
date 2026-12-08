@@ -84,7 +84,7 @@ var (
 
 	containerSuggest = prompt.Suggest{
 		Text:        "container",
-		Description: "container type: xray (default) / snell / hysteria / mihomo",
+		Description: "container type: xray (default) / mihomo / singbox / snell / hysteria",
 		Default:     "xray",
 	}
 
@@ -332,7 +332,7 @@ var (
 
 	chainContainerSuggest = prompt.Suggest{
 		Text:        "chain_container",
-		Description: "exit container type (xray / mihomo / snell / hysteria) for chain target",
+		Description: "exit container type (xray / mihomo / singbox / snell / hysteria) for chain target",
 		Default:     "",
 	}
 
@@ -577,7 +577,7 @@ func getNodeSuggest(input string, includeAll bool) ([]prompt.Suggest, error) {
 // knownContainers lists all supported container types for inbound autocomplete.
 // Keep in sync with contracts.ContainerType constants in
 // pkg/proxy/core/contracts/protocol.go.
-var knownContainers = []string{"xray", "snell", "hysteria", "mihomo"}
+var knownContainers = []string{"xray", "snell", "hysteria", "mihomo", "singbox"}
 
 // getContainerSuggest returns fixed container type suggestions.
 func getContainerSuggest(currentInput string) ([]prompt.Suggest, error) {

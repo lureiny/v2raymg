@@ -19,6 +19,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/chainrelay"
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/hysteria" // register hysteria factory
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/mihomo"   // register mihomo factory
+	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/singbox"  // register singbox factory
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/snell"    // register snell factory
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/xray"     // register xray factory
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"

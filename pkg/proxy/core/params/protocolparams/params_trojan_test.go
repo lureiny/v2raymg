@@ -112,17 +112,62 @@ func TestParseTrojanRejectsSecurityNone(t *testing.T) {
 	}
 }
 
-func TestParseTrojanRejectsUnsupportedTransports(t *testing.T) {
-	for _, kind := range []string{"httpupgrade", "xhttp", "splithttp", "h2"} {
-		t.Run(kind, func(t *testing.T) {
-			_, err := Parse(map[string]any{
+func TestParseTrojanAcceptsPluggableTransports(t *testing.T) {
+	t.Run("httpupgrade", func(t *testing.T) {
+		pp, err := Parse(map[string]any{
+			KeyProtocol:        "trojan",
+			KeyPort:            uint32(443),
+			KeyPassword:        "p",
+			KeyTransport:       "httpupgrade",
+			KeyHTTPUpgradePath: "/tr-up",
+			KeyHTTPUpgradeHost: "up.trojan.example",
+		})
+		if err != nil {
+			t.Fatalf("Parse(httpupgrade) unexpected err: %v", err)
+		}
+		if pp.Transport == nil || pp.Transport.Kind != contracts.TransportHTTPUpgrade ||
+			pp.Transport.HTTPUpgradePath != "/tr-up" || pp.Transport.HTTPUpgradeHost != "up.trojan.example" {
+			t.Fatalf("unexpected transport spec: %+v", pp.Transport)
+		}
+	})
+
+	for _, rawKind := range []string{"h2", "http"} {
+		t.Run(rawKind, func(t *testing.T) {
+			pp, err := Parse(map[string]any{
 				KeyProtocol:  "trojan",
 				KeyPort:      uint32(443),
 				KeyPassword:  "p",
-				KeyTransport: kind,
+				KeyTransport: rawKind,
+				KeyHTTPPath:  "/tr-h2",
+				KeyHTTPHost:  "a.trojan.example,b.trojan.example",
 			})
-			if !errors.Is(err, ErrInvalidCombination) {
-				t.Errorf("%s err = %v, want ErrInvalidCombination", kind, err)
+			if err != nil {
+				t.Fatalf("Parse(%s) unexpected err: %v", rawKind, err)
+			}
+			if pp.Transport == nil || pp.Transport.Kind != "h2" ||
+				pp.Transport.HTTPPath != "/tr-h2" || !reflect.DeepEqual(pp.Transport.HTTPHost, []string{"a.trojan.example", "b.trojan.example"}) {
+				t.Fatalf("unexpected transport spec: %+v", pp.Transport)
+			}
+		})
+	}
+
+	for _, kind := range []contracts.Transport{contracts.TransportXHTTP, contracts.TransportSplitHTTP} {
+		t.Run(string(kind), func(t *testing.T) {
+			pp, err := Parse(map[string]any{
+				KeyProtocol:  "trojan",
+				KeyPort:      uint32(443),
+				KeyPassword:  "p",
+				KeyTransport: string(kind),
+				KeyXHTTPPath: "/tr-xh",
+				KeyXHTTPHost: "xh.trojan.example",
+				KeyXHTTPMode: "packet-up",
+			})
+			if err != nil {
+				t.Fatalf("Parse(%s) unexpected err: %v", kind, err)
+			}
+			if pp.Transport == nil || pp.Transport.Kind != kind ||
+				pp.Transport.XHTTPPath != "/tr-xh" || pp.Transport.XHTTPHost != "xh.trojan.example" || pp.Transport.XHTTPMode != "packet-up" {
+				t.Fatalf("unexpected transport spec: %+v", pp.Transport)
 			}
 		})
 	}

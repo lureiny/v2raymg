@@ -20,28 +20,28 @@ import (
 const fastAddInboundHelp = `POST /api/inbound/fast
 	快速添加指定配置的inbound
 	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "chain_target":{"node":"","container":"","inbound":"","host_override":""}, "groups":[], "remark":"", ...}
-	protocol: vless, vmess, trojan, shadowsocks, hysteria2, tuic, anytls (hysteria2/tuic/anytls 仅 container=mihomo)
+	protocol: vless, vmess, trojan, shadowsocks, hysteria2, tuic, anytls (hysteria2/tuic/anytls 仅 container=mihomo 或 singbox)
 	transport: tcp, ws, h2(http), grpc, httpupgrade, xhttp, splithttp (也可用 stream 字段, 向后兼容)
 	security: tls(默认), reality
 	domain: 证书域名 (tls 时使用); 为空则自签
 	inbound_type: direct(默认) 或 chain (仅 127.0.0.1 本地链式代理入口; container 需支持 chain outbound)
 	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, snell://, vless://, trojan://); direct 时禁止填写, 与 chain_target 互斥
-	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定, 与 chain_uri 互斥, 禁止自环与链式嵌套
+	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|singbox|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定, 与 chain_uri 互斥, 禁止自环与链式嵌套
 	groups: 允许访问的用户分组数组 (必须与 user.group 匹配；非空时覆盖节点 groups，空数组表示继承节点 group 限制，集群模式下空节点 groups 为 Fail-Closed)
 	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment 或出口节点-入站名)
 	reality_target, reality_server_names, reality_short_ids: Reality 参数
 	flow: VLESS flow, 一般为 "xtls-rprx-vision" (配合 reality 使用)
 	convenience fields: ws_path, grpc_service_name, http_path, http_host(逗号分隔), httpupgrade_path, xhttp_path, xhttp_mode, alpn, flow, sniffing_enabled
-	hysteria2 (container=mihomo): obfs, obfs_password, up, down, masquerade, ignore_client_bandwidth
-	tuic (container=mihomo): congestion_controller, udp_relay_mode, zero_rtt_handshake, heartbeat_interval(支持 "10s" / 纯毫秒数), disable_sni
-	anytls (container=mihomo): padding_scheme(server-only inline 文本), idle_session_check_interval_seconds(int, 客户端), idle_session_timeout_seconds(int, 客户端), min_idle_session(int, 客户端)
+	hysteria2 (container=mihomo/singbox): obfs, obfs_password, up, down, masquerade, ignore_client_bandwidth
+	tuic (container=mihomo/singbox): congestion_controller, udp_relay_mode, zero_rtt_handshake, heartbeat_interval(支持 "10s" / 纯毫秒数), disable_sni
+	anytls (container=mihomo/singbox): padding_scheme(server-only inline 文本), idle_session_check_interval_seconds(int, 客户端), idle_session_timeout_seconds(int, 客户端), min_idle_session(int, 客户端)
 	extra_params: map[string]string, 透传任意参数到 Executor (如 tls_min_version, tls_reject_unknown_sni, uuid, 以及尚未提升为便捷字段的协议参数)`
 
 // ChainTargetSpec specifies a cluster-internal exit node inbound to use as a
 // chained proxy downstream (automatically provisioning an isolated chain relay).
 type ChainTargetSpec struct {
 	Node         string `json:"node" jsonschema:"Exit cluster node name or node_id (required; 'all' is not allowed)"`
-	Container    string `json:"container" jsonschema:"Exit container type: 'xray', 'mihomo', 'snell', or 'hysteria' (required)"`
+	Container    string `json:"container" jsonschema:"Exit container type: 'xray', 'mihomo', 'singbox', 'snell', or 'hysteria' (required)"`
 	Inbound      string `json:"inbound" jsonschema:"Target direct inbound tag on the exit node (required)"`
 	HostOverride string `json:"host_override,omitempty" jsonschema:"Optional advertised host override for the relay URI written onto the entry node (defaults to exit node's proxy_host)"`
 }
@@ -50,14 +50,14 @@ type ChainTargetSpec struct {
 type FastAddInboundReq struct {
 	Target             string            `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
 	Tag                string            `json:"tag,omitempty" jsonschema:"Inbound tag name; auto-generated when omitted"`
-	Protocol           string            `json:"protocol,omitempty" jsonschema:"Proxy protocol: 'vless' (default), 'vmess', 'trojan', 'ss', 'shadowsocks', 'hysteria2', 'tuic', or 'anytls' (hysteria2/tuic/anytls require container 'mihomo')"`
+	Protocol           string            `json:"protocol,omitempty" jsonschema:"Proxy protocol: 'vless' (default), 'vmess', 'trojan', 'ss', 'shadowsocks', 'hysteria2', 'tuic', or 'anytls' (hysteria2/tuic/anytls require container 'mihomo' or 'singbox')"`
 	Stream             string            `json:"stream,omitempty" jsonschema:"Legacy transport field kept for backwards compatibility ('tcp', 'ws', 'grpc', 'http'); prefer transport"`
 	Transport          string            `json:"transport,omitempty" jsonschema:"Transport protocol: 'tcp' (default for pluggable protocols), 'ws', 'grpc', 'httpupgrade', 'xhttp', 'splithttp', 'h2' (or alias 'http'). Leave empty for QUIC-native hysteria2/tuic or TCP-native anytls."`
 	Domain             string            `json:"domain,omitempty" jsonschema:"TLS certificate domain; when omitted under TLS security a self-signed certificate is generated"`
 	IsXtls             bool              `json:"is_xtls,omitempty" jsonschema:"Deprecated XTLS flag; prefer setting the security field instead"`
 	Port               int32             `json:"port,omitempty" jsonschema:"Listening port number; 0 auto-allocates an available port"`
 	SelfSigned         bool              `json:"self_signed,omitempty" jsonschema:"Generate and use a self-signed TLS certificate"`
-	Container          string            `json:"container,omitempty" jsonschema:"Target container type: 'xray' (default when omitted), 'mihomo', 'hysteria', or 'snell'"`
+	Container          string            `json:"container,omitempty" jsonschema:"Target container type: 'xray' (default when omitted), 'mihomo', 'singbox', 'hysteria', or 'snell'"`
 	Security           string            `json:"security,omitempty" jsonschema:"Security layer: 'tls' (default), 'reality', 'xtls', or 'none'"`
 	RealityTarget      string            `json:"reality_target,omitempty" jsonschema:"Reality destination target (host:port) used when security is 'reality'"`
 	RealityServerNames []string          `json:"reality_server_names,omitempty" jsonschema:"Allowed Reality SNI server names used when security is 'reality'"`
@@ -184,7 +184,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 		Scope:          ScopeAdmin,
 		Help:           fastAddInboundHelp,
 		MCPName:        "fast_add_inbound",
-		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and inbound groups options (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode). Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo'; chain outbounds require a ChainCapable container such as 'xray' or 'mihomo'). Target defaults to the local node when omitted.",
+		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and inbound groups options (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode). Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, singbox, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo' or 'singbox'; chain outbounds require a ChainCapable container such as 'xray', 'mihomo', or 'singbox'). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
 		Execute: func(ctx context.Context, caller Caller, req FastAddInboundReq) (map[string]any, error) {
@@ -235,9 +235,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 					return nil, NewEndpointErr(400, "chain_target.container is required")
 				}
 				exitCT = contracts.NormalizeContainerType(rawExitCT)
-				switch exitCT {
-				case contracts.ContainerXray, contracts.ContainerMihomo, contracts.ContainerSnell, contracts.ContainerHysteria:
-				default:
+				if exitCT == "" || !exitCT.IsValid() {
 					return nil, NewEndpointErr(400, fmt.Sprintf("unsupported chain_target.container: %s", req.ChainTarget.Container))
 				}
 				exitInbound = strings.TrimSpace(req.ChainTarget.Inbound)

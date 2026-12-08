@@ -127,7 +127,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			getSuggestWithTemplate(
 				containerSuggest,
 				WihtDefault(""),
-				WihtDescription("optional container filter: xray / snell / hysteria / mihomo / all (empty = all)"),
+				WihtDescription("optional container filter: xray / snell / hysteria / mihomo / singbox / all (empty = all)"),
 			),
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
@@ -175,7 +175,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			getSuggestWithTemplate(
 				containerSuggest,
 				WihtDefault(""),
-				WihtDescription("container type: xray / snell / hysteria / mihomo (required)"),
+				WihtDescription("container type: xray / snell / hysteria / mihomo / singbox (required)"),
 			),
 			enabledSuggest,
 			configJSONSuggest,
