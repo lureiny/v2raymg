@@ -4,6 +4,28 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-08 — v2.14.1 默认开启网络质量探测并支持运行期动态启停
+
+本次小版本移除外层总开关 `end_node.enable_ping_check`，使网络质量探测（ICMP / TCP Ping）在默认配置下开箱即用，同时将 `PUT /api/pingCheck` 真正打通为可重复使用的运行期动态启停能力，并修复了高频启停与配置重载时的并发竞态及死锁风险。
+
+### Highlights
+
+#### 1. 默认开启 Ping 探测并移除外层总开关（`pkg/proxy/appconfig/`、`cmd/server.go`、`config/`）
+- **配置收敛**：从 `EndNodeConfig`、示例配置 `config/config.example.yaml` 与 `cmd/server.go` 中移除冗余外层开关 `end_node.enable_ping_check`；`defaultAppConfig()` 将 `end_node.ping.enable_icmp_ping` 与 `end_node.ping.enable_tcp_ping` 均默认设为 `true`（测试配置 `config/test-endnode.yaml` 显式设为 `false`）
+- **旧配置兼容与迁移提示**：`WarnRemovedConfig` 对配置文件中残留的 `end_node.enable_ping_check` 输出废弃告警，宽松 YAML 解析继续忽略该键而不阻塞启动；legacy v1 配置迁移将 `server.ping_check` 映射至 `end_node.ping.enable_tcp_ping`、`server.icmp_ping_check` 映射至 `end_node.ping.enable_icmp_ping`
+
+#### 2. 运行期动态 `StartPing` / `StopPing` 与并发安全加固（`pkg/collecter/`、`pkg/rpc/server/`、`docs/http-api-reference.md`）
+- **真动态启停闭环**：`PingCollector` 新增 `StartPing()` 与 `IsRunning()` 并扩展 `pkg/rpc/server.PingCollector` 接口；`EndNodeServer.SetPingCheck`（覆盖 HTTP `PUT /api/pingCheck`、MCP `set_ping_check`、CLI 与 gRPC `SetPingCheck`）在收到 `true` 时调用 `StartPing()`、收到 `false` 时调用 `StopPing()`，并移除旧有错误覆写 `s.cfg.Ping.EnableICMPPing` 的副作用。若节点以双探测均禁用启动，后续 `StartPing()` 会同时启用 ICMP 与 TCP 探测；若初始启用了单探测，则继续沿用既有配置
+- **停机清理与并发隔离**：
+  - `PingCollector.StopPing()` 通过 `lifecycleMu` 串行化启停，按序停止所有 checker 与 `NodeManager` reloader，待消费者协程通过 `consumerWg.Wait()` 退出后再清空 `pingResultMap` 缓存指标
+  - `IcmpPingChecker` 与 `TcpPingChecker` 引入 `stateMu` + `reconcileWg`，`TcpPingChecker` 改用 `net.Dialer.DialContext` 随取消立即退出且丢弃取消后样本（避免写入虚假丢包）
+  - `NodeManager.Stop()` / `LoadFromSources()` 在 `nm.mu` 锁外停止 reloader，避免与重载回调 `updateNodes` 发生 AB-BA 死锁；`RemoteLoader.StartReload()` 支持 `loadWithContext` 取消在途 HTTP 请求；同步补齐 `ping_h_test.go`、`ping_collector_h_test.go` 与 `end_node_metric_test.go` 并发/单测覆盖
+
+### ⚠️ 升级注意
+- **默认探测行为变化**：升级后未显式配置 `end_node.ping.enable_icmp_ping: false` 与 `end_node.ping.enable_tcp_ping: false` 的节点在配置了 `node_sources` 时将默认开启 ICMP/TCP 探测；若原有配置仅设置了 `end_node.enable_ping_check: false`，升级后会打印废弃告警且不会阻止探测开启，请改为在 `end_node.ping` 下显式关闭或通过 `PUT /api/pingCheck` 动态停止
+- **遗留 v1 配置映射**：旧版 `server.ping_check` 与 `server.icmp_ping_check` 现分别独立映射到 `end_node.ping.enable_tcp_ping` 与 `end_node.ping.enable_icmp_ping`
+- **API / Proto / 数据库完全兼容**：HTTP `PUT /api/pingCheck`（请求字段 `enable_ping_check`）、MCP、CLI、gRPC `SetPingCheck` 接口结构及 SQLite 表结构保持不变，可原地平滑升级；调用 `PUT /api/pingCheck` 设为 `false` 停止探测时会清空当前节点已缓存的 Ping 指标
+
 ## 2026-12-08 — v2.14.0 新增 Mode B Sing-box 容器
 
 本次版本基于官方 `SagerNet/sing-box`（实机验证 `v1.14.8`）新增 **Mode B 多入站容器 `singbox`**（支持 `"sing-box"` 别名归一化），完整支持 7 种入站协议族、10 种链式出站、集群内联动下游 `chain_target`、免重启分组控制与二进制自更新，并与既有容器和数据库保持 100% 向后兼容。
