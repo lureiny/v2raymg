@@ -4,6 +4,24 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-09 — v2.15.0 全量深度审查修复、订阅 Spec 透传与遗留接口清理
+
+本次版本完成了全仓库深度审阅后的 9 项分批修复与清理，覆盖控制面 RPC/HTTP/MCP/CLI、优雅退出与存储事务、数据面转发与用户同步、五大容器生命周期与安全边界、订阅 `SubscriptionSpec` 全链路透传、遗留接口/配置退场及 CI 加固。
+
+### Highlights
+
+- **RPC / HTTP / CLI 与遗留接口清理**：修复 `GetCerts` panic（补全 `GetCertsRsp.msg = 3`）与 `ReqResetAuthToken` 吞错；彻底移除已废弃的 `POST /api/copyUserBetweenNodes` 与 Gateway Mode（`PUT /api/gateway`、MCP `set_gateway`、`only_gateway`，MCP 管理端工具收敛为 32 个，同时保留 proto 线协议定义与 `authRemoteNode` 判空保护确保滚动升级不 panic）；`ReqToMultiEndNodeServer` 将未完成注册节点记入 `failedList`，`transferCert` 全败返回 HTTP 500；保留空 `node.groups = []` Fail-Closed；`/api/metrics` 按请求隔离 `prometheus.Registry`；HTTP/RPC 支持 IPv6 `net.JoinHostPort` 监听；修复 CLI `Profile`（`/api/profile`）、`FastAddInbound` 默认值及 `~/.v2raymg-tools.yaml` `0600` 权限；RPC `FastAddInbound` 在 `self_signed`/显式证书/PEM 时跳过 ACME 申请；MCP `rotate_*` 非零 code 标记 `isError: true` 并对齐 `/help` 与文档。
+- **启动、配置、证书、Ping 与存储加固**：实现有序优雅停机（停 HTTP/RPC → 停容器 → 同步末次流量采集 → 关 `forwardMgr`/`storeMgr`）；移除 3 个未生效冗余 YAML 配置键（`subscription.remote_urls`、`cluster_user.sync_interval_sec`、`cluster_user.bootstrap_from_local`）；调整 `config.example.yaml` 默认端口避开冲突（Hysteria `9443`、Mihomo 控制器 `19090`）；ACME 自动续期增加按域名指数退避（5m→6h），`WithDNSCredentials` 改用 `defer` + `Unsetenv`；修复 `ping` 多源 map / IPv6 / 标准差 / 嵌套锁；`store.WithTx` 在 panic 时自动回滚事务。
+- **转发数据面、用户管理与集群协议**：修复 `clientlimit` 默认值回填与 `MaxClients <= 0` 半关闭误断、`TokenBucketLimiter.WaitN` 超时退还令牌、`multiRelay` 单栈 `EADDRINUSE` 换端口重试、`chainrelay` 撤销清理 `DropUser`；修复 `UserManager` 默认 1m 采集周期、锁外 bcrypt、`SyncUpsertUser` 确定性收敛、`user.Clone()` 防数据竞争、`SuspendContainerForwards` 跳过 `__relay:`、`DrainStats` 保留已删除用户末周期流量及 `SwapAtomic` 跨挂载点 `EXDEV` 兜底；修复集群 `checkReplay` 改名处理、`ResolveRegistration` `Tls` 变更检测、`AuthAndTouch`/`IsCompleteRegister` 令牌完整性校验与 `AdoptIdentity` 旧连接回收。
+- **五大容器安全边界与生命周期**：修复 `server_name` 路径穿越与 Hysteria2 `?mport=` 绕过 `AddressPolicy`；所有容器（Xray / Mihomo / Sing-box）SS 入站统一强制 SS-2022（`2022-blake3-*`），同时在外部 `chain_uri` 出站保留传统 AEAD 兼容；修复 Xray Fail-Closed `Restore`/`FastAddInbound`/`RemoveInboundConfig`、真探活 `WaitForAPIReady`、`cert_source=pem` 恢复以及提前失败临时证书与共享 PEM 安全清理；修复 Hysteria 版本持久化与临时证书清理、Mihomo/Sing-box 锁序/回滚重启/`AnyTLS` `PinSHA256`、`xhttp_host`、`parseTLS` SNI 回退及 Snell `0600` 配置、存活探测与 `obfs` 版本门控。
+- **订阅 `SubscriptionSpec` 透传、转换器与 CI**：向后兼容新增 `proto.GetSubRsp.specs_json = 5`（保留旧节点 `uris` 回退）透传完整 `Extensions`（VMess+Reality、Hy2、TUIC、AnyTLS）；修复 Clash `obfs`/`h2`/规则解析/模板降级校验、Surge Reality/`shadow-tls`/Hy2/Snell `obfs` 与名称清洗、Xray/Snell IPv6 与 RFC 3986 userinfo 编码、`ssrf.go` 封禁 `0.0.0.0/8` 与 `ctx` 透传；加固 `.github/workflows/ci.yml`（`go vet ./...`、`full_dns` 与全包 `-race`）与 `scripts/*.sh`，移除 3 个已被替代的 `//go:build ignore` 系统测试并补强集群 `/sub` E2E 断言。
+
+### ⚠️ 升级注意
+
+- **移除废弃接口与配置键**：已彻底删除 `POST /api/copyUserBetweenNodes` 与 `PUT /api/gateway` / `only_gateway`（MCP 管理端工具变为 `32` 个）；旧 `config.yaml` 中若残留 `only_gateway`、`subscription.remote_urls`、`cluster_user.sync_interval_sec` 或 `cluster_user.bootstrap_from_local`，YAML 解析会自动忽略未知键，不影响平稳启动，集群用户同步周期请使用 `end_node.cluster.heartbeat_interval_sec`。
+- **SS-2022 与空分组 Fail-Closed**：容器新建 Shadowsocks 入站现统一强制使用 `2022-blake3-*`（传统 AEAD 仅允许用于外部 `chain_uri` 出站）；`node.groups = []` 现严格保持 Fail-Closed，不再回填 `["default"]`。
+- **滚动升级兼容**：`GetSubRsp.specs_json` 对未升级的旧节点自动回退 `uris` 解析，且保留 `SetGatewayModel` protobuf 线协议号与服务端鉴权空响应保护。
+
 ## 2026-12-09 — v2.14.3 修复 `node_exporter` 默认无指标并调整 `/api/metrics` 抓取超时为 3s
 
 本次小版本修复了自 `v2.0` 重构以来 `node_exporter` 系统指标默认采集为空的问题，同时将 `/api/metrics` 跨节点抓取 RPC 超时从 `1s` 放宽至 `3s`，并加固了多节点系统指标汇聚时的反序列化与切片安全。
