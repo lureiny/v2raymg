@@ -32,7 +32,7 @@ func (c *SurgeConverter) Convert(specs []contracts.SubscriptionSpec) (string, er
 	finalNames := deduplicateDisplayNames(baseNames)
 	lines := make([]string, 0, len(supported))
 	for i, spec := range supported {
-		if line, ok := c.convertSpecWithName(spec, finalNames[i]); ok {
+		if line, ok := c.convertSpecWithName(spec, finalNames[i]); ok && line != "" {
 			lines = append(lines, line)
 		}
 	}
@@ -65,17 +65,47 @@ func surgeProtoPrefix(spec contracts.SubscriptionSpec) string {
 }
 
 func (c *SurgeConverter) supportsSpec(spec contracts.SubscriptionSpec) bool {
+	if strings.TrimSpace(spec.Host) == "" || spec.Port == 0 {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(extString(spec.Extensions, "security")), "reality") {
+		return false
+	}
 	switch spec.Protocol {
 	case contracts.ProtocolVLess:
 		return false
 	case contracts.ProtocolVMess, contracts.ProtocolTrojan:
 		t := extString(spec.Extensions, "transport")
 		return t == "" || t == "tcp" || t == "ws"
-	case contracts.ProtocolShadowsocks, contracts.ProtocolSnell, contracts.ProtocolHysteria2, contracts.ProtocolTUIC, contracts.ProtocolAnyTLS:
+	case contracts.ProtocolShadowsocks:
+		info := extractSSPlugin(spec.Extensions)
+		switch strings.ToLower(info.Name) {
+		case "", "obfs-local", "simple-obfs", "obfs":
+			return true
+		case "shadow-tls":
+			return info.Password != ""
+		default:
+			return false
+		}
+	case contracts.ProtocolSnell:
+		_, ok := normalizeSnellSurgeObfs(resolveSnellVersion(spec.Extensions), extString(spec.Extensions, "obfs"))
+		return ok
+	case contracts.ProtocolTUIC, contracts.ProtocolAnyTLS:
+		return true
+	case contracts.ProtocolHysteria2:
+		if obfs := extString(spec.Extensions, "obfs"); obfs != "" && !strings.EqualFold(obfs, "salamander") {
+			return false
+		}
 		return true
 	default:
 		lower := strings.ToLower(strings.TrimSpace(spec.URI))
-		return strings.HasPrefix(lower, "hysteria2://") || strings.HasPrefix(lower, "hy2://")
+		if strings.HasPrefix(lower, "hysteria2://") || strings.HasPrefix(lower, "hy2://") {
+			if obfs := extString(spec.Extensions, "obfs"); obfs != "" && !strings.EqualFold(obfs, "salamander") {
+				return false
+			}
+			return true
+		}
+		return false
 	}
 }
 
@@ -88,28 +118,32 @@ func (c *SurgeConverter) convertSpecWithName(spec contracts.SubscriptionSpec, na
 	if !c.supportsSpec(spec) {
 		return "", false
 	}
+	var line string
 	switch spec.Protocol {
 	case contracts.ProtocolVMess:
-		return c.convertVMessWithName(spec, name), true
+		line = c.convertVMessWithName(spec, name)
 	case contracts.ProtocolTrojan:
-		return c.convertTrojanWithName(spec, name), true
+		line = c.convertTrojanWithName(spec, name)
 	case contracts.ProtocolShadowsocks:
-		return c.convertShadowsocksWithName(spec, name), true
+		line = c.convertShadowsocksWithName(spec, name)
 	case contracts.ProtocolSnell:
-		return c.convertSnellWithName(spec, name), true
+		line = c.convertSnellWithName(spec, name)
 	case contracts.ProtocolHysteria2:
-		return c.convertHysteria2WithName(spec, name), true
+		line = c.convertHysteria2WithName(spec, name)
 	case contracts.ProtocolTUIC:
-		return c.convertTuicWithName(spec, name), true
+		line = c.convertTuicWithName(spec, name)
 	case contracts.ProtocolAnyTLS:
-		return c.convertAnyTLSWithName(spec, name), true
+		line = c.convertAnyTLSWithName(spec, name)
 	default:
 		lower := strings.ToLower(strings.TrimSpace(spec.URI))
 		if strings.HasPrefix(lower, "hysteria2://") || strings.HasPrefix(lower, "hy2://") {
-			return c.convertHysteria2WithName(spec, name), true
+			line = c.convertHysteria2WithName(spec, name)
 		}
+	}
+	if line == "" {
 		return "", false
 	}
+	return line, true
 }
 
 func (c *SurgeConverter) convertVMess(spec contracts.SubscriptionSpec) string {
@@ -117,14 +151,18 @@ func (c *SurgeConverter) convertVMess(spec contracts.SubscriptionSpec) string {
 }
 
 func (c *SurgeConverter) convertVMessWithName(spec contracts.SubscriptionSpec, name string) string {
+	ext := spec.Extensions
+	security := extString(ext, "security")
+	if strings.EqualFold(security, "reality") {
+		return ""
+	}
+
 	parts := []string{
 		fmt.Sprintf("%s=vmess", name),
 		spec.Host,
 		strconv.FormatUint(uint64(spec.Port), 10),
 		fmt.Sprintf("username=%s", spec.Password),
 	}
-
-	ext := spec.Extensions
 
 	// SNI
 	if sni := extString(ext, "server_name"); sni != "" {
@@ -144,7 +182,6 @@ func (c *SurgeConverter) convertVMessWithName(spec contracts.SubscriptionSpec, n
 	}
 
 	// TLS
-	security := extString(ext, "security")
 	if security == "tls" {
 		parts = append(parts, "tls=true")
 	}
@@ -155,7 +192,7 @@ func (c *SurgeConverter) convertVMessWithName(spec contracts.SubscriptionSpec, n
 		parts = append(parts, "vmess-aead=true")
 	}
 
-	if skip, _ := ext["skip_cert_verify"].(bool); skip {
+	if extBool(ext, "skip_cert_verify") {
 		parts = append(parts, "skip-cert-verify=true")
 	}
 
@@ -167,6 +204,10 @@ func (c *SurgeConverter) convertTrojan(spec contracts.SubscriptionSpec) string {
 }
 
 func (c *SurgeConverter) convertTrojanWithName(spec contracts.SubscriptionSpec, name string) string {
+	ext := spec.Extensions
+	if strings.EqualFold(extString(ext, "security"), "reality") {
+		return ""
+	}
 	parts := []string{
 		fmt.Sprintf("%s=trojan", name),
 		spec.Host,
@@ -174,8 +215,6 @@ func (c *SurgeConverter) convertTrojanWithName(spec contracts.SubscriptionSpec, 
 		fmt.Sprintf("password=%s", spec.Password),
 		"tls=true",
 	}
-
-	ext := spec.Extensions
 
 	// WebSocket transport
 	transport := extString(ext, "transport")
@@ -194,7 +233,7 @@ func (c *SurgeConverter) convertTrojanWithName(spec contracts.SubscriptionSpec, 
 		parts = append(parts, fmt.Sprintf("sni=%s", sni))
 	}
 
-	if skip, _ := ext["skip_cert_verify"].(bool); skip {
+	if extBool(ext, "skip_cert_verify") {
 		parts = append(parts, "skip-cert-verify=true")
 	}
 
@@ -220,14 +259,29 @@ func (c *SurgeConverter) convertShadowsocksWithName(spec contracts.SubscriptionS
 		fmt.Sprintf("password=%s", spec.Password),
 	}
 
-	// obfs-local plugin → Surge obfs parameters
-	if extString(ext, "plugin") == "obfs-local" {
-		if mode := extString(ext, "plugin_mode"); mode != "" {
-			parts = append(parts, fmt.Sprintf("obfs=%s", mode))
+	info := extractSSPlugin(ext)
+	switch strings.ToLower(info.Name) {
+	case "":
+	case "obfs-local", "simple-obfs", "obfs":
+		if info.Mode != "" {
+			parts = append(parts, fmt.Sprintf("obfs=%s", info.Mode))
 		}
-		if host := extString(ext, "plugin_host"); host != "" {
-			parts = append(parts, fmt.Sprintf("obfs-host=%s", host))
+		if info.Host != "" {
+			parts = append(parts, fmt.Sprintf("obfs-host=%s", info.Host))
 		}
+	case "shadow-tls":
+		if info.Password == "" {
+			return ""
+		}
+		parts = append(parts, fmt.Sprintf("shadow-tls-password=%s", info.Password))
+		if info.Version > 0 {
+			parts = append(parts, fmt.Sprintf("shadow-tls-version=%d", info.Version))
+		}
+		if sni := stripHostPort(info.Host); sni != "" {
+			parts = append(parts, fmt.Sprintf("shadow-tls-sni=%s", sni))
+		}
+	default:
+		return ""
 	}
 
 	return strings.Join(parts, ", ")
@@ -252,14 +306,14 @@ func (c *SurgeConverter) convertHysteria2WithName(spec contracts.SubscriptionSpe
 	}
 	// skip-cert-verify: parsed extension bool, with legacy URI insecure=1 fallback
 	// for specs constructed without going through codec.Decode.
-	if skip, _ := ext["skip_cert_verify"].(bool); skip || strings.Contains(spec.URI, "insecure=1") {
+	if extBool(ext, "skip_cert_verify") || strings.Contains(spec.URI, "insecure=1") {
 		parts = append(parts, "skip-cert-verify=true")
 	}
-	if obfs := extString(ext, "obfs"); obfs != "" {
-		parts = append(parts, fmt.Sprintf("obfs=%s", obfs))
+	if obfs := extString(ext, "obfs"); obfs != "" && !strings.EqualFold(obfs, "salamander") {
+		return ""
 	}
 	if pwd := extString(ext, "obfs_password"); pwd != "" {
-		parts = append(parts, fmt.Sprintf("obfs-password=%s", pwd))
+		parts = append(parts, fmt.Sprintf("salamander-password=%s", pwd))
 	}
 	return strings.Join(parts, ", ")
 }
@@ -277,7 +331,7 @@ func (c *SurgeConverter) convertTuicWithName(spec contracts.SubscriptionSpec, na
 		spec.Host,
 		strconv.FormatUint(uint64(spec.Port), 10),
 	}
-	if skip, _ := ext["skip_cert_verify"].(bool); skip {
+	if extBool(ext, "skip_cert_verify") {
 		parts = append(parts, "skip-cert-verify=true")
 	}
 	if sni := extString(ext, "server_name"); sni != "" {
@@ -306,7 +360,7 @@ func (c *SurgeConverter) convertAnyTLSWithName(spec contracts.SubscriptionSpec, 
 	if sni := extString(ext, "server_name"); sni != "" {
 		parts = append(parts, fmt.Sprintf("sni=%s", sni))
 	}
-	if skip, _ := ext["skip_cert_verify"].(bool); skip {
+	if extBool(ext, "skip_cert_verify") {
 		parts = append(parts, "skip-cert-verify=true")
 	}
 	return strings.Join(parts, ", ")

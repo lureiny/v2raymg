@@ -1,6 +1,7 @@
 package converter
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,9 +18,12 @@ const (
 	maxTemplateBody = 8 << 20
 )
 
-// httpGet 发起 HTTP GET 请求并返回响应体。
+// httpGetWithContext 发起带上下文的 HTTP GET 请求并返回响应体。
 // 设置 Host 和 Accept 头，与旧版 proxy/sub/converter 行为一致。
-func httpGet(reqURL string) ([]byte, error) {
+func httpGetWithContext(ctx context.Context, reqURL string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := subscription.ValidateOutboundURL(reqURL); err != nil {
 		return nil, fmt.Errorf("httpGet: %w", err)
 	}
@@ -28,7 +32,7 @@ func httpGet(reqURL string) ([]byte, error) {
 		return nil, fmt.Errorf("httpGet: parse url: %w", err)
 	}
 
-	req, err := http.NewRequest("GET", reqURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("httpGet: new request: %w", err)
 	}

@@ -17,7 +17,9 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -77,11 +79,59 @@ var decoders = map[string]func(string) (Node, error){
 }
 
 // hostPort formats host:port; wraps IPv6 literals in brackets per RFC 3986.
+// If host already carries a single pair of outer brackets, it avoids double-bracketing.
 func hostPort(host string, port uint32) string {
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
+	}
 	if strings.Contains(host, ":") {
 		return fmt.Sprintf("[%s]:%d", host, port)
 	}
 	return fmt.Sprintf("%s:%d", host, port)
+}
+
+func parseValidPort(proto, portStr string) (uint32, error) {
+	port, err := strconv.ParseUint(portStr, 10, 32)
+	if err != nil || port == 0 || port > 65535 {
+		if proto == "" {
+			return 0, errors.New("missing or invalid port")
+		}
+		return 0, fmt.Errorf("%s: missing or invalid port", proto)
+	}
+	return uint32(port), nil
+}
+
+func validateAuthorityHost(proto, rawAuthority, host string) error {
+	prefix := ""
+	if proto != "" {
+		prefix = proto + ": "
+	}
+	if host == "" {
+		return fmt.Errorf("%sempty host", prefix)
+	}
+	if strings.ContainsAny(host, "[]") {
+		return fmt.Errorf("%sinvalid IPv6 host", prefix)
+	}
+	bracketed := strings.HasPrefix(rawAuthority, "[")
+	if bracketed || strings.Contains(host, ":") {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() {
+			return fmt.Errorf("%sinvalid IPv6 host", prefix)
+		}
+	}
+	return nil
+}
+
+func parseURLHostPort(proto string, u *url.URL) (string, uint32, error) {
+	host := u.Hostname()
+	if err := validateAuthorityHost(proto, u.Host, host); err != nil {
+		return "", 0, err
+	}
+	port, err := parseValidPort(proto, u.Port())
+	if err != nil {
+		return "", 0, err
+	}
+	return host, port, nil
 }
 
 // isValidURIScheme checks RFC 3986 §3.1 scheme syntax: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ).

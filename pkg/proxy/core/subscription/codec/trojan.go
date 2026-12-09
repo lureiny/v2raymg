@@ -3,7 +3,6 @@ package codec
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 )
@@ -130,9 +129,9 @@ func DecodeTrojan(uri string) (*TrojanNode, error) {
 	if u.Scheme != "trojan" {
 		return nil, fmt.Errorf("trojan: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("trojan: missing or invalid port")
+	host, port, err := parseURLHostPort("trojan", u)
+	if err != nil {
+		return nil, err
 	}
 	password := ""
 	if u.User != nil {
@@ -159,8 +158,8 @@ func DecodeTrojan(uri string) (*TrojanNode, error) {
 	}
 	n := &TrojanNode{
 		NodeName:    u.Fragment,
-		Host:        u.Hostname(),
-		Port:        uint32(port),
+		Host:        host,
+		Port:        port,
 		Password:    password,
 		Security:    security,
 		SNI:         q.Get("sni"),

@@ -52,9 +52,9 @@ func DecodeSnell(uri string) (*SnellNode, error) {
 	if u.Scheme != "snell" {
 		return nil, fmt.Errorf("snell: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("snell: missing or invalid port")
+	host, port, err := parseURLHostPort("snell", u)
+	if err != nil {
+		return nil, err
 	}
 	psk := ""
 	if u.User != nil {
@@ -68,8 +68,8 @@ func DecodeSnell(uri string) (*SnellNode, error) {
 	version, _ := strconv.Atoi(q.Get("version"))
 	return &SnellNode{
 		NodeName: u.Fragment,
-		Host:     u.Hostname(),
-		Port:     uint32(port),
+		Host:     host,
+		Port:     port,
 		PSK:      psk,
 		Version:  version,
 		Obfs:     q.Get("obfs"),

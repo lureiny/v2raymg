@@ -221,7 +221,7 @@ func ReqGetSub(ctx context.Context, reqData []byte, endNodeAccessClient proto.En
 	if rsp.GetCode() != 0 {
 		return nil, fmt.Errorf("%s", rsp.GetMsg())
 	}
-	return rsp.GetUris(), nil
+	return rsp, nil
 }
 
 func ReqGetBandwidthStats(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {

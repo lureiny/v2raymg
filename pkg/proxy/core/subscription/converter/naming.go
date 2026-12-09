@@ -111,7 +111,7 @@ func deduplicateDisplayNames(names []string) []string {
 }
 
 func sanitizeSurgeName(name string) string {
-	return strings.NewReplacer("\r", " ", "\n", " ").Replace(name)
+	return strings.NewReplacer("\r", " ", "\n", " ", "=", " ", ",", " ").Replace(name)
 }
 
 func encodeURIFragment(name string) string {

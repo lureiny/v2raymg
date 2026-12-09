@@ -42,6 +42,7 @@ func SetSSRFGuardEnabledForTest(v bool) (restore func()) {
 // transition ranges that can embed an internal IPv4 (NAT64, 6to4,
 // IPv4-compatible), plus IPv4 special/reserved blocks.
 var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),       // "this" network (RFC 1122 / RFC 6890)
 	netip.MustParsePrefix("100.64.0.0/10"),   // CGNAT (RFC 6598)
 	netip.MustParsePrefix("192.0.0.0/24"),    // IETF protocol assignments
 	netip.MustParsePrefix("192.0.2.0/24"),    // TEST-NET-1

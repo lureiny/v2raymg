@@ -525,8 +525,11 @@ func TestConvertWithOptions_Basic(t *testing.T) {
 	}
 
 	// Verify rules
-	if !strings.Contains(result, "MATCH,,Proxy") {
-		t.Error("missing MATCH rule")
+	if !strings.Contains(result, "MATCH,Proxy") {
+		t.Errorf("missing MATCH rule in:\n%s", result)
+	}
+	if strings.Contains(result, "MATCH,,") {
+		t.Errorf("unexpected double comma in MATCH rule:\n%s", result)
 	}
 }
 

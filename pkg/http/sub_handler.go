@@ -1,6 +1,7 @@
 package http
 
 import (
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription/codec"
 	_ "github.com/lureiny/v2raymg/pkg/proxy/core/subscription/converter" // register converters
 	"github.com/lureiny/v2raymg/pkg/rpc/client"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
@@ -133,9 +135,10 @@ func (handler *SubHandler) handlerFunc(c *gin.Context) {
 		return
 	}
 
+	useSNI := parseUseSNI(parasMap["useSNI"])
 	getSubReq := &proto.GetSubReq{
 		ExcludeProtocols: excludeProtocols,
-		UseSni:           parasMap["useSNI"] == "true",
+		UseSni:           useSNI,
 		UserAgent:        formatHint,
 		User:             &proto.User{Name: username},
 	}
@@ -152,45 +155,74 @@ func (handler *SubHandler) handlerFunc(c *gin.Context) {
 			"user", parasMap["user"], "target", parasMap["target"])
 	}
 
-	// Each node returns []string of URIs. Concatenate and convert via user-agent.
+	// Each node returns *proto.GetSubRsp (with lossless SpecsJson + legacy Uris
+	// fallback) or legacy []string in unit-test mocks.
 	succNodes := []string{}
 	for node := range succList {
 		succNodes = append(succNodes, node)
 	}
 	sort.Strings(succNodes)
 
-	var allURIs []string
+	var allSpecs []contracts.SubscriptionSpec
 	for _, n := range succNodes {
 		switch v := succList[n].(type) {
+		case *proto.GetSubRsp:
+			if specsJSON := v.GetSpecsJson(); len(specsJSON) > 0 {
+				nodeSpecs := make([]contracts.SubscriptionSpec, 0, len(specsJSON))
+				for i, raw := range specsJSON {
+					var spec contracts.SubscriptionSpec
+					if err := json.Unmarshal(raw, &spec); err != nil {
+						log.Warn("[SubHandler] failed to unmarshal spec JSON",
+							"node", n, "index", i, "err", err)
+						continue
+					}
+					nodeSpecs = append(nodeSpecs, spec)
+				}
+				if len(nodeSpecs) == 0 && len(v.GetUris()) > 0 {
+					nodeSpecs = subscription.URIsToSpecs(v.GetUris())
+				}
+				log.Info("[SubHandler] node specs", "node", n, "count", len(nodeSpecs))
+				allSpecs = append(allSpecs, nodeSpecs...)
+			} else {
+				uris := v.GetUris()
+				// Log only the count, never the URIs themselves: node share-links
+				// embed UUIDs / passwords / SS PSKs in cleartext.
+				log.Info("[SubHandler] node URIs", "node", n, "count", len(uris))
+				allSpecs = append(allSpecs, subscription.URIsToSpecs(uris)...)
+			}
 		case []string:
-			// Log only the count, never the URIs themselves: node share-links
-			// embed UUIDs / passwords / SS PSKs in cleartext, and this handler
-			// runs at Info on every /sub request.
+			// Legacy / mock compatibility.
 			log.Info("[SubHandler] node URIs", "node", n, "count", len(v))
-			allURIs = append(allURIs, v...)
+			allSpecs = append(allSpecs, subscription.URIsToSpecs(v)...)
 		case string:
-			log.Warn("[SubHandler] node returned string (expected []string)", "node", n)
+			log.Warn("[SubHandler] node returned string (expected *proto.GetSubRsp or []string)", "node", n)
 		default:
 			log.Warn("[SubHandler] node returned unexpected type", "node", n, "type", fmt.Sprintf("%T", v))
 		}
 	}
-	log.Info("[SubHandler] total URIs from cluster", "count", len(allURIs))
+	if !useSNI {
+		for i := range allSpecs {
+			allSpecs[i] = stripSpecSNI(allSpecs[i])
+		}
+	}
+	log.Info("[SubHandler] total specs from cluster", "count", len(allSpecs))
 
 	// 拉取外部扩展订阅（在 HTTP handler 层处理，不下沉到 RPC）
 	var extURIs []string
 	if len(extSubs) > 0 {
 		var truncated bool
-		extURIs, truncated = subscription.FetchAndMergeExtSubs(extSubs)
+		extURIs, truncated = subscription.FetchAndMergeExtSubsWithContext(c.Request.Context(), extSubs)
 		if truncated {
 			log.Warn("ext_sub count exceeds limit, truncated", "count", len(extSubs), "max", subscription.MaxExtSubs)
 		}
-		log.Info("[SubHandler] total URIs after merge", "count", len(allURIs)+len(extURIs))
+		log.Info("[SubHandler] total specs after merge", "count", len(allSpecs)+len(extURIs))
 	}
 
 	// 构建 ConvertOptions（仅 Clash 格式需要）
 	var opts *subscription.ConvertOptions
 	if isClashClient(formatHint) {
-		opts = subscription.BuildConvertOptions(
+		opts = subscription.BuildConvertOptionsWithContext(
+			c.Request.Context(),
 			proxyGroups,
 			ruleProviders,
 			rules,
@@ -200,7 +232,7 @@ func (handler *SubHandler) handlerFunc(c *gin.Context) {
 		)
 	}
 
-	result, err := subscription.ConvertURIsWithExternalAndOptions(strings.ToLower(formatHint), allURIs, extURIs, opts)
+	result, err := subscription.ConvertSpecsWithExternalAndOptionsWithContext(c.Request.Context(), strings.ToLower(formatHint), allSpecs, extURIs, opts)
 	if err != nil {
 		log.Error("convert sub uri failed", "err", err)
 		c.String(500, err.Error())
@@ -311,6 +343,73 @@ func shouldEmitSubUserInfo(queryVal string, configDefault bool) bool {
 	}
 }
 
+func parseUseSNI(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "false", "0", "no":
+		return false
+	default:
+		return true
+	}
+}
+
+func stripSpecSNI(spec contracts.SubscriptionSpec) contracts.SubscriptionSpec {
+	if spec.Extensions != nil {
+		if sec, _ := spec.Extensions["security"].(string); strings.EqualFold(sec, "reality") {
+			return spec
+		}
+		cloned := make(map[string]any, len(spec.Extensions))
+		for k, v := range spec.Extensions {
+			if k == "server_name" {
+				continue
+			}
+			cloned[k] = v
+		}
+		spec.Extensions = cloned
+	}
+	if spec.URI != "" {
+		if node, err := codec.Decode(spec.URI); err == nil {
+			switch n := node.(type) {
+			case *codec.VLessNode:
+				if !strings.EqualFold(n.Security, "reality") && n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			case *codec.VMessNode:
+				if !strings.EqualFold(n.Security, "reality") && n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			case *codec.TrojanNode:
+				if !strings.EqualFold(n.Security, "reality") && n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			case *codec.Hysteria2Node:
+				if n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			case *codec.TuicNode:
+				if n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			case *codec.AnyTLSNode:
+				if n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			case *codec.HTTPNode:
+				if n.SNI != "" {
+					n.SNI = ""
+					spec.URI = n.Encode()
+				}
+			}
+		}
+	}
+	return spec
+}
+
 // maskToken returns a log-safe form of an auth token: a short prefix that lets
 // operators correlate requests (and tell a reset token apart from the current
 // one) without writing the full credential to logs. Empty in → empty out.
@@ -415,14 +514,15 @@ func (handler *SubHandler) help() string {
 	  - 示例: reject:http:domain:https://example.com/reject.yaml
 
 	rule 参数:
-	  rule=type,value,policy
+	  rule=type,value,policy[,no-resolve] (或终结规则 rule=MATCH,policy)
 	  - 可重复传多个
 	  - 新增规则会优先插到模板原有 rules 前面
 	  - policy 必须是已存在的 proxy-group 或内置策略，否则返回 5xx
 	  - 示例:
 	      rule=DOMAIN-SUFFIX,google.com,Manual
+	      rule=IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
 	      rule=RULE-SET,reject,REJECT
-	      rule=MATCH,,DIRECT
+	      rule=MATCH,DIRECT
 
 	远程配置片段:
 	  proxy_groups_url=URL

@@ -3,7 +3,6 @@ package codec
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -93,9 +92,9 @@ func DecodeTuic(uri string) (*TuicNode, error) {
 	if u.Scheme != "tuic" {
 		return nil, fmt.Errorf("tuic: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("tuic: missing or invalid port")
+	host, port, err := parseURLHostPort("tuic", u)
+	if err != nil {
+		return nil, err
 	}
 	if u.User == nil {
 		return nil, fmt.Errorf("tuic: missing userinfo")
@@ -121,8 +120,8 @@ func DecodeTuic(uri string) (*TuicNode, error) {
 	}
 	n := &TuicNode{
 		NodeName:          u.Fragment,
-		Host:              u.Hostname(),
-		Port:              uint32(port),
+		Host:              host,
+		Port:              port,
 		UUID:              uuidStr,
 		Password:          password,
 		SNI:               q.Get("sni"),

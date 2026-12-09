@@ -17,11 +17,15 @@ type SnellConfig struct {
 	Port           int    `json:"port"`
 	PSK            string `json:"psk"`
 	Version        string `json:"version"`
+	Obfs           string `json:"obfs"`
+	ObfsHost       string `json:"obfs_host"`
 
-	explicitListen  bool
-	explicitPort    bool
-	explicitPSK     bool
-	explicitVersion bool
+	explicitListen   bool
+	explicitPort     bool
+	explicitPSK      bool
+	explicitVersion  bool
+	explicitObfs     bool
+	explicitObfsHost bool
 }
 
 // Decode implements container.ContainerConfig.
@@ -31,10 +35,14 @@ func (c *SnellConfig) Decode(cfg map[string]any) error {
 	c.Listen = "127.0.0.1"
 	c.Port = 16160
 	c.Version = "v5.0.1"
+	c.Obfs = ""
+	c.ObfsHost = ""
 	c.explicitListen = false
 	c.explicitPort = false
 	c.explicitPSK = false
 	c.explicitVersion = false
+	c.explicitObfs = false
+	c.explicitObfsHost = false
 
 	if err := decodeOptionalPath(cfg, "binary_path", &c.BinaryPath); err != nil {
 		return err
@@ -63,6 +71,40 @@ func (c *SnellConfig) Decode(cfg map[string]any) error {
 	if v, ok := cfg["version"].(string); ok && v != "" {
 		c.Version = v
 		c.explicitVersion = true
+	}
+	if rawObfs, exists := cfg["obfs"]; exists && rawObfs != nil {
+		v, ok := rawObfs.(string)
+		if !ok {
+			return fmt.Errorf("snell: obfs must be a string")
+		}
+		norm := strings.ToLower(strings.TrimSpace(v))
+		switch norm {
+		case "":
+		case "off", "none":
+			c.Obfs = ""
+			c.explicitObfs = true
+		case "http", "tls":
+			c.Obfs = norm
+			c.explicitObfs = true
+		default:
+			return fmt.Errorf("snell: invalid obfs %q (supported: http, tls, off)", v)
+		}
+	}
+	if rawObfsHost, exists := cfg["obfs_host"]; exists && rawObfsHost != nil {
+		v, ok := rawObfsHost.(string)
+		if !ok {
+			return fmt.Errorf("snell: obfs_host must be a string")
+		}
+		trimmed := strings.TrimSpace(v)
+		c.ObfsHost = trimmed
+		c.explicitObfsHost = true
+	}
+	verNum := parseSnellVersionNumber(c.Version)
+	if c.Obfs != "" && verNum >= 6 {
+		return fmt.Errorf("snell: obfs is not supported on snell v%d", verNum)
+	}
+	if c.Obfs == "tls" && verNum >= 4 {
+		return fmt.Errorf("snell: obfs=tls is only supported on snell v1-v3 (v4/v5 support http only)")
 	}
 
 	if c.PSK == "" || c.PSK == "auto" {

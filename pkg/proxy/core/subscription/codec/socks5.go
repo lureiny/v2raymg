@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"net/url"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -143,14 +142,14 @@ func splitValidHostPort(addr string) (string, uint32, error) {
 		}
 		return "", 0, fmt.Errorf("invalid host:port")
 	}
-	if host == "" {
-		return "", 0, fmt.Errorf("empty host")
+	if err := validateAuthorityHost("", addr, host); err != nil {
+		return "", 0, err
 	}
-	port, err := strconv.ParseUint(portStr, 10, 32)
-	if err != nil || port == 0 || port > 65535 {
-		return "", 0, fmt.Errorf("missing or invalid port")
+	port, err := parseValidPort("", portStr)
+	if err != nil {
+		return "", 0, err
 	}
-	return host, uint32(port), nil
+	return host, port, nil
 }
 
 func parseSOCKS5UserInfo(scheme, rawUserInfo string) (string, string) {

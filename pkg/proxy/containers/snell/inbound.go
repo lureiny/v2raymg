@@ -23,6 +23,8 @@ type SnellInbound struct {
 	mu               sync.RWMutex
 	psk              string
 	version          string
+	obfs             string
+	obfsHost         string
 	ipv6             bool
 	enabled          bool
 	configuredListen string
@@ -44,6 +46,8 @@ type snellNativeJSON struct {
 	Listen           string `json:"listen"`
 	PSK              string `json:"psk"`
 	Version          string `json:"version"`
+	Obfs             string `json:"obfs,omitempty"`
+	ObfsHost         string `json:"obfs_host,omitempty"`
 	IPv6             bool   `json:"ipv6"`
 	Enabled          bool   `json:"enabled"`
 	ConfiguredListen string `json:"configured_listen,omitempty"`
@@ -71,13 +75,16 @@ func NewSnellInbound(tag string, port uint32, psk, version, configuredListen str
 // NewSnellInboundFromConfig constructs a SnellInbound from SnellConfig using
 // the default Snell inbound tag ("snell-default").
 func NewSnellInboundFromConfig(cfg SnellConfig) *SnellInbound {
-	return NewSnellInbound(
+	inb := NewSnellInbound(
 		defaultInboundTag,
 		uint32(cfg.Port),
 		cfg.PSK,
 		cfg.Version,
 		cfg.Listen,
 	)
+	inb.SetObfs(cfg.Obfs)
+	inb.SetObfsHost(cfg.ObfsHost)
+	return inb
 }
 
 // Tag returns the inbound tag.
@@ -153,6 +160,26 @@ func (i *SnellInbound) Version() string {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	return i.version
+}
+
+// Obfs returns the configured obfuscation mode ("http", "tls", or "").
+func (i *SnellInbound) Obfs() string {
+	if i == nil {
+		return ""
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.obfs
+}
+
+// ObfsHost returns the configured obfuscation host header override.
+func (i *SnellInbound) ObfsHost() string {
+	if i == nil {
+		return ""
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.obfsHost
 }
 
 // IPv6 reports whether IPv6 is enabled for this inbound.
@@ -291,6 +318,26 @@ func (i *SnellInbound) SetVersion(version string) {
 	i.version = version
 }
 
+// SetObfs updates the configured obfuscation mode.
+func (i *SnellInbound) SetObfs(obfs string) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.obfs = obfs
+}
+
+// SetObfsHost updates the configured obfuscation host override.
+func (i *SnellInbound) SetObfsHost(obfsHost string) {
+	if i == nil {
+		return
+	}
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.obfsHost = obfsHost
+}
+
 // SetIPv6 updates the IPv6 flag.
 func (i *SnellInbound) SetIPv6(ipv6 bool) {
 	if i == nil {
@@ -388,7 +435,7 @@ func (i *SnellInbound) Extra() map[string]any {
 }
 
 func (i *SnellInbound) extraLocked() map[string]any {
-	return map[string]any{
+	extra := map[string]any{
 		"transport":         string(contracts.TransportTCP),
 		"security":          string(contracts.SecurityNone),
 		"version":           i.version,
@@ -397,6 +444,13 @@ func (i *SnellInbound) extraLocked() map[string]any {
 		"configured_listen": i.configuredListen,
 		"inbound_type":      string(contracts.InboundTypeDirect),
 	}
+	if i.obfs != "" {
+		extra["obfs"] = i.obfs
+	}
+	if i.obfsHost != "" {
+		extra["obfs_host"] = i.obfsHost
+	}
+	return extra
 }
 
 // ToNative serializes the SnellInbound to canonical JSON compatible with
@@ -424,6 +478,8 @@ func (i *SnellInbound) ToNative() ([]byte, error) {
 		Listen:           snellLoopbackListenAddr,
 		PSK:              i.psk,
 		Version:          i.version,
+		Obfs:             i.obfs,
+		ObfsHost:         i.obfsHost,
 		IPv6:             i.ipv6,
 		Enabled:          i.enabled,
 		ConfiguredListen: i.configuredListen,
@@ -477,6 +533,8 @@ func FromNative(data []byte) (*SnellInbound, error) {
 
 	inb := NewSnellInbound(j.Tag, j.Port, j.PSK, j.Version, configuredListen)
 	inb.SetProtocol(protocol)
+	inb.SetObfs(j.Obfs)
+	inb.SetObfsHost(j.ObfsHost)
 	inb.SetIPv6(j.IPv6)
 	inb.SetEnabled(enabled)
 

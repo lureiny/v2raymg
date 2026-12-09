@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription/codec"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
@@ -444,14 +444,26 @@ func (sc *SnellContainer) generateConfigFile() error {
 	port := sc.cfg.Port
 	psk := sc.psk
 	cfgPath := sc.cfg.ConfigFilePath
+	version := sc.cfg.Version
+	obfs := sc.cfg.Obfs
 	ipv6 := false
 	if sc.inbound != nil {
 		ipv6 = sc.inbound.IPv6()
+		if version == "" {
+			version = sc.inbound.Version()
+		}
+		if obfs == "" && !sc.cfg.explicitObfs {
+			obfs = sc.inbound.Obfs()
+		}
 	}
 	sc.mu.Unlock()
 
-	content := fmt.Sprintf("[snell-server]\nlisten = 127.0.0.1:%d\npsk = %s\nipv6 = %t\n",
-		port, psk, ipv6)
+	obfsLine := ""
+	if effObfs, _ := effectiveSnellObfs(parseSnellVersionNumber(version), obfs, ""); effObfs != "" {
+		obfsLine = fmt.Sprintf("obfs = %s\n", effObfs)
+	}
+	content := fmt.Sprintf("[snell-server]\nlisten = 127.0.0.1:%d\npsk = %s\nipv6 = %t\n%s",
+		port, psk, ipv6, obfsLine)
 
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
 		return fmt.Errorf("snell: create config dir: %w", err)
@@ -914,6 +926,24 @@ func (sc *SnellContainer) restoreInboundConfig() error {
 	} else if sc.cfg.Listen != "" {
 		restored.SetConfiguredListen(sc.cfg.Listen)
 	}
+	if sc.cfg.explicitObfs {
+		restored.SetObfs(sc.cfg.Obfs)
+		if sc.cfg.Obfs == "" && !sc.cfg.explicitObfsHost {
+			sc.cfg.ObfsHost = ""
+			restored.SetObfsHost("")
+		}
+	} else if obfs := restored.Obfs(); obfs != "" {
+		sc.cfg.Obfs = obfs
+	} else if sc.cfg.Obfs != "" {
+		restored.SetObfs(sc.cfg.Obfs)
+	}
+	if sc.cfg.explicitObfsHost {
+		restored.SetObfsHost(sc.cfg.ObfsHost)
+	} else if obfsHost := restored.ObfsHost(); obfsHost != "" {
+		sc.cfg.ObfsHost = obfsHost
+	} else if sc.cfg.ObfsHost != "" {
+		restored.SetObfsHost(sc.cfg.ObfsHost)
+	}
 	sc.inboundEnabled = restored.Enabled()
 	sc.groups = groups
 	sc.remark = rec.Remark
@@ -935,6 +965,20 @@ func (sc *SnellContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 	remark := sc.remark
 	targetPort := uint32(sc.cfg.Port)
 	psk := sc.psk
+	version := sc.cfg.Version
+	obfs := sc.cfg.Obfs
+	obfsHost := sc.cfg.ObfsHost
+	if sc.inbound != nil {
+		if version == "" {
+			version = sc.inbound.Version()
+		}
+		if obfs == "" && !sc.cfg.explicitObfs {
+			obfs = sc.inbound.Obfs()
+		}
+		if obfsHost == "" && !sc.cfg.explicitObfsHost {
+			obfsHost = sc.inbound.ObfsHost()
+		}
+	}
 	sc.mu.Unlock()
 	if !enabled {
 		return nil, nil
@@ -958,15 +1002,39 @@ func (sc *SnellContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 		nodeName = "snell"
 	}
 
+	host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(req.Host), "["), "]")
+	verNum := parseSnellVersionNumber(version)
+	effObfs, effObfsHost := effectiveSnellObfs(verNum, obfs, obfsHost)
+	uri := (&codec.SnellNode{
+		NodeName: nodeName,
+		Host:     host,
+		Port:     port,
+		PSK:      psk,
+		Version:  verNum,
+		Obfs:     effObfs,
+		ObfsHost: effObfsHost,
+	}).Encode()
+
+	ext := map[string]any{
+		"version": verNum,
+	}
+	if effObfs != "" {
+		ext["obfs"] = effObfs
+	}
+	if effObfsHost != "" {
+		ext["obfs_host"] = effObfsHost
+	}
+
 	spec := contracts.SubscriptionSpec{
 		Protocol:   contracts.ProtocolSnell,
-		Host:       req.Host,
+		Host:       host,
 		Port:       port,
 		Password:   psk,
 		NodeName:   nodeName,
 		InboundTag: defaultInboundTag,
 		Username:   req.User.Username,
-		URI:        fmt.Sprintf("snell://%s@%s:%d?version=5#%s", psk, req.Host, port, (&url.URL{Fragment: nodeName}).EscapedFragment()),
+		URI:        uri,
+		Extensions: ext,
 	}
 	return []contracts.SubscriptionSpec{spec}, nil
 }

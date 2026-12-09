@@ -3,7 +3,6 @@ package codec
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 )
@@ -148,9 +147,9 @@ func DecodeVLess(uri string) (*VLessNode, error) {
 	if u.Scheme != "vless" {
 		return nil, fmt.Errorf("vless: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("vless: missing or invalid port")
+	host, port, err := parseURLHostPort("vless", u)
+	if err != nil {
+		return nil, err
 	}
 	uuid := ""
 	if u.User != nil {
@@ -176,8 +175,8 @@ func DecodeVLess(uri string) (*VLessNode, error) {
 	}
 	n := &VLessNode{
 		NodeName:    u.Fragment,
-		Host:        u.Hostname(),
-		Port:        uint32(port),
+		Host:        host,
+		Port:        port,
 		UUID:        uuid,
 		Security:    security,
 		SNI:         q.Get("sni"),

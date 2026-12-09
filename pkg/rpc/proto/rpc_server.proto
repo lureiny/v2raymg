@@ -133,6 +133,7 @@ message GetSubRsp {
     string msg = 2;
     repeated string uris = 3;      // raw URIs (legacy, xray-only protocols with URI)
     string formatted_sub = 4;      // formatted subscription string (all protocols including snell)
+    repeated bytes specs_json = 5; // JSON-encoded contracts.SubscriptionSpec entries (lossless Extensions)
 }
 
 message UserDigest {

@@ -14,9 +14,12 @@ package systemtest
 // that calls it.
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,7 +30,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription/codec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -206,6 +211,156 @@ func createStubContainerBin(t *testing.T, dir, name string) string {
 		t.Fatalf("write stub binary %s: %v", p, err)
 	}
 	return p
+}
+
+// apiDoWithBearer sends an HTTP request without X-Token so AuthMiddleware
+// resolves Bearer JWT (when non-empty) or exercises public routes directly.
+func apiDoWithBearer(t *testing.T, s *e2eServer, method, path string, params url.Values, jwt string, body any) (int, []byte, error) {
+	t.Helper()
+	recordRouteHit(method, path)
+
+	var reader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, fmt.Errorf("marshal body: %w", err)
+		}
+		reader = bytes.NewReader(b)
+	}
+
+	u := s.baseURL + path
+	if len(params) > 0 {
+		u += "?" + params.Encode()
+	}
+	req, err := http.NewRequest(method, u, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if jwt != "" {
+		req.Header.Set("Authorization", "Bearer "+jwt)
+	}
+
+	resp, err := (&http.Client{Timeout: 20 * time.Second}).Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, respBody, err
+}
+
+func loginAPIUser(t *testing.T, s *e2eServer, username, password string) string {
+	t.Helper()
+	code, body, err := apiDoWithBearer(t, s, http.MethodPost, "/api/login", nil, "", map[string]any{
+		"username": username,
+		"password": password,
+	})
+	requireOK(t, fmt.Sprintf("%s POST /api/login(%s)", s.name, username), code, body, err)
+
+	var rsp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(body, &rsp); err != nil || rsp.Token == "" {
+		t.Fatalf("%s POST /api/login invalid response: err=%v body=%s", s.name, err, truncate(string(body), 400))
+	}
+	return rsp.Token
+}
+
+func decodeSubURIs(t *testing.T, raw []byte) []string {
+	t.Helper()
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "invalid user" || text == "no avaliable node" {
+		t.Fatalf("GET /sub returned unexpected non-subscription payload: %q", text)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(text)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(text)
+		if err != nil {
+			t.Fatalf("GET /sub base64 decode failed: %v (raw=%q)", err, truncate(text, 200))
+		}
+	}
+	var uris []string
+	for _, line := range strings.Split(string(decoded), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			uris = append(uris, line)
+		}
+	}
+	if len(uris) == 0 {
+		t.Fatalf("GET /sub decoded to empty URI list")
+	}
+	return uris
+}
+
+type clashProxyEntry struct {
+	Name              string `yaml:"name"`
+	Type              string `yaml:"type"`
+	Server            string `yaml:"server"`
+	Port              int    `yaml:"port"`
+	UDP               bool   `yaml:"udp"`
+	TLS               bool   `yaml:"tls"`
+	SkipCertVerify    bool   `yaml:"skip-cert-verify"`
+	Servername        string `yaml:"servername"`
+	SNI               string `yaml:"sni"`
+	Flow              string `yaml:"flow"`
+	ClientFingerprint string `yaml:"client-fingerprint"`
+	Network           string `yaml:"network"`
+	RealityOpts       *struct {
+		PublicKey string `yaml:"public-key"`
+		ShortID   string `yaml:"short-id"`
+	} `yaml:"reality-opts"`
+	GrpcOpts *struct {
+		GrpcServiceName string `yaml:"grpc-service-name"`
+	} `yaml:"grpc-opts"`
+	XHTTPOpts *struct {
+		Path string `yaml:"path"`
+		Host string `yaml:"host"`
+		Mode string `yaml:"mode"`
+	} `yaml:"xhttp-opts"`
+	Obfs                     string `yaml:"obfs"`
+	ObfsPassword             string `yaml:"obfs-password"`
+	Up                       string `yaml:"up"`
+	Down                     string `yaml:"down"`
+	CongestionController     string `yaml:"congestion-controller"`
+	UDPRelayMode             string `yaml:"udp-relay-mode"`
+	ReduceRTT                bool   `yaml:"reduce-rtt"`
+	HeartbeatInterval        int    `yaml:"heartbeat-interval"`
+	DisableSNI               bool   `yaml:"disable-sni"`
+	IdleSessionCheckInterval int    `yaml:"idle-session-check-interval"`
+	IdleSessionTimeout       int    `yaml:"idle-session-timeout"`
+	MinIdleSession           int    `yaml:"min-idle-session"`
+}
+
+func fetchClashProxies(t *testing.T, s *e2eServer, params url.Values) map[string]clashProxyEntry {
+	t.Helper()
+	code, body, err := apiDoWithBearer(t, s, http.MethodGet, "/sub", params, "", nil)
+	requireOK(t, fmt.Sprintf("%s GET /sub?client=clash", s.name), code, body, err)
+
+	text := strings.TrimSpace(string(body))
+	if text == "" || text == "invalid user" || text == "no avaliable node" {
+		t.Fatalf("GET /sub?client=clash returned non-clash payload: %q", text)
+	}
+
+	var doc struct {
+		Proxies []clashProxyEntry `yaml:"proxies"`
+	}
+	if err := yaml.Unmarshal(body, &doc); err != nil {
+		t.Fatalf("decode /sub?client=clash YAML: %v\nbody:\n%s", err, truncate(text, 1200))
+	}
+	if len(doc.Proxies) == 0 {
+		t.Fatalf("GET /sub?client=clash returned zero proxies:\n%s", truncate(text, 1200))
+	}
+
+	out := make(map[string]clashProxyEntry, len(doc.Proxies))
+	for _, p := range doc.Proxies {
+		if _, dup := out[p.Name]; dup {
+			t.Fatalf("duplicate clash proxy name %q in /sub output:\n%s", p.Name, truncate(text, 1200))
+		}
+		out[p.Name] = p
+	}
+	return out
 }
 
 func TestClusterE2E_FullAPI(t *testing.T) {
@@ -1228,43 +1383,415 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 
 	// -------------------------------------------------------- user-scope APIs
 
+	rotatedPass := apiTestPass + "-rotated"
+	initialJWT := loginAPIUser(t, nodeA, apiTestUser, apiTestPass)
+
 	t.Run("GET_profile", func(t *testing.T) {
-		code, body, err := nodeA.apiGet("/api/profile", url.Values{"target": {nodeA.name}})
-		requireRouted(t, "GET /api/profile", code, body, err)
+		code, body, err := apiDoWithBearer(t, nodeA, http.MethodGet, "/api/profile", url.Values{"target": {"all"}}, initialJWT, nil)
+		requireOK(t, "GET /api/profile", code, body, err)
+
+		var profileByNode map[string][]struct {
+			Name     string `json:"name"`
+			Inbounds []struct {
+				Tag       string `json:"tag"`
+				Container string `json:"container"`
+			} `json:"inbounds"`
+		}
+		if err := json.Unmarshal(body, &profileByNode); err != nil {
+			t.Fatalf("decode GET /api/profile: %v (body=%s)", err, truncate(string(body), 600))
+		}
+		for _, nodeName := range c.nodeNames() {
+			entries := profileByNode[nodeName]
+			if len(entries) != 1 || entries[0].Name != apiTestUser {
+				t.Fatalf("GET /api/profile[%s] unexpected entries: %+v", nodeName, entries)
+			}
+			tags := map[string]bool{}
+			for _, ib := range entries[0].Inbounds {
+				tags[ib.Tag] = true
+			}
+			if !tags["hysteria-default"] || !tags["snell-default"] {
+				t.Errorf("GET /api/profile[%s] missing default inbounds: %+v", nodeName, entries[0].Inbounds)
+			}
+		}
 	})
 
 	t.Run("PUT_profile_password", func(t *testing.T) {
-		code, body, err := nodeA.apiPut("/api/profile/password", map[string]any{
+		code, body, err := apiDoWithBearer(t, nodeA, http.MethodPut, "/api/profile/password", nil, initialJWT, map[string]any{
 			"target":       "all",
 			"old_password": apiTestPass,
-			"new_password": apiTestPass + "-rotated",
+			"new_password": rotatedPass,
 		})
-		requireRouted(t, "PUT /api/profile/password", code, body, err)
+		requireOK(t, "PUT /api/profile/password", code, body, err)
+
+		var rsp struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		}
+		if err := json.Unmarshal(body, &rsp); err != nil {
+			t.Fatalf("decode PUT /api/profile/password: %v (body=%s)", err, truncate(string(body), 400))
+		}
+		if rsp.Code != 0 {
+			t.Fatalf("PUT /api/profile/password failed: %+v", rsp)
+		}
+
+		// Confirm the rotated password propagated across the cluster (peer nodeB accepts it).
+		_ = loginAPIUser(t, nodeB, apiTestUser, rotatedPass)
 	})
 
 	t.Run("POST_logout", func(t *testing.T) {
-		code, body, err := nodeA.apiPost("/api/logout", map[string]any{})
-		requireRouted(t, "POST /api/logout", code, body, err)
+		code, body, err := apiDoWithBearer(t, nodeA, http.MethodPost, "/api/logout", nil, initialJWT, map[string]any{})
+		requireOK(t, "POST /api/logout", code, body, err)
+
+		// Revoked JWT must be rejected on subsequent authenticated calls.
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodGet, "/api/profile", url.Values{"target": {nodeA.name}}, initialJWT, nil)
+		if err != nil {
+			t.Fatalf("GET /api/profile with revoked JWT: %v", err)
+		}
+		if code != http.StatusUnauthorized {
+			t.Errorf("revoked JWT accepted on GET /api/profile: status=%d body=%s", code, truncate(string(body), 400))
+		}
 	})
 
 	// ------------------------------------------------------------- public API
 
 	t.Run("POST_login", func(t *testing.T) {
-		code, body, err := nodeA.apiPost("/api/login", map[string]any{
+		// Old password must be rejected after rotation.
+		code, body, err := apiDoWithBearer(t, nodeA, http.MethodPost, "/api/login", nil, "", map[string]any{
 			"username": apiTestUser,
-			"password": apiTestPass + "-rotated",
+			"password": apiTestPass,
 		})
-		requireRouted(t, "POST /api/login", code, body, err)
-		if code == 200 && !strings.Contains(string(body), "token") {
-			t.Errorf("successful login returned no token: %s", truncate(string(body), 400))
+		if err != nil {
+			t.Fatalf("POST /api/login (old password): %v", err)
+		}
+		if code != http.StatusUnauthorized {
+			t.Errorf("old password unexpectedly accepted on POST /api/login: status=%d body=%s", code, truncate(string(body), 400))
+		}
+
+		// Rotated password must authenticate cleanly on every node in the cluster.
+		for _, s := range c.ends {
+			_ = loginAPIUser(t, s, apiTestUser, rotatedPass)
 		}
 	})
 
 	t.Run("GET_sub_aggregates_cluster", func(t *testing.T) {
-		code, body, err := nodeA.apiGet("/sub", url.Values{
-			"user": {apiTestUser}, "pwd": {apiTestPass + "-rotated"},
+		// Old password must fail /sub auth rather than returning URIs.
+		oldCode, oldBody, oldErr := apiDoWithBearer(t, nodeA, http.MethodGet, "/sub", url.Values{
+			"user": {apiTestUser}, "pwd": {apiTestPass},
+		}, "", nil)
+		requireOK(t, "GET /sub (old password)", oldCode, oldBody, oldErr)
+		if strings.TrimSpace(string(oldBody)) != "invalid user" {
+			t.Fatalf("GET /sub with old password expected 'invalid user', got %q", truncate(string(oldBody), 400))
+		}
+
+		// Rotated password must aggregate real nodes/URIs across all 3 cluster nodes.
+		code, body, err := apiDoWithBearer(t, nodeA, http.MethodGet, "/sub", url.Values{
+			"target": {"all"},
+			"user":   {apiTestUser},
+			"pwd":    {rotatedPass},
+		}, "", nil)
+		requireOK(t, "GET /sub", code, body, err)
+
+		uris := decodeSubURIs(t, body)
+		seenHy2 := map[string]bool{}
+		seenSnell := map[string]bool{}
+		for _, rawURI := range uris {
+			node, decErr := codec.Decode(rawURI)
+			if decErr != nil {
+				t.Errorf("GET /sub returned undecodable URI %q: %v", truncate(rawURI, 120), decErr)
+				continue
+			}
+			switch n := node.(type) {
+			case *codec.Hysteria2Node:
+				if n.Host != "127.0.0.1" || n.Port == 0 || n.Password == "" {
+					t.Errorf("unexpected Hysteria2 URI host/port/password in /sub: %+v", n)
+				}
+				seenHy2[n.NodeName] = true
+			case *codec.SnellNode:
+				if n.Host != "127.0.0.1" || n.Port == 0 || n.PSK == "" {
+					t.Errorf("unexpected Snell URI host/port/psk in /sub: %+v", n)
+				}
+				seenSnell[n.NodeName] = true
+			}
+		}
+		for _, nodeName := range c.nodeNames() {
+			if !seenHy2["🌿 HYSTERIA2_"+nodeName] {
+				t.Errorf("GET /sub missing aggregated hysteria2 URI for %s (uris=%v)", nodeName, uris)
+			}
+			if !seenSnell["🌿 SNELL_"+nodeName] {
+				t.Errorf("GET /sub missing aggregated snell URI for %s (uris=%v)", nodeName, uris)
+			}
+		}
+	})
+
+	t.Run("GET_sub_clash_preserves_extensions", func(t *testing.T) {
+		const (
+			vmessRealTag  = "e2e-clash-vmess-real"
+			hy2ExtTag     = "e2e-clash-hy2-ext"
+			tuicExtTag    = "e2e-clash-tuic-ext"
+			anytlsExtTag  = "e2e-clash-anytls-ext"
+			xrayXHTTPTag  = "e2e-clash-xray-xhttp"
+			realityTarget = "www.microsoft.com:443"
+			realitySNI    = "www.microsoft.com"
+			vmessShortID  = "0123456789abcdef"
+			xrayShortID   = "fedcba9876543210"
+		)
+
+		type cleanupTarget struct {
+			node      *e2eServer
+			container string
+			tag       string
+		}
+		cleanups := []cleanupTarget{
+			{nodeA, "mihomo", vmessRealTag},
+			{nodeB, "mihomo", hy2ExtTag},
+			{nodeC, "mihomo", tuicExtTag},
+			{nodeA, "mihomo", anytlsExtTag},
+		}
+		deleteTempInbounds := func() {
+			for _, item := range cleanups {
+				_, _, _ = item.node.apiDelete("/api/inbounds", map[string]any{
+					"target":    item.node.name,
+					"container": item.container,
+					"name":      item.tag,
+				})
+			}
+		}
+		t.Cleanup(deleteTempInbounds)
+
+		// Add mihomo inbounds across all 3 nodes with non-URI fields carried in SubscriptionSpec.Extensions.
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+		}{
+			{
+				name: "mihomo_vmess_grpc_reality",
+				body: map[string]any{
+					"target":               nodeA.name,
+					"tag":                  vmessRealTag,
+					"container":            "mihomo",
+					"protocol":             "vmess",
+					"transport":            "grpc",
+					"grpc_service_name":    "E2EVMessReal",
+					"security":             "reality",
+					"reality_target":       realityTarget,
+					"reality_server_names": []string{realitySNI},
+					"reality_short_ids":    []string{vmessShortID},
+					"groups":               []string{"default"},
+					"remark":               "ClashVMessReal",
+				},
+			},
+			{
+				name: "mihomo_hysteria2_ext",
+				body: map[string]any{
+					"target":           nodeB.name,
+					"tag":              hy2ExtTag,
+					"container":        "mihomo",
+					"protocol":         "hysteria2",
+					"self_signed":      true,
+					"skip_cert_verify": true,
+					"obfs":             "salamander",
+					"obfs_password":    "e2e-hy2-obfs-pw",
+					"up":               "50 Mbps",
+					"down":             "100 Mbps",
+					"extra_params":     map[string]string{"server_name": "hy2-e2e.example.com"},
+					"groups":           []string{"default"},
+					"remark":           "ClashHy2Ext",
+				},
+			},
+			{
+				name: "mihomo_tuic_ext",
+				body: map[string]any{
+					"target":                nodeC.name,
+					"tag":                   tuicExtTag,
+					"container":             "mihomo",
+					"protocol":              "tuic",
+					"self_signed":           true,
+					"skip_cert_verify":      true,
+					"congestion_controller": "bbr",
+					"udp_relay_mode":        "quic",
+					"zero_rtt_handshake":    true,
+					"heartbeat_interval":    "15s",
+					"disable_sni":           true,
+					"extra_params":          map[string]string{"server_name": "tuic-e2e.example.com"},
+					"groups":                []string{"default"},
+					"remark":                "ClashTuicExt",
+				},
+			},
+			{
+				name: "mihomo_anytls_ext",
+				body: map[string]any{
+					"target":                              nodeA.name,
+					"tag":                                 anytlsExtTag,
+					"container":                           "mihomo",
+					"protocol":                            "anytls",
+					"self_signed":                         true,
+					"skip_cert_verify":                    true,
+					"idle_session_check_interval_seconds": 30,
+					"idle_session_timeout_seconds":        60,
+					"min_idle_session":                    2,
+					"extra_params":                        map[string]string{"server_name": "anytls-e2e.example.com"},
+					"groups":                              []string{"default"},
+					"remark":                              "ClashAnyTLSExt",
+				},
+			},
+		} {
+			code, body, err := nodeA.apiPost("/api/inbound/fast", tc.body)
+			requireOK(t, "POST /api/inbound/fast "+tc.name, code, body, err)
+		}
+
+		// Also verify xray VLESS+XHTTP+Reality when XRAY_BIN is running.
+		code, body, err := nodeA.apiPost("/api/inbound/fast", map[string]any{
+			"target":               nodeC.name,
+			"tag":                  xrayXHTTPTag,
+			"container":            "xray",
+			"protocol":             "vless",
+			"transport":            "xhttp",
+			"xhttp_path":           "/e2e-xray-xhttp",
+			"xhttp_host":           "xhttp-e2e.example.com",
+			"xhttp_mode":           "auto",
+			"security":             "reality",
+			"reality_target":       realityTarget,
+			"reality_server_names": []string{realitySNI},
+			"reality_short_ids":    []string{xrayShortID},
+			"extra_params":         map[string]string{"server_name": realitySNI},
+			"groups":               []string{"default"},
+			"remark":               "ClashXrayXHTTP",
 		})
-		requireRouted(t, "GET /sub", code, body, err)
+		if os.Getenv("XRAY_BIN") != "" {
+			requireOK(t, "POST /api/inbound/fast xray_vless_xhttp_reality", code, body, err)
+		} else {
+			requireRouted(t, "POST /api/inbound/fast xray_vless_xhttp_reality", code, body, err)
+		}
+		xrayReady := code == http.StatusOK
+		if xrayReady {
+			cleanups = append(cleanups, cleanupTarget{nodeC, "xray", xrayXHTTPTag})
+		}
+
+		// Fetch /sub?client=clash from nodeB (cross-node gRPC fan-out to nodeA, nodeB, nodeC).
+		proxies := fetchClashProxies(t, nodeB, url.Values{
+			"target": {"all"},
+			"client": {"clash"},
+			"user":   {apiTestUser},
+			"pwd":    {rotatedPass},
+		})
+
+		// Baseline hysteria-default entries across all 3 nodes must be present.
+		for _, nodeName := range c.nodeNames() {
+			name := "🌿 HYSTERIA2_" + nodeName
+			p, ok := proxies[name]
+			if !ok {
+				t.Errorf("clash /sub missing baseline proxy %q", name)
+				continue
+			}
+			if p.Type != "hysteria2" || p.Server != "127.0.0.1" || p.Port == 0 {
+				t.Errorf("unexpected baseline proxy %q: %+v", name, p)
+			}
+		}
+
+		// 1. VMess+gRPC+Reality: vmess:// URI carries neither tls=true nor reality-opts;
+		//    only GetSubRsp.SpecsJson preserves them end-to-end.
+		vmessName := "🌿 VMESS_" + nodeA.name + "-ClashVMessReal"
+		if p, ok := proxies[vmessName]; !ok {
+			t.Errorf("clash /sub missing %q", vmessName)
+		} else {
+			if p.Type != "vmess" || !p.TLS || p.Servername != realitySNI || p.Network != "grpc" {
+				t.Errorf("%q unexpected core fields: %+v", vmessName, p)
+			}
+			if p.ClientFingerprint != "chrome" {
+				t.Errorf("%q client-fingerprint = %q, want chrome", vmessName, p.ClientFingerprint)
+			}
+			if p.GrpcOpts == nil || p.GrpcOpts.GrpcServiceName != "E2EVMessReal" {
+				t.Errorf("%q unexpected grpc-opts: %+v", vmessName, p.GrpcOpts)
+			}
+			if p.RealityOpts == nil || p.RealityOpts.PublicKey == "" || p.RealityOpts.ShortID != vmessShortID {
+				t.Errorf("%q missing/unexpected reality-opts (SpecsJson lost extensions?): %+v", vmessName, p.RealityOpts)
+			}
+		}
+
+		// 2. Hysteria2: up/down are never encoded in hy2:// URIs; preserved only via SpecsJson.
+		hy2Name := "🌿 HYSTERIA2_" + nodeB.name + "-ClashHy2Ext"
+		if p, ok := proxies[hy2Name]; !ok {
+			t.Errorf("clash /sub missing %q", hy2Name)
+		} else {
+			if p.Type != "hysteria2" || p.SNI != "hy2-e2e.example.com" || !p.SkipCertVerify ||
+				p.Obfs != "salamander" || p.ObfsPassword != "e2e-hy2-obfs-pw" ||
+				p.Up != "50 Mbps" || p.Down != "100 Mbps" {
+				t.Errorf("%q unexpected hysteria2 fields (SpecsJson lost extensions?): %+v", hy2Name, p)
+			}
+		}
+
+		// 3. TUIC: reduce-rtt (zero_rtt_handshake) and heartbeat-interval are never in tuic:// URIs.
+		tuicName := "🌿 TUIC_" + nodeC.name + "-ClashTuicExt"
+		if p, ok := proxies[tuicName]; !ok {
+			t.Errorf("clash /sub missing %q", tuicName)
+		} else {
+			if p.Type != "tuic" || p.SNI != "tuic-e2e.example.com" || !p.SkipCertVerify ||
+				p.CongestionController != "bbr" || p.UDPRelayMode != "quic" ||
+				!p.ReduceRTT || p.HeartbeatInterval != 15000 || !p.DisableSNI {
+				t.Errorf("%q unexpected tuic fields (SpecsJson lost extensions?): %+v", tuicName, p)
+			}
+		}
+
+		// 4. AnyTLS: idle-session-* and min-idle-session are never in anytls:// URIs.
+		anytlsName := "🌿 ANYTLS_" + nodeA.name + "-ClashAnyTLSExt"
+		if p, ok := proxies[anytlsName]; !ok {
+			t.Errorf("clash /sub missing %q", anytlsName)
+		} else {
+			if p.Type != "anytls" || p.SNI != "anytls-e2e.example.com" || !p.SkipCertVerify ||
+				p.IdleSessionCheckInterval != 30 || p.IdleSessionTimeout != 60 || p.MinIdleSession != 2 {
+				t.Errorf("%q unexpected anytls fields (SpecsJson lost extensions?): %+v", anytlsName, p)
+			}
+		}
+
+		// 5. Xray VLESS+XHTTP+Reality (when xray binary is active).
+		xrayName := "🌿 VLESS_" + nodeC.name + "-ClashXrayXHTTP"
+		if xrayReady {
+			if p, ok := proxies[xrayName]; !ok {
+				t.Errorf("clash /sub missing %q", xrayName)
+			} else {
+				if p.Type != "vless" || !p.TLS || p.Servername != realitySNI || p.Network != "xhttp" {
+					t.Errorf("%q unexpected xray vless fields: %+v", xrayName, p)
+				}
+				if p.XHTTPOpts == nil || p.XHTTPOpts.Path != "/e2e-xray-xhttp" ||
+					p.XHTTPOpts.Host != "xhttp-e2e.example.com" || p.XHTTPOpts.Mode != "auto" {
+					t.Errorf("%q unexpected xhttp-opts: %+v", xrayName, p.XHTTPOpts)
+				}
+				if p.RealityOpts == nil || p.RealityOpts.PublicKey == "" || p.RealityOpts.ShortID != xrayShortID {
+					t.Errorf("%q unexpected reality-opts: %+v", xrayName, p.RealityOpts)
+				}
+			}
+		}
+
+		// Verify ?use_sni=false strips TLS SNI while preserving Reality server_name.
+		noSNIProxies := fetchClashProxies(t, nodeB, url.Values{
+			"target":  {"all"},
+			"client":  {"clash"},
+			"use_sni": {"false"},
+			"user":    {apiTestUser},
+			"pwd":     {rotatedPass},
+		})
+		for _, tlsName := range []string{hy2Name, tuicName, anytlsName} {
+			if p, ok := noSNIProxies[tlsName]; !ok {
+				t.Errorf("clash /sub?use_sni=false missing %q", tlsName)
+			} else if p.SNI != "" {
+				t.Errorf("clash /sub?use_sni=false did not strip sni on %q: got %q", tlsName, p.SNI)
+			}
+		}
+		if p, ok := noSNIProxies[vmessName]; !ok {
+			t.Errorf("clash /sub?use_sni=false missing %q", vmessName)
+		} else if p.Servername != realitySNI || p.RealityOpts == nil || p.RealityOpts.PublicKey == "" {
+			t.Errorf("clash /sub?use_sni=false must preserve Reality servername/opts on %q: %+v", vmessName, p)
+		}
+		if xrayReady {
+			if p, ok := noSNIProxies[xrayName]; !ok {
+				t.Errorf("clash /sub?use_sni=false missing %q", xrayName)
+			} else if p.Servername != realitySNI || p.RealityOpts == nil || p.RealityOpts.PublicKey == "" {
+				t.Errorf("clash /sub?use_sni=false must preserve Reality servername/opts on %q: %+v", xrayName, p)
+			}
+		}
+
+		// Clean up temporary inbounds immediately so MCP_3node_full_e2e sees baseline state.
+		deleteTempInbounds()
 	})
 
 	t.Run("POST_authHysteria2", func(t *testing.T) {

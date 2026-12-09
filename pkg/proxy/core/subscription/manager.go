@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
@@ -38,7 +39,7 @@ func NewManager(containers *container.ContainerMgr, users *usermanager.UserManag
 // GetSubscription validates the user and aggregates subscription specs from all containers.
 // Returns an error if the user is not found, expired, or being deleted (or nil, nil if a custom
 // userGetter returns an expired user directly).
-// Per-container errors are tolerated — failed containers are silently skipped.
+// Per-container errors are tolerated — failed containers are logged at WARN and skipped.
 // Per-inbound access filtering is delegated to each container via CanUserAccessInboundByUsername.
 // If req.ExcludeProtocols is set, specs matching those protocol names are filtered out.
 func (m *Manager) GetSubscription(req contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
@@ -64,6 +65,8 @@ func (m *Manager) GetSubscription(req contracts.SubscriptionRequest) ([]contract
 		}
 		subs, err := c.GetUserSubscriptions(req)
 		if err != nil {
+			log.Warn("subscription: container failed to get user subscriptions",
+				"container", kind, "user", req.User.Username, "err", err)
 			continue
 		}
 		specs = append(specs, subs...)

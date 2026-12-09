@@ -69,6 +69,19 @@ func (sc *SnellContainer) BuildRelayURI(inboundTag, host string, bindPort uint32
 	enabled := sc.inboundEnabled
 	psk := sc.psk
 	version := sc.cfg.Version
+	obfs := sc.cfg.Obfs
+	obfsHost := sc.cfg.ObfsHost
+	if sc.inbound != nil {
+		if version == "" {
+			version = sc.inbound.Version()
+		}
+		if obfs == "" && !sc.cfg.explicitObfs {
+			obfs = sc.inbound.Obfs()
+		}
+		if obfsHost == "" && !sc.cfg.explicitObfsHost {
+			obfsHost = sc.inbound.ObfsHost()
+		}
+	}
 	sc.mu.Unlock()
 
 	if !enabled {
@@ -83,14 +96,39 @@ func (sc *SnellContainer) BuildRelayURI(inboundTag, host string, bindPort uint32
 		nodeName = defaultInboundTag
 	}
 
+	verNum := parseSnellVersionNumber(version)
+	effObfs, effObfsHost := effectiveSnellObfs(verNum, obfs, obfsHost)
 	node := &codec.SnellNode{
 		NodeName: nodeName,
 		Host:     host,
 		Port:     bindPort,
 		PSK:      psk,
-		Version:  parseSnellVersionNumber(version),
+		Version:  verNum,
+		Obfs:     effObfs,
+		ObfsHost: effObfsHost,
 	}
 	return node.Encode(), nil
+}
+
+// effectiveSnellObfs normalizes Snell obfuscation mode against protocol version
+// (v1-v3 allow http/tls; v4-v5 allow http only; v6 disables obfs).
+func effectiveSnellObfs(version int, rawObfs, rawObfsHost string) (string, string) {
+	obfs := strings.ToLower(strings.TrimSpace(rawObfs))
+	switch obfs {
+	case "", "off", "none":
+		return "", ""
+	case "http":
+		if version >= 6 {
+			return "", ""
+		}
+	case "tls":
+		if version >= 4 {
+			return "", ""
+		}
+	default:
+		return "", ""
+	}
+	return obfs, strings.TrimSpace(rawObfsHost)
 }
 
 func parseSnellVersionNumber(raw string) int {
@@ -109,8 +147,10 @@ func parseSnellVersionNumber(raw string) int {
 		return 4
 	case "5":
 		return 5
+	case "6":
+		return 6
 	default:
-		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 5 {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 6 {
 			return n
 		}
 		return 5

@@ -2,6 +2,7 @@ package server
 
 import (
 	context "context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -325,12 +326,23 @@ func (s *EndNodeServer) GetSub(ctx context.Context, getSubReq *proto.GetSubReq) 
 	}
 
 	var uris []string
+	var specsJSON [][]byte
 	for _, spec := range specs {
 		if spec.URI != "" {
 			uris = append(uris, spec.URI)
 		}
+		raw, mErr := json.Marshal(spec)
+		if mErr != nil {
+			log.Warn("get sub marshal spec failed", "err", mErr, "user", localUser.Username, "inbound", spec.InboundTag)
+			continue
+		}
+		specsJSON = append(specsJSON, raw)
 	}
+	// Note on getSubReq.GetUseSni(): proto3 scalar bool defaults to false when
+	// omitted by legacy/direct RPC callers, so EndNodeServer.GetSub keeps SNI
+	// intact and leaves explicit ?use_sni=false filtering to SubHandler.
 	getSubRsp.Uris = uris
+	getSubRsp.SpecsJson = specsJSON
 
 	return getSubRsp, nil
 }

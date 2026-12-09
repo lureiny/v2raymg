@@ -2548,7 +2548,7 @@ func (in *XrayInbound) GetSub(req contracts.SubscriptionRequest) (contracts.Subs
 
 	spec := contracts.SubscriptionSpec{
 		Protocol:   in.protocol,
-		Host:       req.Host,
+		Host:       stripIPv6Brackets(req.Host),
 		Port:       port,
 		Password:   password,
 		NodeName:   nodeName,
@@ -2601,43 +2601,7 @@ func (in *XrayInbound) getCredentialForUser(user contracts.UserSpec) (string, er
 
 // buildSubscriptionExtensions builds extension fields for subscription URI generation.
 func (in *XrayInbound) buildSubscriptionExtensions(user contracts.UserSpec) map[string]any {
-	ext := make(map[string]any)
-
-	// Copy transport and security from inbound
-	if in.transport != "" {
-		ext["transport"] = string(in.transport)
-	}
-	if in.security != "" {
-		ext["security"] = string(in.security)
-	}
-
-	// Copy from inbound extra
-	if in.extra != nil {
-		copyKeys := []string{
-			"ws_path", "ws_host",
-			"grpc_service_name", "grpc_mode",
-			"httpupgrade_path", "httpupgrade_host",
-			"server_name", "alpn", "utls_fingerprint",
-			"mkcp_header_type", "mkcp_seed",
-			"quic_security", "quic_key", "quic_header_type",
-			"xhttp_mode", "xhttp_path", "xhttp_host",
-			"method", "ss_plugin", "ss_plugin_opts",
-			"flow",
-			// Reality-specific fields for subscription URI
-			"reality_public_key", "reality_short_ids", "reality_server_names",
-			// Cert source for SNI logic
-			"cert_source",
-			// Client cert-verification hint — propagates insecure=1 into URI
-			"skip_cert_verify",
-		}
-		for _, key := range copyKeys {
-			if v, ok := in.extra[key]; ok {
-				ext[key] = v
-			}
-		}
-	}
-
-	return ext
+	return buildSubscriptionExtensions(in, user)
 }
 
 // generateSubscriptionURI generates the subscription URI based on the protocol.

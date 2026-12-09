@@ -3,7 +3,6 @@ package codec
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 )
@@ -82,9 +81,9 @@ func DecodeAnyTLS(uri string) (*AnyTLSNode, error) {
 	if u.Scheme != "anytls" {
 		return nil, fmt.Errorf("anytls: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("anytls: missing or invalid port")
+	host, port, err := parseURLHostPort("anytls", u)
+	if err != nil {
+		return nil, err
 	}
 	if u.User == nil {
 		return nil, fmt.Errorf("anytls: missing userinfo")
@@ -102,8 +101,8 @@ func DecodeAnyTLS(uri string) (*AnyTLSNode, error) {
 	q := u.Query()
 	n := &AnyTLSNode{
 		NodeName:    u.Fragment,
-		Host:        u.Hostname(),
-		Port:        uint32(port),
+		Host:        host,
+		Port:        port,
 		Password:    password,
 		SNI:         q.Get("sni"),
 		Fingerprint: q.Get("hpkp"),

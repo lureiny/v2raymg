@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -24,6 +25,13 @@ const (
 // httpGet 发起 HTTP GET 请求并返回响应体。
 // 设置 Host 和 Accept 头，与旧版 proxy/sub/converter 行为一致。
 func httpGet(reqURL string) ([]byte, error) {
+	return httpGetWithContext(context.Background(), reqURL)
+}
+
+func httpGetWithContext(ctx context.Context, reqURL string) ([]byte, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if err := ValidateOutboundURL(reqURL); err != nil {
 		return nil, fmt.Errorf("httpGet: %w", err)
 	}
@@ -32,7 +40,7 @@ func httpGet(reqURL string) ([]byte, error) {
 		return nil, fmt.Errorf("httpGet: parse url: %w", err)
 	}
 
-	req, err := http.NewRequest("GET", reqURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", reqURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("httpGet: new request: %w", err)
 	}
@@ -89,7 +97,12 @@ func looksLikeURIList(data []byte) bool {
 // 编码格式与 CommonConverter 一致：base64(uri1\nuri2\n...)。
 // 若 base64 解码失败，则按明文处理（兼容非 base64 订阅源）。
 func FetchExternalSub(subURL string) ([]string, error) {
-	data, err := httpGet(subURL)
+	return FetchExternalSubWithContext(context.Background(), subURL)
+}
+
+// FetchExternalSubWithContext 拉取外部订阅链接并解码为 URI 列表，支持通过 ctx 取消请求。
+func FetchExternalSubWithContext(ctx context.Context, subURL string) ([]string, error) {
+	data, err := httpGetWithContext(ctx, subURL)
 	if err != nil {
 		return nil, fmt.Errorf("fetch external sub: %w", err)
 	}
@@ -132,6 +145,14 @@ func SanitizeURL(rawURL string) string {
 // FetchAndMergeExtSubs 并发拉取多个外部订阅链接，返回按传入顺序合并的 URI 列表。
 // 超过 MaxExtSubs 的部分会被截断。单个链接失败不影响其他。
 func FetchAndMergeExtSubs(extSubs []string) (uris []string, truncated bool) {
+	return FetchAndMergeExtSubsWithContext(context.Background(), extSubs)
+}
+
+// FetchAndMergeExtSubsWithContext 并发拉取多个外部订阅链接，支持通过 ctx 取消请求。
+func FetchAndMergeExtSubsWithContext(ctx context.Context, extSubs []string) (uris []string, truncated bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if len(extSubs) == 0 {
 		return nil, false
 	}
@@ -146,7 +167,7 @@ func FetchAndMergeExtSubs(extSubs []string) (uris []string, truncated bool) {
 		wg.Add(1)
 		go func(idx int, subURL string) {
 			defer wg.Done()
-			fetched, err := FetchExternalSub(subURL)
+			fetched, err := FetchExternalSubWithContext(ctx, subURL)
 			if err != nil {
 				log.Warn("fetch external sub failed", "host", SanitizeURL(subURL), "err", err)
 				return
@@ -168,7 +189,12 @@ func FetchAndMergeExtSubs(extSubs []string) (uris []string, truncated bool) {
 // FetchProxyGroupsFromURL 从 URL 获取 proxy-groups 配置
 // 每行格式同 proxy_group 参数
 func FetchProxyGroupsFromURL(url string) ([]ProxyGroupConfig, error) {
-	data, err := httpGet(url)
+	return FetchProxyGroupsFromURLWithContext(context.Background(), url)
+}
+
+// FetchProxyGroupsFromURLWithContext 从 URL 获取 proxy-groups 配置，支持通过 ctx 取消请求。
+func FetchProxyGroupsFromURLWithContext(ctx context.Context, url string) ([]ProxyGroupConfig, error) {
+	data, err := httpGetWithContext(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("fetch proxy_groups_url: %w", err)
 	}
@@ -192,7 +218,12 @@ func FetchProxyGroupsFromURL(url string) ([]ProxyGroupConfig, error) {
 // FetchRuleProvidersFromURL 从 URL 获取 rule-providers 配置
 // 每行格式同 rule_provider 参数
 func FetchRuleProvidersFromURL(url string) ([]RuleProviderConfig, error) {
-	data, err := httpGet(url)
+	return FetchRuleProvidersFromURLWithContext(context.Background(), url)
+}
+
+// FetchRuleProvidersFromURLWithContext 从 URL 获取 rule-providers 配置，支持通过 ctx 取消请求。
+func FetchRuleProvidersFromURLWithContext(ctx context.Context, url string) ([]RuleProviderConfig, error) {
+	data, err := httpGetWithContext(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("fetch rule_providers_url: %w", err)
 	}
@@ -216,7 +247,12 @@ func FetchRuleProvidersFromURL(url string) ([]RuleProviderConfig, error) {
 // FetchRulesFromURL 从 URL 获取 rules 配置
 // 每行格式同 rule 参数
 func FetchRulesFromURL(url string) ([]RuleConfig, error) {
-	data, err := httpGet(url)
+	return FetchRulesFromURLWithContext(context.Background(), url)
+}
+
+// FetchRulesFromURLWithContext 从 URL 获取 rules 配置，支持通过 ctx 取消请求。
+func FetchRulesFromURLWithContext(ctx context.Context, url string) ([]RuleConfig, error) {
+	data, err := httpGetWithContext(ctx, url)
 	if err != nil {
 		return nil, fmt.Errorf("fetch rules_url: %w", err)
 	}

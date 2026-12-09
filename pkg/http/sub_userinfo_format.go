@@ -149,14 +149,15 @@ func isClashClient(formatHint string) bool {
 }
 
 // stripClashEmptyFields removes the standardized subscription-userinfo
-// `total=...` and/or `expire=...` segments (delimited by `;`) from a
+// `total=-1` and/or `expire=-1` segments (delimited by `;`) from a
 // rendered header. Used only for Clash-family clients, which prefer the
 // fields absent over a `-1` sentinel.
 //
 // Only segments whose key (case-sensitive, trimmed) equals exactly
-// "total" or "expire" are stripped. Custom-key schemas like
-// `quota=${total}` are intentionally left untouched — the rule only
-// applies to the conventional field names.
+// "total" or "expire" AND whose value equals "-1" are stripped. Custom-key
+// schemas like `quota=${total}` or custom unit/string formats like
+// `total=${total_gb} GB; expire=${expire_string}` (which render `0 GB` /
+// `never`) are intentionally left intact.
 func stripClashEmptyFields(header string, dropTotal, dropExpire bool) string {
 	if !dropTotal && !dropExpire {
 		return header
@@ -171,7 +172,8 @@ func stripClashEmptyFields(header string, dropTotal, dropExpire bool) string {
 		eq := strings.IndexByte(s, '=')
 		if eq > 0 {
 			key := strings.TrimSpace(s[:eq])
-			if (dropTotal && key == "total") || (dropExpire && key == "expire") {
+			val := strings.TrimSpace(s[eq+1:])
+			if (dropTotal && key == "total" && val == "-1") || (dropExpire && key == "expire" && val == "-1") {
 				continue
 			}
 		}

@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -39,10 +40,32 @@ func ConvertURIsWithOptions(userAgent string, uris []string, opts *ConvertOption
 // IsExternal=true so converters preserve their original display names while
 // still participating in global duplicate-name deduplication.
 func ConvertURIsWithExternalAndOptions(userAgent string, localURIs, extURIs []string, opts *ConvertOptions) (string, error) {
+	return ConvertSpecsWithExternalAndOptions(userAgent, URIsToSpecs(localURIs), extURIs, opts)
+}
+
+// ConvertSpecsWithExternalAndOptions converts cluster-local SubscriptionSpecs
+// (preserving lossless Extensions) and external ext_sub URIs into the target
+// client format.
+func ConvertSpecsWithExternalAndOptions(userAgent string, localSpecs []contracts.SubscriptionSpec, extURIs []string, opts *ConvertOptions) (string, error) {
+	return convertSpecsWithExternalAndOptions(nil, userAgent, localSpecs, extURIs, opts)
+}
+
+// ConvertSpecsWithExternalAndOptionsWithContext behaves like
+// ConvertSpecsWithExternalAndOptions while propagating ctx to any outbound HTTP
+// template fetches performed by the converter.
+func ConvertSpecsWithExternalAndOptionsWithContext(ctx context.Context, userAgent string, localSpecs []contracts.SubscriptionSpec, extURIs []string, opts *ConvertOptions) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return convertSpecsWithExternalAndOptions(ctx, userAgent, localSpecs, extURIs, opts)
+}
+
+func convertSpecsWithExternalAndOptions(ctx context.Context, userAgent string, localSpecs []contracts.SubscriptionSpec, extURIs []string, opts *ConvertOptions) (string, error) {
 	format := detectFormat(userAgent)
-	specs := urisToSpecs(localURIs)
+	specs := make([]contracts.SubscriptionSpec, 0, len(localSpecs)+len(extURIs))
+	specs = append(specs, localSpecs...)
 	if len(extURIs) > 0 {
-		extSpecs := urisToSpecs(extURIs)
+		extSpecs := URIsToSpecs(extURIs)
 		for i := range extSpecs {
 			extSpecs[i].IsExternal = true
 		}
@@ -51,6 +74,14 @@ func ConvertURIsWithExternalAndOptions(userAgent string, localURIs, extURIs []st
 	c := GetConverterOrDefault(format)
 	if c == nil {
 		return "", nil
+	}
+
+	if ctx != nil {
+		if ccc, ok := c.(interface {
+			ConvertWithOptionsContext(context.Context, []contracts.SubscriptionSpec, *ConvertOptions) (string, error)
+		}); ok {
+			return ccc.ConvertWithOptionsContext(ctx, specs, opts)
+		}
 	}
 
 	if cc, ok := c.(interface {
@@ -65,6 +96,14 @@ func ConvertURIsWithExternalAndOptions(userAgent string, localURIs, extURIs []st
 // BuildConvertOptions 从 HTTP 参数构建 ConvertOptions。
 // 参数解析失败时记录日志但不中断流程。
 func BuildConvertOptions(proxyGroups, ruleProviders, rules []string, pgURL, rpURL, rURL string) *ConvertOptions {
+	return BuildConvertOptionsWithContext(context.Background(), proxyGroups, ruleProviders, rules, pgURL, rpURL, rURL)
+}
+
+// BuildConvertOptionsWithContext 从 HTTP 参数构建 ConvertOptions，支持通过 ctx 取消远端配置拉取。
+func BuildConvertOptionsWithContext(ctx context.Context, proxyGroups, ruleProviders, rules []string, pgURL, rpURL, rURL string) *ConvertOptions {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	opts := &ConvertOptions{}
 
 	for _, pg := range proxyGroups {
@@ -77,7 +116,7 @@ func BuildConvertOptions(proxyGroups, ruleProviders, rules []string, pgURL, rpUR
 	}
 
 	if pgURL != "" {
-		configs, err := FetchProxyGroupsFromURL(pgURL)
+		configs, err := FetchProxyGroupsFromURLWithContext(ctx, pgURL)
 		if err != nil {
 			log.Warn("fetch proxy_groups_url failed", "url", pgURL, "err", err)
 		} else {
@@ -95,7 +134,7 @@ func BuildConvertOptions(proxyGroups, ruleProviders, rules []string, pgURL, rpUR
 	}
 
 	if rpURL != "" {
-		configs, err := FetchRuleProvidersFromURL(rpURL)
+		configs, err := FetchRuleProvidersFromURLWithContext(ctx, rpURL)
 		if err != nil {
 			log.Warn("fetch rule_providers_url failed", "url", rpURL, "err", err)
 		} else {
@@ -113,7 +152,7 @@ func BuildConvertOptions(proxyGroups, ruleProviders, rules []string, pgURL, rpUR
 	}
 
 	if rURL != "" {
-		configs, err := FetchRulesFromURL(rURL)
+		configs, err := FetchRulesFromURLWithContext(ctx, rURL)
 		if err != nil {
 			log.Warn("fetch rules_url failed", "url", rURL, "err", err)
 		} else {
@@ -143,7 +182,7 @@ func detectFormat(userAgent string) ClientFormat {
 	}
 }
 
-// urisToSpecs decodes each URI via the codec package and projects the typed Node
+// URIsToSpecs decodes each URI via the codec package and projects the typed Node
 // into a SubscriptionSpec with Extensions populated for the converter layer.
 // Unrecognized or malformed URIs pass through as {URI: raw} with no extensions.
 //
@@ -151,7 +190,7 @@ func detectFormat(userAgent string) ClientFormat {
 // (e.g. truncated base64, missing required field). Unknown schemes are
 // silently treated as raw pass-through, since they may represent
 // non-protocol input the caller wants to preserve verbatim.
-func urisToSpecs(uris []string) []contracts.SubscriptionSpec {
+func URIsToSpecs(uris []string) []contracts.SubscriptionSpec {
 	specs := make([]contracts.SubscriptionSpec, 0, len(uris))
 	for _, uri := range uris {
 		if uri == "" {
@@ -169,6 +208,10 @@ func urisToSpecs(uris []string) []contracts.SubscriptionSpec {
 		specs = append(specs, nodeToSpec(node, uri))
 	}
 	return specs
+}
+
+func urisToSpecs(uris []string) []contracts.SubscriptionSpec {
+	return URIsToSpecs(uris)
 }
 
 // redactURI delegates to chain.RedactURI so subscription logging and chain
@@ -427,8 +470,11 @@ func ssNodeToSpec(n *codec.ShadowsocksNode, raw string) contracts.SubscriptionSp
 		if v, ok := n.PluginOpts["path"]; ok && v != "" {
 			ext["plugin_path"] = v
 		}
-		if _, ok := n.PluginOpts["tls"]; ok {
-			ext["plugin_tls"] = true
+		if rawTLS, ok := n.PluginOpts["tls"]; ok {
+			switch strings.ToLower(strings.TrimSpace(rawTLS)) {
+			case "", "1", "true", "yes":
+				ext["plugin_tls"] = true
+			}
 		}
 		if v, ok := n.PluginOpts["password"]; ok && v != "" {
 			ext["plugin_password"] = v
@@ -466,6 +512,12 @@ func hysteria2NodeToSpec(n *codec.Hysteria2Node, raw string) contracts.Subscript
 	}
 	if len(n.ALPN) > 0 {
 		ext["alpn"] = n.ALPN
+	}
+	if n.Ports != "" {
+		ext["mport"] = n.Ports
+	}
+	if n.PinSHA256 != "" {
+		ext["pinSHA256"] = n.PinSHA256
 	}
 	return contracts.SubscriptionSpec{
 		URI:        raw,

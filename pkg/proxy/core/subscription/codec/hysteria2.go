@@ -3,7 +3,6 @@ package codec
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -92,9 +91,9 @@ func DecodeHysteria2(uri string) (*Hysteria2Node, error) {
 	if u.Scheme != "hysteria2" && u.Scheme != "hy2" {
 		return nil, fmt.Errorf("hysteria2: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("hysteria2: missing or invalid port")
+	host, port, err := parseURLHostPort("hysteria2", u)
+	if err != nil {
+		return nil, err
 	}
 	password := ""
 	if u.User != nil {
@@ -124,8 +123,8 @@ func DecodeHysteria2(uri string) (*Hysteria2Node, error) {
 	}
 	n := &Hysteria2Node{
 		NodeName:     u.Fragment,
-		Host:         u.Hostname(),
-		Port:         uint32(port),
+		Host:         host,
+		Port:         port,
 		Password:     password,
 		SNI:          q.Get("sni"),
 		ALPN:         alpn,

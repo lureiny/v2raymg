@@ -277,11 +277,15 @@ func TestSurgeConverter_Hysteria2_FromExtensions(t *testing.T) {
 	for _, want := range []string{
 		"sni=example.com",
 		"skip-cert-verify=true",
-		"obfs=salamander",
-		"obfs-password=shh",
+		"salamander-password=shh",
 	} {
 		if !strings.Contains(result, want) {
 			t.Errorf("expected %q in output, got %q", want, result)
+		}
+	}
+	for _, unwanted := range []string{"obfs=salamander", "obfs-password="} {
+		if strings.Contains(result, unwanted) {
+			t.Errorf("unexpected legacy key %q in output %q", unwanted, result)
 		}
 	}
 }

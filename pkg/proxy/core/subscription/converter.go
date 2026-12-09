@@ -81,6 +81,21 @@ type RuleConfig struct {
 	Type   string
 	Value  string
 	Policy string
+	Option string // 可选第 4 段参数，例如 "no-resolve"
+}
+
+// String formats the rule in Clash syntax without emitting empty double commas
+// (e.g. "MATCH,DIRECT" instead of "MATCH,,DIRECT") and preserving optional 4th field.
+func (r RuleConfig) String() string {
+	parts := []string{r.Type}
+	if r.Value != "" {
+		parts = append(parts, r.Value)
+	}
+	parts = append(parts, r.Policy)
+	if r.Option != "" {
+		parts = append(parts, r.Option)
+	}
+	return strings.Join(parts, ",")
 }
 
 // ConvertOptions 自定义配置选项
@@ -150,16 +165,38 @@ func ParseRuleProviderParam(param string) (*RuleProviderConfig, error) {
 }
 
 // ParseRuleParam 解析 rule 参数
-// 格式: type,value,policy
+// 格式: type,value,policy[,option] 或 2 段终结规则 MATCH,policy
 func ParseRuleParam(param string) (*RuleConfig, error) {
 	parts := strings.Split(param, ",")
-	if len(parts) < 3 {
-		return nil, fmt.Errorf("invalid rule param: %s (expected type,value,policy)", param)
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
 	}
-
-	return &RuleConfig{
-		Type:   parts[0],
-		Value:  parts[1],
-		Policy: parts[2],
-	}, nil
+	switch len(parts) {
+	case 2:
+		typ, policy := parts[0], parts[1]
+		if !strings.EqualFold(typ, "MATCH") || policy == "" {
+			return nil, fmt.Errorf("invalid rule param: %s (expected type,value,policy or MATCH,policy)", param)
+		}
+		return &RuleConfig{
+			Type:   typ,
+			Policy: policy,
+		}, nil
+	case 3, 4:
+		typ, val, policy := parts[0], parts[1], parts[2]
+		if typ == "" || policy == "" {
+			return nil, fmt.Errorf("invalid rule param: %s (missing rule type or policy)", param)
+		}
+		opt := ""
+		if len(parts) == 4 {
+			opt = parts[3]
+		}
+		return &RuleConfig{
+			Type:   typ,
+			Value:  val,
+			Policy: policy,
+			Option: opt,
+		}, nil
+	default:
+		return nil, fmt.Errorf("invalid rule param: %s (expected type,value,policy[,option] or MATCH,policy)", param)
+	}
 }

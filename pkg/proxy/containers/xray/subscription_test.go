@@ -4,10 +4,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription/codec"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -138,7 +140,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"security":  "none",
 				},
 			},
-			want: "vless://test-uuid@1.2.3.4:443?type=tcp&security=none#my-node",
+			want: "vless://test-uuid@1.2.3.4:443?security=none&type=tcp#my-node",
 		},
 		{
 			name: "WS + TLS",
@@ -156,7 +158,40 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"server_name": "example.com",
 				},
 			},
-			want: "vless://uuid-ws@example.com:443?type=ws&security=tls&path=/vless&host=cdn.example.com&sni=example.com#ws-node",
+			want: "vless://uuid-ws@example.com:443?host=cdn.example.com&path=%2Fvless&security=tls&sni=example.com&type=ws#ws-node",
+		},
+		{
+			name: "WS + TLS with ed=2048 query in ws_path",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVLess,
+				Host:     "2001:db8::1",
+				Port:     443,
+				Password: "uuid-ws-ed",
+				NodeName: "ws-ed-node",
+				Extensions: map[string]any{
+					"transport":   "ws",
+					"security":    "tls",
+					"ws_path":     "/ws?ed=2048",
+					"ws_host":     "cdn.example.com",
+					"server_name": "cdn.example.com",
+				},
+			},
+			want: "vless://uuid-ws-ed@[2001:db8::1]:443?host=cdn.example.com&path=%2Fws%3Fed%3D2048&security=tls&sni=cdn.example.com&type=ws#ws-ed-node",
+		},
+		{
+			name: "Pre-bracketed IPv6 host is not double-bracketed",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVLess,
+				Host:     "[2001:db8::2]",
+				Port:     8443,
+				Password: "uuid-v6",
+				NodeName: "v6-node",
+				Extensions: map[string]any{
+					"transport": "tcp",
+					"security":  "none",
+				},
+			},
+			want: "vless://uuid-v6@[2001:db8::2]:8443?security=none&type=tcp#v6-node",
 		},
 		{
 			name: "gRPC + TLS + flow",
@@ -174,7 +209,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"flow":              "xtls-rprx-vision",
 				},
 			},
-			want: "vless://uuid-grpc@10.0.0.1:8443?type=grpc&security=tls&serviceName=mygrpc&sni=grpc.example.com&flow=xtls-rprx-vision#grpc-node",
+			want: "vless://uuid-grpc@10.0.0.1:8443?flow=xtls-rprx-vision&security=tls&serviceName=mygrpc&sni=grpc.example.com&type=grpc#grpc-node",
 		},
 		{
 			name: "TCP + XTLS + alpn",
@@ -192,7 +227,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"flow":        "xtls-rprx-direct",
 				},
 			},
-			want: "vless://uuid-xtls@xtls.example.com:443?type=tcp&security=xtls&sni=xtls.example.com&alpn=h2,http/1.1&flow=xtls-rprx-direct#xtls-node",
+			want: "vless://uuid-xtls@xtls.example.com:443?alpn=h2%2Chttp%2F1.1&flow=xtls-rprx-direct&security=xtls&sni=xtls.example.com&type=tcp#xtls-node",
 		},
 		// Issue #91: Reality test cases
 		{
@@ -212,7 +247,44 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"reality_short_ids":    "0123456789abcdef",
 				},
 			},
-			want: "vless://uuid-reality@reality.example.com:443?type=tcp&security=reality&sni=www.microsoft.com&pbk=ABC123xyz...&serverNames=www.microsoft.com&sid=0123456789abcdef#reality-node",
+			want: "vless://uuid-reality@reality.example.com:443?pbk=ABC123xyz...&security=reality&serverNames=www.microsoft.com&sid=0123456789abcdef&sni=www.microsoft.com&type=tcp#reality-node",
+		},
+		{
+			name: "TCP + Reality multi short_ids string emits first sid only",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVLess,
+				Host:     "reality.example.com",
+				Port:     443,
+				Password: "uuid-reality-multi",
+				NodeName: "reality-multi-sid",
+				Extensions: map[string]any{
+					"transport":            "tcp",
+					"security":             "reality",
+					"server_name":          "www.microsoft.com",
+					"reality_public_key":   "ABC123xyz...",
+					"reality_server_names": "www.microsoft.com",
+					"reality_short_ids":    "first111, second222, third333",
+				},
+			},
+			want: "vless://uuid-reality-multi@reality.example.com:443?pbk=ABC123xyz...&security=reality&serverNames=www.microsoft.com&sid=first111&sni=www.microsoft.com&type=tcp#reality-multi-sid",
+		},
+		{
+			name: "TCP + Reality multi short_ids JSON roundtrip []any emits first sid only",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVLess,
+				Host:     "reality.example.com",
+				Port:     443,
+				Password: "uuid-reality-any",
+				NodeName: "reality-any-sid",
+				Extensions: map[string]any{
+					"transport":          "tcp",
+					"security":           "reality",
+					"server_name":        "www.microsoft.com",
+					"reality_public_key": "ABC123xyz...",
+					"reality_short_ids":  []any{"", "sidA", "sidB"},
+				},
+			},
+			want: "vless://uuid-reality-any@reality.example.com:443?pbk=ABC123xyz...&security=reality&sid=sidA&sni=www.microsoft.com&type=tcp#reality-any-sid",
 		},
 		{
 			name: "TCP + Reality with uTLS",
@@ -232,7 +304,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"reality_short_ids":    "abcd1234",
 				},
 			},
-			want: "vless://uuid-reality-utls@reality.example.com:443?type=tcp&security=reality&sni=www.microsoft.com&fp=chrome&pbk=XYZ987...&serverNames=www.microsoft.com,www.google.com&sid=abcd1234#reality-utls-node",
+			want: "vless://uuid-reality-utls@reality.example.com:443?fp=chrome&pbk=XYZ987...&security=reality&serverNames=www.microsoft.com%2Cwww.google.com&sid=abcd1234&sni=www.microsoft.com&type=tcp#reality-utls-node",
 		},
 		// xhttp + reality + flow: flow should NOT be in URI
 		{
@@ -255,10 +327,9 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"flow":                 "xtls-rprx-vision", // This should be ignored
 				},
 			},
-			// Flow should NOT be in URI for xhttp transport; path and mode should be present
-			want: "vless://uuid-xhttp-reality@reality.example.com:443?type=xhttp&security=reality&path=/xhttp&mode=auto&sni=www.microsoft.com&pbk=ABC123xyz...&serverNames=www.microsoft.com&sid=0123456789abcdef#xhttp-reality-node",
+			want: "vless://uuid-xhttp-reality@reality.example.com:443?mode=auto&path=%2Fxhttp&pbk=ABC123xyz...&security=reality&serverNames=www.microsoft.com&sid=0123456789abcdef&sni=www.microsoft.com&type=xhttp#xhttp-reality-node",
 		},
-		// xhttp + reality + flow (via splithttp alias): flow should NOT be in URI
+		// xhttp + reality + flow (via splithttp transport): flow should NOT be in URI
 		{
 			name: "XHTTP + Reality via splithttp alias (flow should be excluded)",
 			spec: contracts.SubscriptionSpec{
@@ -268,7 +339,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 				Password: "uuid-splithttp-reality",
 				NodeName: "splithttp-reality-node",
 				Extensions: map[string]any{
-					"transport":            "xhttp",
+					"transport":            "splithttp",
 					"security":             "reality",
 					"server_name":          "www.microsoft.com",
 					"xhttp_mode":           "auto",
@@ -279,8 +350,26 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"flow":                 "xtls-rprx-vision", // This should be ignored
 				},
 			},
-			// Flow should NOT be in URI for xhttp transport; path and mode should be present
-			want: "vless://uuid-splithttp-reality@reality.example.com:443?type=xhttp&security=reality&path=/splithttp&mode=auto&sni=www.microsoft.com&pbk=ABC123xyz...&serverNames=www.microsoft.com&sid=0123456789abcdef#splithttp-reality-node",
+			want: "vless://uuid-splithttp-reality@reality.example.com:443?mode=auto&path=%2Fsplithttp&pbk=ABC123xyz...&security=reality&serverNames=www.microsoft.com&sid=0123456789abcdef&sni=www.microsoft.com&type=xhttp#splithttp-reality-node",
+		},
+		// H2 transport params
+		{
+			name: "H2 + TLS",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVLess,
+				Host:     "h2.example.com",
+				Port:     443,
+				Password: "uuid-h2",
+				NodeName: "h2-node",
+				Extensions: map[string]any{
+					"transport":   "h2",
+					"security":    "tls",
+					"h2_path":     "/h2",
+					"h2_host":     []any{"a.example.com", "b.example.com"},
+					"server_name": "h2.example.com",
+				},
+			},
+			want: "vless://uuid-h2@h2.example.com:443?host=a.example.com%2Cb.example.com&path=%2Fh2&security=tls&sni=h2.example.com&type=h2#h2-node",
 		},
 		// h3 + reality + flow: flow should NOT be in URI
 		{
@@ -301,8 +390,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"flow":                 "xtls-rprx-vision", // This should be ignored
 				},
 			},
-			// Flow should NOT be in URI for h3 transport
-			want: "vless://uuid-h3-reality@reality.example.com:443?type=h3&security=reality&sni=www.microsoft.com&pbk=ABC123xyz...&serverNames=www.microsoft.com&sid=0123456789abcdef#h3-reality-node",
+			want: "vless://uuid-h3-reality@reality.example.com:443?pbk=ABC123xyz...&security=reality&serverNames=www.microsoft.com&sid=0123456789abcdef&sni=www.microsoft.com&type=h3#h3-reality-node",
 		},
 		// TCP + reality + flow: flow SHOULD be in URI
 		{
@@ -323,8 +411,7 @@ func TestGenerateVLESSURI(t *testing.T) {
 					"flow":                 "xtls-rprx-vision",
 				},
 			},
-			// Flow SHOULD be in URI for tcp transport (order: flow comes after pbk)
-			want: "vless://uuid-tcp-reality@reality.example.com:443?type=tcp&security=reality&sni=www.microsoft.com&pbk=ABC123xyz...&flow=xtls-rprx-vision&serverNames=www.microsoft.com&sid=0123456789abcdef#tcp-reality-node",
+			want: "vless://uuid-tcp-reality@reality.example.com:443?flow=xtls-rprx-vision&pbk=ABC123xyz...&security=reality&serverNames=www.microsoft.com&sid=0123456789abcdef&sni=www.microsoft.com&type=tcp#tcp-reality-node",
 		},
 	}
 
@@ -333,6 +420,18 @@ func TestGenerateVLESSURI(t *testing.T) {
 			got, err := generateVLESSURI(tt.spec)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+
+			parsed, err := url.Parse(got)
+			require.NoError(t, err)
+			if pathVal := extString(tt.spec.Extensions, "ws_path"); pathVal != "" {
+				assert.Equal(t, pathVal, parsed.Query().Get("path"))
+			}
+
+			decoded, err := codec.DecodeVLess(got)
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimSuffix(strings.TrimPrefix(tt.spec.Host, "["), "]"), decoded.Host)
+			assert.Equal(t, tt.spec.Port, decoded.Port)
+			assert.Equal(t, tt.spec.Password, decoded.UUID)
 		})
 	}
 }
@@ -343,9 +442,11 @@ func TestGenerateVLESSURI(t *testing.T) {
 
 func TestGenerateVMessURI(t *testing.T) {
 	tests := []struct {
-		name        string
-		spec        contracts.SubscriptionSpec
-		checkFields map[string]interface{}
+		name         string
+		spec         contracts.SubscriptionSpec
+		checkFields  map[string]interface{}
+		absentFields []string
+		checkDecoded func(t *testing.T, node *codec.VMessNode)
 	}{
 		{
 			name: "TCP + TLS",
@@ -362,15 +463,65 @@ func TestGenerateVMessURI(t *testing.T) {
 				},
 			},
 			checkFields: map[string]interface{}{
-				"v":          "2",
-				"ps":         "vmess-node",
-				"add":        "1.2.3.4",
-				"port":       float64(443), // Issue #91: port as integer
-				"id":         "vmess-uuid",
-				"net":        "tcp",
-				"tls":        "tls",
-				"sni":        "example.com",
-				"encryption": "auto", // Issue #91: encryption defaults to auto
+				"v":    "2",
+				"ps":   "vmess-node",
+				"add":  "1.2.3.4",
+				"port": float64(443), // Issue #91: port as integer
+				"id":   "vmess-uuid",
+				"aid":  float64(0),
+				"net":  "tcp",
+				"tls":  "tls",
+				"sni":  "example.com",
+				"scy":  "auto",
+			},
+			absentFields: []string{"encryption"},
+		},
+		{
+			name: "IPv6 bare add with cipher, alpn, fp, aid, skip_cert_verify",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVMess,
+				Host:     "[2001:db8::10]",
+				Port:     8443,
+				Password: "vmess-v6-uuid",
+				NodeName: "vmess-v6 & tls",
+				Extensions: map[string]any{
+					"transport":        "ws",
+					"security":         "tls",
+					"ws_path":          "/ws?ed=2048",
+					"ws_host":          "cdn.example.com",
+					"cipher":           "aes-128-gcm",
+					"alpn":             []any{"h2", "http/1.1"},
+					"utls_fingerprint": "chrome",
+					"server_name":      "sni.example.com",
+					"alter_id":         float64(2),
+					"skip_cert_verify": true,
+				},
+			},
+			checkFields: map[string]interface{}{
+				"v":             "2",
+				"ps":            "vmess-v6 & tls",
+				"add":           "2001:db8::10",
+				"port":          float64(8443),
+				"aid":           float64(2),
+				"scy":           "aes-128-gcm",
+				"net":           "ws",
+				"host":          "cdn.example.com",
+				"path":          "/ws?ed=2048",
+				"tls":           "tls",
+				"sni":           "sni.example.com",
+				"alpn":          "h2,http/1.1",
+				"fp":            "chrome",
+				"allowInsecure": true,
+			},
+			absentFields: []string{"encryption"},
+			checkDecoded: func(t *testing.T, node *codec.VMessNode) {
+				assert.Equal(t, "2001:db8::10", node.Host)
+				assert.Equal(t, "aes-128-gcm", node.Cipher)
+				assert.Equal(t, []string{"h2", "http/1.1"}, node.ALPN)
+				assert.Equal(t, "chrome", node.Fingerprint)
+				assert.Equal(t, 2, node.AlterId)
+				assert.Equal(t, "/ws?ed=2048", node.WSPath)
+				assert.True(t, node.SkipCertVerify)
 			},
 		},
 		{
@@ -393,10 +544,12 @@ func TestGenerateVMessURI(t *testing.T) {
 				"path": "/vmess",
 				"host": "cdn.example.com",
 				"tls":  "tls",
+				"scy":  "auto",
 			},
+			absentFields: []string{"encryption"},
 		},
 		{
-			name: "gRPC + none",
+			name: "gRPC + none emits empty tls",
 			spec: contracts.SubscriptionSpec{
 				Protocol: contracts.ProtocolVMess,
 				Host:     "10.0.0.1",
@@ -412,11 +565,13 @@ func TestGenerateVMessURI(t *testing.T) {
 			checkFields: map[string]interface{}{
 				"net":  "grpc",
 				"path": "vmess-svc",
-				"tls":  "none",
+				"tls":  "",
+				"scy":  "auto",
 			},
+			absentFields: []string{"encryption"},
 		},
 		{
-			name: "HTTP/2",
+			name: "HTTP/2 legacy transport=http",
 			spec: contracts.SubscriptionSpec{
 				Protocol: contracts.ProtocolVMess,
 				Host:     "h2.example.com",
@@ -435,6 +590,32 @@ func TestGenerateVMessURI(t *testing.T) {
 				"net":  "h2",
 				"host": "h2.example.com",
 				"path": "/h2path",
+				"tls":  "tls",
+			},
+		},
+		{
+			name: "HTTP/2 canonical transport=h2 with slice host and fingerprint",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolVMess,
+				Host:     "h2b.example.com",
+				Port:     443,
+				Password: "vmess-h2b-uuid",
+				NodeName: "vmess-h2b",
+				Extensions: map[string]any{
+					"transport":   "h2",
+					"security":    "tls",
+					"h2_host":     []string{"h2a.example.com", "h2b.example.com"},
+					"h2_path":     "/h2v2",
+					"fingerprint": "firefox",
+					"server_name": "h2a.example.com",
+				},
+			},
+			checkFields: map[string]interface{}{
+				"net":  "h2",
+				"host": "h2a.example.com,h2b.example.com",
+				"path": "/h2v2",
+				"fp":   "firefox",
+				"tls":  "tls",
 			},
 		},
 		{
@@ -456,6 +637,7 @@ func TestGenerateVMessURI(t *testing.T) {
 				"net":  "kcp",
 				"type": "srtp",
 				"path": "myseed",
+				"tls":  "",
 			},
 		},
 	}
@@ -466,9 +648,9 @@ func TestGenerateVMessURI(t *testing.T) {
 			require.NoError(t, err)
 			assert.True(t, strings.HasPrefix(uri, "vmess://"), "URI should start with vmess://")
 
-			// Decode and verify JSON fields
+			// Decode with v2rayN standard Base64 and verify JSON fields
 			encoded := strings.TrimPrefix(uri, "vmess://")
-			decoded, err := base64.RawURLEncoding.DecodeString(encoded)
+			decoded, err := base64.StdEncoding.DecodeString(encoded)
 			require.NoError(t, err)
 
 			var cfg map[string]interface{}
@@ -477,6 +659,16 @@ func TestGenerateVMessURI(t *testing.T) {
 
 			for key, expected := range tt.checkFields {
 				assert.Equal(t, expected, cfg[key], "field %s mismatch", key)
+			}
+			for _, absent := range tt.absentFields {
+				_, exists := cfg[absent]
+				assert.False(t, exists, "field %s should not be present", absent)
+			}
+
+			if tt.checkDecoded != nil {
+				node, err := codec.DecodeVMess(uri)
+				require.NoError(t, err)
+				tt.checkDecoded(t, node)
 			}
 		})
 	}
@@ -506,7 +698,24 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"server_name": "example.com",
 				},
 			},
-			want: "trojan://trojan-password@example.com:443?type=tcp&security=tls&sni=example.com#trojan-node",
+			want: "trojan://trojan-password@example.com:443?security=tls&sni=example.com&type=tcp#trojan-node",
+		},
+		{
+			name: "Password with space and special chars uses RFC 3986 userinfo encoding",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolTrojan,
+				Host:     "2001:db8::5",
+				Port:     443,
+				Password: "p@ss word+1/2:3",
+				NodeName: "trojan v6",
+				Extensions: map[string]any{
+					"transport":   "ws",
+					"security":    "tls",
+					"ws_path":     "/trojan?ed=2048",
+					"server_name": "trojan.example.com",
+				},
+			},
+			want: "trojan://p%40ss%20word+1%2F2%3A3@[2001:db8::5]:443?path=%2Ftrojan%3Fed%3D2048&security=tls&sni=trojan.example.com&type=ws#trojan%20v6",
 		},
 		{
 			name: "WS + TLS",
@@ -523,7 +732,7 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"server_name": "trojan.example.com",
 				},
 			},
-			want: "trojan://trojan-ws-pass@10.0.0.1:8443?type=ws&security=tls&path=/trojan&sni=trojan.example.com#trojan-ws",
+			want: "trojan://trojan-ws-pass@10.0.0.1:8443?path=%2Ftrojan&security=tls&sni=trojan.example.com&type=ws#trojan-ws",
 		},
 		{
 			name: "gRPC + TLS",
@@ -540,7 +749,7 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"server_name":       "grpc.example.com",
 				},
 			},
-			want: "trojan://trojan-grpc-pass@grpc.example.com:443?type=grpc&security=tls&serviceName=trojan-svc&sni=grpc.example.com#trojan-grpc",
+			want: "trojan://trojan-grpc-pass@grpc.example.com:443?security=tls&serviceName=trojan-svc&sni=grpc.example.com&type=grpc#trojan-grpc",
 		},
 		{
 			name: "with flow",
@@ -557,7 +766,7 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"flow":        "xtls-rprx-direct",
 				},
 			},
-			want: "trojan://trojan-flow-pass@flow.example.com:443?type=tcp&security=xtls&sni=flow.example.com&flow=xtls-rprx-direct#trojan-flow",
+			want: "trojan://trojan-flow-pass@flow.example.com:443?flow=xtls-rprx-direct&security=xtls&sni=flow.example.com&type=tcp#trojan-flow",
 		},
 		// xhttp + reality + flow: flow should NOT be in URI
 		{
@@ -575,11 +784,11 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"xhttp_mode":         "auto",
 					"xhttp_path":         "/xhttp",
 					"reality_public_key": "ABC123xyz...",
+					"reality_short_ids":  []string{"aa11", "bb22"},
 					"flow":               "xtls-rprx-vision", // This should be ignored
 				},
 			},
-			// Flow should NOT be in URI for xhttp transport; path and mode should be present
-			want: "trojan://trojan-xhttp-reality@reality.example.com:443?type=xhttp&security=reality&path=/xhttp&mode=auto&sni=www.microsoft.com&pbk=ABC123xyz...#trojan-xhttp-reality",
+			want: "trojan://trojan-xhttp-reality@reality.example.com:443?mode=auto&path=%2Fxhttp&pbk=ABC123xyz...&security=reality&sid=aa11&sni=www.microsoft.com&type=xhttp#trojan-xhttp-reality",
 		},
 		// xhttp + reality + flow (via splithttp alias): flow should NOT be in URI
 		{
@@ -591,7 +800,7 @@ func TestGenerateTrojanURI(t *testing.T) {
 				Password: "trojan-splithttp-reality",
 				NodeName: "trojan-splithttp-reality",
 				Extensions: map[string]any{
-					"transport":          "xhttp",
+					"transport":          "splithttp",
 					"security":           "reality",
 					"server_name":        "www.microsoft.com",
 					"xhttp_mode":         "auto",
@@ -600,8 +809,7 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"flow":               "xtls-rprx-vision", // This should be ignored
 				},
 			},
-			// Flow should NOT be in URI for xhttp transport; path and mode should be present
-			want: "trojan://trojan-splithttp-reality@reality.example.com:443?type=xhttp&security=reality&path=/splithttp&mode=auto&sni=www.microsoft.com&pbk=ABC123xyz...#trojan-splithttp-reality",
+			want: "trojan://trojan-splithttp-reality@reality.example.com:443?mode=auto&path=%2Fsplithttp&pbk=ABC123xyz...&security=reality&sni=www.microsoft.com&type=xhttp#trojan-splithttp-reality",
 		},
 		// TCP + xtls + flow: flow SHOULD be in URI
 		{
@@ -619,8 +827,7 @@ func TestGenerateTrojanURI(t *testing.T) {
 					"flow":        "xtls-rprx-vision",
 				},
 			},
-			// Flow SHOULD be in URI for TCP + xtls
-			want: "trojan://trojan-tcp-xtls@xtls.example.com:443?type=tcp&security=xtls&sni=xtls.example.com&flow=xtls-rprx-vision#trojan-tcp-xtls",
+			want: "trojan://trojan-tcp-xtls@xtls.example.com:443?flow=xtls-rprx-vision&security=xtls&sni=xtls.example.com&type=tcp#trojan-tcp-xtls",
 		},
 	}
 
@@ -629,6 +836,12 @@ func TestGenerateTrojanURI(t *testing.T) {
 			got, err := generateTrojanURI(tt.spec)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+
+			decoded, err := codec.DecodeTrojan(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.spec.Password, decoded.Password)
+			assert.Equal(t, strings.TrimSuffix(strings.TrimPrefix(tt.spec.Host, "["), "]"), decoded.Host)
+			assert.Equal(t, tt.spec.Port, decoded.Port)
 		})
 	}
 }
@@ -676,7 +889,7 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 			want: "ss://cmM0LW1kNTpwYXNzd2Q@192.168.100.1:8888/?plugin=obfs-local%3Bobfs%3Dhttp#Example2",
 		},
 		{
-			// AEAD-2022 plain-text format (SIP022)
+			// AEAD-2022 plain-text format (SIP022) using RFC 3986 userinfo encoding
 			name: "2022-blake3-aes-256-gcm AEAD-2022",
 			spec: contracts.SubscriptionSpec{
 				Protocol: contracts.ProtocolShadowsocks,
@@ -688,7 +901,21 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 					"method": "2022-blake3-aes-256-gcm",
 				},
 			},
-			want: "ss://2022-blake3-aes-256-gcm:YctPZ6U7xPPcU%2Bgp3u%2B0tx%2FtRizJN9K8y%2BuKlW2qjlI%3D@192.168.100.1:8888#Example3",
+			want: "ss://2022-blake3-aes-256-gcm:YctPZ6U7xPPcU+gp3u+0tx%2FtRizJN9K8y+uKlW2qjlI=@192.168.100.1:8888#Example3",
+		},
+		{
+			name: "SIP022 with IPv6 and space+plus in password",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolShadowsocks,
+				Host:     "2001:db8::9",
+				Port:     8388,
+				Password: "pass word+key/1=",
+				NodeName: "SIP022-v6",
+				Extensions: map[string]any{
+					"method": "2022-blake3-aes-256-gcm",
+				},
+			},
+			want: "ss://2022-blake3-aes-256-gcm:pass%20word+key%2F1=@[2001:db8::9]:8388#SIP022-v6",
 		},
 		{
 			name: "default method (aes-256-gcm)",
@@ -733,10 +960,10 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 				base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:test"))),
 		},
 		{
-			name: "plugin without options",
+			name: "plugin without options with IPv6",
 			spec: contracts.SubscriptionSpec{
 				Protocol: contracts.ProtocolShadowsocks,
-				Host:     "10.0.0.1",
+				Host:     "[2001:db8::1]",
 				Port:     8388,
 				Password: "pass",
 				NodeName: "PluginOnly",
@@ -745,7 +972,27 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 					"ss_plugin": "v2ray-plugin",
 				},
 			},
-			want: fmt.Sprintf("ss://%s@10.0.0.1:8388/?plugin=v2ray-plugin#PluginOnly",
+			want: fmt.Sprintf("ss://%s@[2001:db8::1]:8388/?plugin=v2ray-plugin#PluginOnly",
+				base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pass"))),
+		},
+		{
+			name: "plugin options as map[string]any",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolShadowsocks,
+				Host:     "10.0.0.1",
+				Port:     8388,
+				Password: "pass",
+				NodeName: "PluginMap",
+				Extensions: map[string]any{
+					"method": "aes-256-gcm",
+					"plugin": "obfs-local",
+					"plugin_opts": map[string]any{
+						"obfs":      "http",
+						"obfs-host": "cdn.example.com",
+					},
+				},
+			},
+			want: fmt.Sprintf("ss://%s@10.0.0.1:8388/?plugin=obfs-local%%3Bobfs%%3Dhttp%%3Bobfs-host%%3Dcdn.example.com#PluginMap",
 				base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pass"))),
 		},
 		{
@@ -760,7 +1007,7 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 					"method": "2022-blake3-aes-128-gcm",
 				},
 			},
-			want: "ss://2022-blake3-aes-128-gcm:abc123%2B%2F%3D%3D@10.0.0.1:8388#AEAD2022-128",
+			want: "ss://2022-blake3-aes-128-gcm:abc123+%2F==@10.0.0.1:8388#AEAD2022-128",
 		},
 	}
 
@@ -769,6 +1016,66 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 			got, err := generateShadowsocksURI(tt.spec)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+
+			decoded, err := codec.DecodeShadowsocks(got)
+			require.NoError(t, err)
+			assert.Equal(t, tt.spec.Password, decoded.Password)
+			assert.Equal(t, strings.TrimSuffix(strings.TrimPrefix(tt.spec.Host, "["), "]"), decoded.Host)
+			assert.Equal(t, tt.spec.Port, decoded.Port)
+		})
+	}
+}
+
+func TestGenerateSOCKS5URI(t *testing.T) {
+	tests := []struct {
+		name string
+		spec contracts.SubscriptionSpec
+		want string
+	}{
+		{
+			name: "IPv4 with username and password",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolSOCKS5,
+				Host:     "1.2.3.4",
+				Port:     1080,
+				Password: "secret+pass/1",
+				NodeName: "Socks Node",
+				Extensions: map[string]any{
+					"username": "alice",
+				},
+			},
+			want: fmt.Sprintf("socks://%s@1.2.3.4:1080#Socks%%20Node",
+				url.User(base64.StdEncoding.EncodeToString([]byte("alice:secret+pass/1"))).String()),
+		},
+		{
+			name: "IPv6 bare and bracketed",
+			spec: contracts.SubscriptionSpec{
+				Protocol: contracts.ProtocolSOCKS5,
+				Host:     "[2001:db8::7]",
+				Port:     1080,
+				Password: "pw",
+				NodeName: "v6-socks",
+				Extensions: map[string]any{
+					"username": "bob",
+				},
+			},
+			want: fmt.Sprintf("socks://%s@[2001:db8::7]:1080#v6-socks",
+				base64.StdEncoding.EncodeToString([]byte("bob:pw"))),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := generateSOCKS5URI(tt.spec)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, got)
+
+			decoded, err := codec.DecodeSOCKS5(got)
+			require.NoError(t, err)
+			assert.Equal(t, strings.TrimSuffix(strings.TrimPrefix(tt.spec.Host, "["), "]"), decoded.Host)
+			assert.Equal(t, tt.spec.Port, decoded.Port)
+			assert.Equal(t, extString(tt.spec.Extensions, "username"), decoded.Username)
+			assert.Equal(t, tt.spec.Password, decoded.Password)
 		})
 	}
 }
@@ -778,35 +1085,38 @@ func TestGenerateShadowsocksURI(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestVmessTransportName(t *testing.T) {
+	assert.Equal(t, "tcp", vmessTransportName(""))
 	assert.Equal(t, "h2", vmessTransportName("http"))
+	assert.Equal(t, "h2", vmessTransportName("h2"))
 	assert.Equal(t, "kcp", vmessTransportName("mkcp"))
 	assert.Equal(t, "tcp", vmessTransportName("tcp"))
 	assert.Equal(t, "ws", vmessTransportName("ws"))
 	assert.Equal(t, "grpc", vmessTransportName("grpc"))
 	assert.Equal(t, "quic", vmessTransportName("quic"))
+	assert.Equal(t, "xhttp", vmessTransportName("splithttp"))
 }
 
 func TestBuildShareLinkParams(t *testing.T) {
-	t.Run("WS + TLS with all fields", func(t *testing.T) {
+	t.Run("WS + TLS with all fields including ed=2048", func(t *testing.T) {
 		spec := contracts.SubscriptionSpec{
 			Extensions: map[string]any{
 				"transport":   "ws",
 				"security":    "tls",
-				"ws_path":     "/path",
+				"ws_path":     "/path?ed=2048",
 				"ws_host":     "cdn.example.com",
 				"server_name": "example.com",
 				"alpn":        "h2,http/1.1",
 			},
 		}
 		params := buildShareLinkParams(spec)
-		paramStr := strings.Join(params, "&")
 
-		assert.Contains(t, paramStr, "type=ws")
-		assert.Contains(t, paramStr, "security=tls")
-		assert.Contains(t, paramStr, "path=/path")
-		assert.Contains(t, paramStr, "host=cdn.example.com")
-		assert.Contains(t, paramStr, "sni=example.com")
-		assert.Contains(t, paramStr, "alpn=h2,http/1.1")
+		assert.Equal(t, "ws", params.Get("type"))
+		assert.Equal(t, "tls", params.Get("security"))
+		assert.Equal(t, "/path?ed=2048", params.Get("path"))
+		assert.Equal(t, "cdn.example.com", params.Get("host"))
+		assert.Equal(t, "example.com", params.Get("sni"))
+		assert.Equal(t, "h2,http/1.1", params.Get("alpn"))
+		assert.Contains(t, params.Encode(), "path=%2Fpath%3Fed%3D2048")
 	})
 
 	t.Run("gRPC with mode", func(t *testing.T) {
@@ -819,26 +1129,27 @@ func TestBuildShareLinkParams(t *testing.T) {
 			},
 		}
 		params := buildShareLinkParams(spec)
-		paramStr := strings.Join(params, "&")
 
-		assert.Contains(t, paramStr, "serviceName=mysvc")
-		assert.Contains(t, paramStr, "mode=gun")
-		assert.NotContains(t, paramStr, "sni=") // no TLS
+		assert.Equal(t, "mysvc", params.Get("serviceName"))
+		assert.Equal(t, "gun", params.Get("mode"))
+		assert.Empty(t, params.Get("sni")) // no TLS
 	})
 
-	t.Run("alpn as string slice", func(t *testing.T) {
-		spec := contracts.SubscriptionSpec{
-			Extensions: map[string]any{
-				"transport":   "tcp",
-				"security":    "tls",
-				"server_name": "sni.test.com",
-				"alpn":        []string{"h2", "http/1.1"},
-			},
+	t.Run("alpn as string slice and JSON []any", func(t *testing.T) {
+		for _, val := range []any{[]string{"h2", "http/1.1"}, []any{"h2", "http/1.1"}} {
+			spec := contracts.SubscriptionSpec{
+				Extensions: map[string]any{
+					"transport":   "tcp",
+					"security":    "tls",
+					"server_name": "sni.test.com",
+					"alpn":        val,
+					"fingerprint": "safari",
+				},
+			}
+			params := buildShareLinkParams(spec)
+			assert.Equal(t, "h2,http/1.1", params.Get("alpn"))
+			assert.Equal(t, "safari", params.Get("fp"))
 		}
-		params := buildShareLinkParams(spec)
-		paramStr := strings.Join(params, "&")
-
-		assert.Contains(t, paramStr, "alpn=h2,http/1.1")
 	})
 
 	t.Run("no security skips TLS params", func(t *testing.T) {
@@ -850,19 +1161,39 @@ func TestBuildShareLinkParams(t *testing.T) {
 			},
 		}
 		params := buildShareLinkParams(spec)
-		paramStr := strings.Join(params, "&")
-
-		assert.NotContains(t, paramStr, "sni=")
+		assert.Empty(t, params.Get("sni"))
 	})
 }
 
 func TestBuildSubscriptionExtensions(t *testing.T) {
 	in := &XrayInbound{
+		protocol:  contracts.ProtocolVMess,
 		transport: contracts.TransportWS,
 		security:  contracts.SecurityTLS,
 		extra: map[string]interface{}{
-			"ws_path":     "/test",
-			"server_name": "sni.example.com",
+			"ws_path":          "/test",
+			"server_name":      "sni.example.com",
+			"sni":              "sni.example.com",
+			"cipher":           "aes-128-gcm",
+			"utls_fingerprint": "chrome",
+			"fingerprint":      "firefox",
+			"alpn":             []string{"h2", "http/1.1"},
+			"skip_cert_verify": true,
+			"xhttp_mode":       "auto",
+			"xhttp_host":       []string{"x.example.com"},
+			"xhttp_path":       "/x",
+			"http_path":        "/http",
+			"http_host":        []string{"h.example.com"},
+			"h2_path":          "/h2",
+			"h2_host":          []string{"h2.example.com"},
+			"alter_id":         2,
+			"encryption":       "none",
+			"reality_short_id": "abcd",
+			"reality_spider_x": "/spx",
+			"plugin":           "obfs-local",
+			"plugin_opts":      "obfs=http",
+			"plugin_custom":    "val",
+			"private_ignore":   "secret",
 		},
 	}
 
@@ -871,10 +1202,54 @@ func TestBuildSubscriptionExtensions(t *testing.T) {
 	}
 
 	ext := buildSubscriptionExtensions(in, user)
+	assert.Equal(t, ext, in.buildSubscriptionExtensions(user))
 	assert.Equal(t, "ws", ext["transport"])
 	assert.Equal(t, "tls", ext["security"])
 	assert.Equal(t, "/test", ext["ws_path"])
 	assert.Equal(t, "sni.example.com", ext["server_name"])
+	assert.Equal(t, "aes-128-gcm", ext["cipher"])
+	assert.Equal(t, "chrome", ext["utls_fingerprint"])
+	assert.Equal(t, "firefox", ext["fingerprint"])
+	assert.Equal(t, []string{"h2", "http/1.1"}, ext["alpn"])
+	assert.Equal(t, true, ext["skip_cert_verify"])
+	assert.Equal(t, "auto", ext["xhttp_mode"])
+	assert.Equal(t, "/h2", ext["h2_path"])
+	assert.Equal(t, "/http", ext["http_path"])
+	assert.Equal(t, 2, ext["alter_id"])
+	assert.Equal(t, "abcd", ext["reality_short_id"])
+	assert.Equal(t, "/spx", ext["reality_spider_x"])
+	assert.Equal(t, "obfs-local", ext["plugin"])
+	assert.Equal(t, "val", ext["plugin_custom"])
+	assert.NotContains(t, ext, "private_ignore")
+
+	// SOCKS5 defaults username from user when not overridden in extra.
+	socksIn := &XrayInbound{protocol: contracts.ProtocolSOCKS5}
+	socksExt := socksIn.buildSubscriptionExtensions(contracts.UserSpec{Username: "socksuser"})
+	assert.Equal(t, "socksuser", socksExt["username"])
+
+	// Alias-only inbound extra backfills canonical keys for downstream converters.
+	aliasIn := &XrayInbound{
+		protocol:  contracts.ProtocolShadowsocks,
+		transport: contracts.TransportHTTP,
+		security:  contracts.SecurityReality,
+		extra: map[string]interface{}{
+			"sni":              "alias.example.com",
+			"fingerprint":      "ios",
+			"h2_path":          "/h2-only",
+			"h2_host":          []string{"h2a.example.com"},
+			"reality_short_id": "deadbeef",
+			"cipher":           "2022-blake3-aes-128-gcm",
+			"udp":              false,
+		},
+	}
+	aliasExt := aliasIn.buildSubscriptionExtensions(contracts.UserSpec{Username: "u"})
+	assert.Equal(t, "alias.example.com", aliasExt["server_name"])
+	assert.Equal(t, "ios", aliasExt["utls_fingerprint"])
+	assert.Equal(t, "/h2-only", aliasExt["http_path"])
+	assert.Equal(t, []string{"h2a.example.com"}, aliasExt["http_host"])
+	assert.Equal(t, []string{"deadbeef"}, aliasExt["reality_short_ids"])
+	assert.Equal(t, "2022-blake3-aes-128-gcm", aliasExt["method"])
+	assert.Equal(t, false, aliasExt["udp"])
 }
 
 func TestExtString(t *testing.T) {
@@ -1023,7 +1398,10 @@ func TestGetUserSubscriptions(t *testing.T) {
 		assert.Equal(t, uint32(30001), vlessSub.Port)
 		assert.Equal(t, "alice@example.com", vlessSub.Username)
 		assert.Contains(t, vlessSub.URI, "vless://default-vless-uuid@my.server.com:30001")
-		assert.Contains(t, vlessSub.URI, "path=/vless")
+		assert.Contains(t, vlessSub.URI, "path=%2Fvless")
+		decodedVless, err := codec.DecodeVLess(vlessSub.URI)
+		require.NoError(t, err)
+		assert.Equal(t, "/vless", decodedVless.WSPath)
 
 		// Verify VMess subscription - UUID comes from inbound's defaultClientUUID
 		vmessSub, ok := tagMap["vmess-in"]
@@ -1031,6 +1409,10 @@ func TestGetUserSubscriptions(t *testing.T) {
 		assert.Equal(t, contracts.ProtocolVMess, vmessSub.Protocol)
 		assert.Equal(t, "default-vmess-uuid", vmessSub.Password, "UUID should come from inbound defaultClientUUID")
 		assert.Contains(t, vmessSub.URI, "vmess://")
+		decodedVmess, err := codec.DecodeVMess(vmessSub.URI)
+		require.NoError(t, err)
+		assert.Equal(t, "my.server.com", decodedVmess.Host)
+		assert.Equal(t, "", decodedVmess.Security)
 	})
 
 	t.Run("user with password gets Trojan and SS subs", func(t *testing.T) {
@@ -1317,8 +1699,13 @@ func TestSubscriptionFlow_AddUserThenGetSubs(t *testing.T) {
 		assert.Contains(t, sub.URI, "default-vless-uuid-123@proxy.example.com:30001")
 		assert.Contains(t, sub.URI, "type=ws")
 		assert.Contains(t, sub.URI, "security=tls")
-		assert.Contains(t, sub.URI, "path=/vless")
+		assert.Contains(t, sub.URI, "path=%2Fvless")
 		assert.Contains(t, sub.URI, "host=cdn.example.com")
+		decoded, err := codec.DecodeVLess(sub.URI)
+		require.NoError(t, err)
+		assert.Equal(t, "/vless", decoded.WSPath)
+		assert.Equal(t, "cdn.example.com", decoded.WSHost)
+		assert.Equal(t, "example.com", decoded.SNI)
 	})
 
 	t.Run("Trojan-TCP subscription", func(t *testing.T) {
@@ -1345,7 +1732,7 @@ func TestSubscriptionFlow_AddUserThenGetSubs(t *testing.T) {
 
 		// Decode and verify
 		encoded := strings.TrimPrefix(sub.URI, "vmess://")
-		decoded, err := base64.RawURLEncoding.DecodeString(encoded)
+		decoded, err := base64.StdEncoding.DecodeString(encoded)
 		require.NoError(t, err)
 
 		var cfg map[string]interface{}
@@ -1361,7 +1748,8 @@ func TestSubscriptionFlow_AddUserThenGetSubs(t *testing.T) {
 		assert.Equal(t, "default-vmess-uuid-456", cfg["id"])
 		assert.Equal(t, "grpc", cfg["net"])
 		assert.Equal(t, "vmess-svc", cfg["path"])
-		assert.Equal(t, "auto", cfg["encryption"]) // Issue #91: encryption defaults to auto
+		assert.Equal(t, "auto", cfg["scy"])
+		assert.NotContains(t, cfg, "encryption")
 	})
 
 	t.Run("SS-AEAD subscription", func(t *testing.T) {
@@ -1744,7 +2132,7 @@ func TestGetUserSubscriptions_NonUserNotFoundError_FailFast(t *testing.T) {
 	}
 	executor.inbounds["vmess-in"].SetUserPortForTest("alice@example.com", 30001)
 
-	// Request subscription - should fail immediately due to missing UUID
+	// Request subscription - failing vless-in is skipped (D5-2), healthy vmess-in still succeeds
 	user := contracts.UserSpec{
 		Username: "alice@example.com",
 	}
@@ -1755,15 +2143,13 @@ func TestGetUserSubscriptions_NonUserNotFoundError_FailFast(t *testing.T) {
 		NodeName: "TestNode",
 	})
 
-	// Should fail with error about missing UUID
-	require.Error(t, err, "non-user-not-found error should be returned immediately")
-	assert.Nil(t, specs, "specs should be nil on error")
-	assert.Contains(t, err.Error(), "vless-in", "error should include inbound tag")
-	assert.Contains(t, err.Error(), "default client uuid", "error should mention missing uuid")
+	require.NoError(t, err, "per-inbound failure should warn and skip instead of failing the container")
+	require.Len(t, specs, 1)
+	assert.Equal(t, "vmess-in", specs[0].InboundTag)
 }
 
-// TestGetUserSubscriptions_MixedScenario_FailFastOnRealError tests that when a user is
-// skipped in one inbound but a real error occurs in a subsequent inbound, the error is returned.
+// TestGetUserSubscriptions_MixedScenario_SkipsFailingInbound tests that when a user is
+// not in one inbound and hits an error in another inbound, failing inbounds are skipped cleanly.
 func TestGetUserSubscriptions_MixedScenario_FailFastOnRealError(t *testing.T) {
 	executor := &Executor{
 		inbounds: make(map[string]*XrayInbound),
@@ -1789,7 +2175,7 @@ func TestGetUserSubscriptions_MixedScenario_FailFastOnRealError(t *testing.T) {
 	executor.inbounds["vmess-ok"].SetUserPortForTest("alice@example.com", 30001)
 	// bob is NOT in vmess-ok (user not found - should be skipped)
 
-	// Add VLESS inbound where bob exists but has no UUID (will cause error)
+	// Add VLESS inbound where bob exists but has no UUID (will cause error and be skipped)
 	executor.inbounds["vless-error"] = &XrayInbound{
 		tag:               "vless-error",
 		protocol:          contracts.ProtocolVLess,
@@ -1820,14 +2206,11 @@ func TestGetUserSubscriptions_MixedScenario_FailFastOnRealError(t *testing.T) {
 		NodeName: "TestNode",
 	})
 
-	// Should succeed - alice is in vmess-ok, and vless-error just skips alice
 	require.NoError(t, err, "alice should get vmess-ok subscription, vless-error should skip alice")
 	require.Equal(t, 1, len(specs))
 	assert.Equal(t, "vmess-ok", specs[0].InboundTag)
 
-	// Now request subscription for bob
-	// - vmess-ok: bob not found -> should be skipped
-	// - vless-error: bob exists but UUID missing -> should error (fail-fast)
+	// Request subscription for bob: vmess-ok skips bob, vless-error skips missing UUID cleanly.
 	userBob := contracts.UserSpec{
 		Username: "bob@example.com",
 	}
@@ -1838,10 +2221,93 @@ func TestGetUserSubscriptions_MixedScenario_FailFastOnRealError(t *testing.T) {
 		NodeName: "TestNode",
 	})
 
-	// Should fail - vmess-ok skips bob, vless-error returns error for bob
-	require.Error(t, err, "bob should cause error in vless-error due to missing UUID")
-	assert.Nil(t, specs, "specs should be nil on error")
-	assert.Contains(t, err.Error(), "vless-error", "error should include inbound tag")
+	require.NoError(t, err, "D5-2: failing inbound should warn and skip cleanly without aborting")
+	assert.Empty(t, specs)
+}
+
+// TestGetUserSubscriptions_SkipHTTPAndIncompleteSOCKS5 tests D5-2 directly:
+// an HTTP inbound or a SOCKS5 user missing AuthToken must be skipped with warning,
+// while healthy VLESS and complete SOCKS5 inbounds succeed.
+func TestGetUserSubscriptions_SkipHTTPAndIncompleteSOCKS5(t *testing.T) {
+	executor := &Executor{
+		inbounds: make(map[string]*XrayInbound),
+	}
+
+	um := usermanager.NewUserManager(nil, "test-node")
+	um.AddUserForTest("alice@example.com", []uint32{30001})
+	executor.userMgr = um
+
+	executor.inbounds["http-in"] = &XrayInbound{
+		tag:        "http-in",
+		protocol:   contracts.Protocol("http"),
+		port:       8080,
+		listenAddr: "0.0.0.0",
+		userMgr:    um,
+	}
+	executor.inbounds["http-in"].SetUserPortForTest("alice@example.com", 30001)
+
+	executor.inbounds["socks5-in"] = &XrayInbound{
+		tag:        "socks5-in",
+		protocol:   contracts.ProtocolSOCKS5,
+		port:       1080,
+		listenAddr: "0.0.0.0",
+		userMgr:    um,
+	}
+	executor.inbounds["socks5-in"].SetUserPortForTest("alice@example.com", 30001)
+
+	executor.inbounds["vless-ok"] = &XrayInbound{
+		tag:               "vless-ok",
+		protocol:          contracts.ProtocolVLess,
+		port:              443,
+		listenAddr:        "0.0.0.0",
+		security:          contracts.SecurityTLS,
+		transport:         contracts.TransportTCP,
+		defaultClientUUID: "vless-ok-uuid",
+		extra: map[string]interface{}{
+			"server_name": "ok.example.com",
+		},
+		userMgr: um,
+	}
+	executor.inbounds["vless-ok"].SetUserPortForTest("alice@example.com", 30001)
+
+	// Missing AuthToken -> http-in and socks5-in are both skipped, vless-ok still returned.
+	specs, err := executor.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "alice@example.com"},
+		Host:     "my.server.com",
+		NodeName: "Node1",
+	})
+	require.NoError(t, err)
+	require.Len(t, specs, 1)
+	assert.Equal(t, "vless-ok", specs[0].InboundTag)
+
+	// With AuthToken -> http-in still skipped, both socks5-in and vless-ok returned.
+	specs, err = executor.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "alice@example.com", AuthToken: "socks-token"},
+		Host:     "2001:db8::1",
+		NodeName: "Node1",
+	})
+	require.NoError(t, err)
+	require.Len(t, specs, 2)
+	assert.Equal(t, "socks5-in", specs[0].InboundTag)
+	assert.Equal(t, "vless-ok", specs[1].InboundTag)
+	decodedSocks, err := codec.DecodeSOCKS5(specs[0].URI)
+	require.NoError(t, err)
+	assert.Equal(t, "alice@example.com", decodedSocks.Username)
+	assert.Equal(t, "socks-token", decodedSocks.Password)
+	assert.Equal(t, "2001:db8::1", decodedSocks.Host)
+
+	// Bracketed IPv6 Host is normalized on SubscriptionSpec.Host and bracketed once in URIs.
+	specs, err = executor.GetUserSubscriptions(contracts.SubscriptionRequest{
+		User:     contracts.UserSpec{Username: "alice@example.com", AuthToken: "socks+pw/1"},
+		Host:     "[2001:db8::42]",
+		NodeName: "NodeV6",
+	})
+	require.NoError(t, err)
+	require.Len(t, specs, 2)
+	for _, s := range specs {
+		assert.Equal(t, "2001:db8::42", s.Host)
+		assert.Contains(t, s.URI, "@[2001:db8::42]:30001")
+	}
 }
 
 // TestXrayInbound_ForwardPort tests the XrayInbound forward port getters/setters.

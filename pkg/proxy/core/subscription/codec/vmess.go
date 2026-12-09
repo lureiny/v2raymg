@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -180,15 +181,16 @@ func DecodeVMess(uri string) (*VMessNode, error) {
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return nil, fmt.Errorf("vmess: invalid JSON: %w", err)
 	}
-	if b.Add == "" {
-		return nil, fmt.Errorf("vmess: missing server address (add)")
+	host, err := validateVMessHost(b.Add)
+	if err != nil {
+		return nil, err
 	}
 	if b.ID == "" {
 		return nil, fmt.Errorf("vmess: empty UUID (id)")
 	}
-	port := anyToUint32(b.Port)
-	if port == 0 {
-		return nil, fmt.Errorf("vmess: missing or invalid port")
+	port, err := parseAnyValidPort(b.Port)
+	if err != nil {
+		return nil, err
 	}
 
 	headerType := b.Type
@@ -210,7 +212,7 @@ func DecodeVMess(uri string) (*VMessNode, error) {
 	}
 	n := &VMessNode{
 		NodeName:    b.PS,
-		Host:        b.Add,
+		Host:        host,
 		Port:        port,
 		UUID:        b.ID,
 		AlterId:     anyToInt(b.Aid),
@@ -263,17 +265,46 @@ func anyToBool(v any) bool {
 	return false
 }
 
-// anyToUint32 / anyToInt read a VMess JSON field that may be number or string
-// (shadowrocket emits strings, v2rayN emits numbers).
-func anyToUint32(v any) uint32 {
+// parseAnyValidPort validates VMess port values (JSON numbers or decimal strings)
+// within the valid TCP/UDP port range [1, 65535].
+func parseAnyValidPort(v any) (uint32, error) {
 	switch val := v.(type) {
 	case float64:
-		return uint32(val)
+		if math.IsNaN(val) || math.IsInf(val, 0) || val < 1 || val > 65535 || val != float64(uint32(val)) {
+			return 0, fmt.Errorf("vmess: missing or invalid port")
+		}
+		return uint32(val), nil
+	case int:
+		if val < 1 || val > 65535 {
+			return 0, fmt.Errorf("vmess: missing or invalid port")
+		}
+		return uint32(val), nil
+	case int64:
+		if val < 1 || val > 65535 {
+			return 0, fmt.Errorf("vmess: missing or invalid port")
+		}
+		return uint32(val), nil
 	case string:
-		n, _ := strconv.ParseUint(val, 10, 32)
-		return uint32(n)
+		return parseValidPort("vmess", strings.TrimSpace(val))
 	}
-	return 0
+	return 0, fmt.Errorf("vmess: missing or invalid port")
+}
+
+func validateVMessHost(raw string) (string, error) {
+	if raw == "" {
+		return "", fmt.Errorf("vmess: missing server address (add)")
+	}
+	if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+		inner := raw[1 : len(raw)-1]
+		if err := validateAuthorityHost("vmess", raw, inner); err != nil {
+			return "", err
+		}
+		return inner, nil
+	}
+	if err := validateAuthorityHost("vmess", raw, raw); err != nil {
+		return "", err
+	}
+	return raw, nil
 }
 
 func anyToInt(v any) int {

@@ -3,7 +3,6 @@ package codec
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -62,13 +61,9 @@ func DecodeHTTP(uri string) (*HTTPNode, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("http: unexpected scheme %q", u.Scheme)
 	}
-	host := u.Hostname()
-	if host == "" {
-		return nil, fmt.Errorf("http: empty host")
-	}
-	port, err := strconv.ParseUint(u.Port(), 10, 32)
-	if err != nil || port == 0 || port > 65535 {
-		return nil, fmt.Errorf("http: missing or invalid port")
+	host, port, err := parseURLHostPort("http", u)
+	if err != nil {
+		return nil, err
 	}
 
 	var username, password string
@@ -81,7 +76,7 @@ func DecodeHTTP(uri string) (*HTTPNode, error) {
 	n := &HTTPNode{
 		NodeName: u.Fragment,
 		Host:     host,
-		Port:     uint32(port),
+		Port:     port,
 		Username: username,
 		Password: password,
 		TLS:      u.Scheme == "https",

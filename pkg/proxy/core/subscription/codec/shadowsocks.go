@@ -106,9 +106,9 @@ func DecodeShadowsocks(uri string) (*ShadowsocksNode, error) {
 	if u.Scheme != "ss" {
 		return nil, fmt.Errorf("ss: unexpected scheme %q", u.Scheme)
 	}
-	port, _ := strconv.ParseUint(u.Port(), 10, 32)
-	if port == 0 {
-		return nil, fmt.Errorf("ss: missing or invalid port")
+	host, port, err := parseURLHostPort("ss", u)
+	if err != nil {
+		return nil, err
 	}
 
 	method, password := decodeSSUserInfo(u)
@@ -121,8 +121,8 @@ func DecodeShadowsocks(uri string) (*ShadowsocksNode, error) {
 
 	n := &ShadowsocksNode{
 		NodeName: u.Fragment,
-		Host:     u.Hostname(),
-		Port:     uint32(port),
+		Host:     host,
+		Port:     port,
 		Password: password,
 		Method:   method,
 	}
@@ -185,18 +185,21 @@ func decodeShadowsocksFullBase64(uri string) (*ShadowsocksNode, error) {
 	}
 
 	host, portStr, err := net.SplitHostPort(addrPart)
-	if err != nil || host == "" {
+	if err != nil {
 		return nil, fmt.Errorf("ss: missing or invalid host:port")
 	}
-	port, err := strconv.ParseUint(portStr, 10, 32)
-	if err != nil || port == 0 || port > 65535 {
-		return nil, fmt.Errorf("ss: missing or invalid port")
+	if err := validateAuthorityHost("ss", addrPart, host); err != nil {
+		return nil, err
+	}
+	port, err := parseValidPort("ss", portStr)
+	if err != nil {
+		return nil, err
 	}
 
 	n := &ShadowsocksNode{
 		NodeName: fragment,
 		Host:     host,
-		Port:     uint32(port),
+		Port:     port,
 		Method:   credParts[0],
 		Password: credParts[1],
 	}

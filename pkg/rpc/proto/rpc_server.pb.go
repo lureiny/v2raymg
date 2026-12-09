@@ -900,6 +900,7 @@ type GetSubRsp struct {
 	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
 	Uris          []string               `protobuf:"bytes,3,rep,name=uris,proto3" json:"uris,omitempty"`                                     // raw URIs (legacy, xray-only protocols with URI)
 	FormattedSub  string                 `protobuf:"bytes,4,opt,name=formatted_sub,json=formattedSub,proto3" json:"formatted_sub,omitempty"` // formatted subscription string (all protocols including snell)
+	SpecsJson     [][]byte               `protobuf:"bytes,5,rep,name=specs_json,json=specsJson,proto3" json:"specs_json,omitempty"`          // JSON-encoded contracts.SubscriptionSpec entries (lossless Extensions)
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -960,6 +961,13 @@ func (x *GetSubRsp) GetFormattedSub() string {
 		return x.FormattedSub
 	}
 	return ""
+}
+
+func (x *GetSubRsp) GetSpecsJson() [][]byte {
+	if x != nil {
+		return x.SpecsJson
+	}
+	return nil
 }
 
 type UserDigest struct {
@@ -5894,12 +5902,14 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\ause_sni\x18\x04 \x01(\bR\x06useSni\x12\x1d\n" +
 	"\n" +
 	"user_agent\x18\x05 \x01(\tR\tuserAgent\x12\x14\n" +
-	"\x05token\x18\x06 \x01(\tR\x05token\"j\n" +
+	"\x05token\x18\x06 \x01(\tR\x05token\"\x89\x01\n" +
 	"\tGetSubRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x12\x12\n" +
 	"\x04uris\x18\x03 \x03(\tR\x04uris\x12#\n" +
-	"\rformatted_sub\x18\x04 \x01(\tR\fformattedSub\"\x9b\x01\n" +
+	"\rformatted_sub\x18\x04 \x01(\tR\fformattedSub\x12\x1d\n" +
+	"\n" +
+	"specs_json\x18\x05 \x03(\fR\tspecsJson\"\x9b\x01\n" +
 	"\n" +
 	"UserDigest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\"\n" +

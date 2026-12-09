@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	fakeSSUriSchema    = "aes-256-cfb:%s@%s:%d#fake"
+	fakeSSUriSchema    = "aes-256-cfb:%s@%s:%d"
 	fakeLetterBytes    = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*()"
 	fakeSubPasswordLen = 10
 )
@@ -21,7 +21,7 @@ func GenerateFakeSSSub() string {
 	port := generateRandomPort()
 	password := generateRandomString(fakeSubPasswordLen)
 	rawFakeSubUri := fmt.Sprintf(fakeSSUriSchema, password, ip.String(), port)
-	ssUri := fmt.Sprintf("ss://%s", base64.RawURLEncoding.EncodeToString([]byte(rawFakeSubUri)))
+	ssUri := fmt.Sprintf("ss://%s#fake", base64.RawURLEncoding.EncodeToString([]byte(rawFakeSubUri)))
 	return base64.RawURLEncoding.EncodeToString([]byte(ssUri))
 }
 

@@ -1,6 +1,7 @@
 package converter
 
 import (
+	"context"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -82,7 +83,10 @@ func clashTemplateURLsSnapshot() []string {
 
 // fetchClashTemplateFn is a seam so tests can force the external fetch to fail
 // and exercise the built-in fallback deterministically (without network).
-var fetchClashTemplateFn = fetchClashTemplate
+var (
+	fetchClashTemplateFn = fetchClashTemplate
+	httpGetTemplateFn    = httpGetWithContext
+)
 
 // localClashTemplate is a minimal, self-contained Clash config skeleton used
 // only when every external sub-converter source is unreachable. It is
@@ -223,6 +227,18 @@ func ValidatePolicy(policy string, definedGroups map[string]bool) error {
 //  3. inject proxies + reconcile template-defined Auto/Manual groups
 //  4. if opts has custom groups/rules, patch the template; else return as-is
 func (c *ClashConverter) ConvertWithOptions(specs []contracts.SubscriptionSpec, opts *ConvertOptions) (string, error) {
+	return c.convertWithOptions(nil, specs, opts)
+}
+
+// ConvertWithOptionsContext is the context-aware variant of ConvertWithOptions.
+func (c *ClashConverter) ConvertWithOptionsContext(ctx context.Context, specs []contracts.SubscriptionSpec, opts *ConvertOptions) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return c.convertWithOptions(ctx, specs, opts)
+}
+
+func (c *ClashConverter) convertWithOptions(ctx context.Context, specs []contracts.SubscriptionSpec, opts *ConvertOptions) (string, error) {
 	var proxies []*ClashProxy
 	for _, spec := range specs {
 		proxy := c.convertSpec(spec)
@@ -250,7 +266,15 @@ func (c *ClashConverter) ConvertWithOptions(specs []contracts.SubscriptionSpec, 
 	// sources fail, degrade to the built-in minimal template. This is logged
 	// loudly and the fallback is deliberately bare — not a silent swap for
 	// different rich routing semantics — and it is injection-free.
-	nodeMap, err := fetchClashTemplateFn()
+	var (
+		nodeMap NodeMap
+		err     error
+	)
+	if ctx == nil {
+		nodeMap, err = fetchClashTemplateFn()
+	} else {
+		nodeMap, err = fetchClashTemplateWithContext(ctx)
+	}
 	if err != nil {
 		log.Warnf("clash: all external template sources failed (%v); using built-in minimal fallback template", err)
 		nodeMap, err = localClashTemplateNodeMap()
@@ -357,13 +381,20 @@ func (c *ClashConverter) convertSpec(spec contracts.SubscriptionSpec) *ClashProx
 func (c *ClashConverter) convertVMess(spec contracts.SubscriptionSpec) *ClashProxy {
 	ext := spec.Extensions
 	alterId := extInt(ext, "alter_id")
+	cipher := extString(ext, "cipher")
+	if cipher == "" {
+		cipher = extString(ext, "scy")
+	}
+	if cipher == "" {
+		cipher = "auto"
+	}
 	proxy := &ClashProxy{
 		Name:    c.nodeName(spec, "VMESS"),
 		Type:    "vmess",
 		Server:  spec.Host,
 		Port:    int(spec.Port),
 		UUID:    spec.Password,
-		Cipher:  "auto",
+		Cipher:  cipher,
 		AlterId: ptrInt(alterId),
 		UDP:     true,
 	}
@@ -379,7 +410,7 @@ func (c *ClashConverter) convertVMess(spec contracts.SubscriptionSpec) *ClashPro
 		proxy.TLS = true
 		proxy.RealityOpts = buildRealityOpts(ext)
 	}
-	if skipVerify, _ := ext["skip_cert_verify"].(bool); skipVerify {
+	if extBool(ext, "skip_cert_verify") {
 		proxy.SkipCertVerify = true
 	}
 
@@ -401,15 +432,7 @@ func (c *ClashConverter) convertVMess(spec contracts.SubscriptionSpec) *ClashPro
 		}
 	case "h2", "http":
 		proxy.Network = "h2"
-		path := extString(ext, "http_path")
-		host := extString(ext, "http_host")
-		if path != "" || host != "" {
-			opts := &H2Opts{Path: path}
-			if host != "" {
-				opts.Host = []string{host}
-			}
-			proxy.H2Opts = opts
-		}
+		proxy.H2Opts = buildH2Opts(ext)
 	case "httpupgrade", "xhttp":
 		// Mihomo VMess 不支持 httpupgrade / xhttp transport
 		return nil
@@ -479,7 +502,7 @@ func (c *ClashConverter) convertTrojan(spec contracts.SubscriptionSpec) *ClashPr
 	} else if security == "reality" {
 		proxy.ClientFingerprint = defaultRealityFingerprint
 	}
-	if skipVerify, _ := ext["skip_cert_verify"].(bool); skipVerify {
+	if extBool(ext, "skip_cert_verify") {
 		proxy.SkipCertVerify = true
 	}
 
@@ -494,8 +517,8 @@ func (c *ClashConverter) convertTrojan(spec contracts.SubscriptionSpec) *ClashPr
 		if serviceName := extString(ext, "grpc_service_name"); serviceName != "" {
 			proxy.GrpcOpts = &GrpcOpts{GrpcServiceName: serviceName}
 		}
-	case "httpupgrade", "xhttp":
-		// Mihomo Trojan 不支持 httpupgrade / xhttp transport
+	case "h2", "http", "mkcp", "kcp", "quic", "httpupgrade", "xhttp", "splithttp":
+		// Mihomo Trojan documents only tcp / ws / grpc transports.
 		return nil
 	}
 
@@ -510,7 +533,11 @@ func buildRealityOpts(ext map[string]any) *RealityOpts {
 		return nil
 	}
 	shortID := ""
-	if s := extStringOrJoinSlice(ext, "reality_short_ids"); s != "" {
+	s := extStringOrJoinSlice(ext, "reality_short_ids")
+	if s == "" {
+		s = extString(ext, "reality_short_id")
+	}
+	if s != "" {
 		shortID = strings.SplitN(s, ",", 2)[0]
 	}
 	return &RealityOpts{PublicKey: pubKey, ShortID: shortID}
@@ -561,7 +588,7 @@ func (c *ClashConverter) convertVLess(spec contracts.SubscriptionSpec) *ClashPro
 	} else if security == "reality" {
 		proxy.ClientFingerprint = defaultRealityFingerprint
 	}
-	if skipVerify, _ := ext["skip_cert_verify"].(bool); skipVerify {
+	if extBool(ext, "skip_cert_verify") {
 		proxy.SkipCertVerify = true
 	}
 
@@ -576,6 +603,9 @@ func (c *ClashConverter) convertVLess(spec contracts.SubscriptionSpec) *ClashPro
 		if serviceName := extString(ext, "grpc_service_name"); serviceName != "" {
 			proxy.GrpcOpts = &GrpcOpts{GrpcServiceName: serviceName}
 		}
+	case "h2", "http":
+		proxy.Network = "h2"
+		proxy.H2Opts = buildH2Opts(ext)
 	case "xhttp", "splithttp":
 		proxy.Network = "xhttp"
 		path := extString(ext, "xhttp_path")
@@ -584,8 +614,8 @@ func (c *ClashConverter) convertVLess(spec contracts.SubscriptionSpec) *ClashPro
 		if path != "" || host != "" || mode != "" {
 			proxy.XHTTPOpts = &XHTTPOpts{Path: path, Host: host, Mode: mode}
 		}
-	case "httpupgrade":
-		// Mihomo VLESS 不支持 httpupgrade transport
+	case "httpupgrade", "mkcp", "kcp", "quic":
+		// Mihomo VLESS 不支持 httpupgrade / kcp / quic transport
 		return nil
 	}
 
@@ -601,10 +631,8 @@ func (c *ClashConverter) convertShadowsocks(spec contracts.SubscriptionSpec) *Cl
 	// UDP defaults to true (SS is almost always used with UDP). When the
 	// ProtocolParams path emits udp=false in Extensions we honour it.
 	udp := true
-	if v, ok := spec.Extensions["udp"]; ok {
-		if b, ok := v.(bool); ok {
-			udp = b
-		}
+	if v, ok := spec.Extensions["udp"]; ok && v != nil {
+		udp = anyToBool(v)
 	}
 
 	proxy := &ClashProxy{
@@ -617,10 +645,14 @@ func (c *ClashConverter) convertShadowsocks(spec contracts.SubscriptionSpec) *Cl
 		UDP:      udp,
 	}
 
-	// obfs plugin
-	if plugin := extString(spec.Extensions, "plugin"); plugin != "" {
-		proxy.Plugin = plugin
-		if pluginOpts := buildPluginOpts(spec.Extensions); pluginOpts != nil {
+	if info := extractSSPlugin(spec.Extensions); info.Name != "" {
+		pluginName := strings.ToLower(info.Name)
+		switch pluginName {
+		case "obfs-local", "simple-obfs", "obfs":
+			pluginName = "obfs"
+		}
+		proxy.Plugin = pluginName
+		if pluginOpts := buildPluginOpts(pluginName, info); pluginOpts != nil {
 			proxy.PluginOpts = pluginOpts
 		}
 	}
@@ -643,7 +675,7 @@ func (c *ClashConverter) convertHysteria2(spec contracts.SubscriptionSpec) *Clas
 	}
 	// skip-cert-verify: parsed extension bool, with legacy URI insecure=1 fallback
 	// for specs constructed without going through codec.Decode.
-	if skipVerify, _ := ext["skip_cert_verify"].(bool); skipVerify || strings.Contains(spec.URI, "insecure=1") {
+	if extBool(ext, "skip_cert_verify") || strings.Contains(spec.URI, "insecure=1") {
 		proxy.SkipCertVerify = true
 	}
 	if obfs := extString(ext, "obfs"); obfs != "" {
@@ -651,6 +683,30 @@ func (c *ClashConverter) convertHysteria2(spec contracts.SubscriptionSpec) *Clas
 	}
 	if pwd := extString(ext, "obfs_password"); pwd != "" {
 		proxy.ObfsPassword = pwd
+	}
+	if mport := extString(ext, "mport"); mport != "" {
+		proxy.Ports = mport
+	} else if ports := extString(ext, "ports"); ports != "" {
+		proxy.Ports = ports
+	}
+	if alpn := extStringSlice(ext, "alpn"); len(alpn) > 0 {
+		proxy.ALPN = alpn
+	}
+	pin := extString(ext, "pinSHA256")
+	if pin == "" {
+		pin = extString(ext, "pinsha256")
+	}
+	if pin == "" {
+		pin = extString(ext, "pin_sha256")
+	}
+	if pin == "" {
+		pin = extString(ext, "fingerprint")
+	}
+	if len(pin) > 7 && strings.EqualFold(pin[:7], "sha256:") {
+		pin = pin[7:]
+	}
+	if trimmed := strings.TrimSpace(pin); trimmed != "" {
+		proxy.Fingerprint = trimmed
 	}
 	// Up/Down advertise the client's bandwidth to the server. They are
 	// optional on the client side; mihomo accepts strings like "50 Mbps".
@@ -703,7 +759,7 @@ func (c *ClashConverter) convertTuic(spec contracts.SubscriptionSpec) *ClashProx
 	if sni := extString(ext, "server_name"); sni != "" {
 		proxy.SNI = sni
 	}
-	if skipVerify, _ := ext["skip_cert_verify"].(bool); skipVerify || strings.Contains(spec.URI, "allow_insecure=1") {
+	if extBool(ext, "skip_cert_verify") || strings.Contains(spec.URI, "allow_insecure=1") {
 		proxy.SkipCertVerify = true
 	}
 	if cc := extString(ext, "congestion_controller"); cc != "" {
@@ -712,14 +768,16 @@ func (c *ClashConverter) convertTuic(spec contracts.SubscriptionSpec) *ClashProx
 	if mode := extString(ext, "udp_relay_mode"); mode != "" {
 		proxy.UDPRelayMode = mode
 	}
-	if zr, _ := ext["zero_rtt_handshake"].(bool); zr {
+	if extBool(ext, "zero_rtt_handshake") {
 		proxy.ReduceRTT = true
 	}
-	if disable, _ := ext["disable_sni"].(bool); disable {
+	if extBool(ext, "disable_sni") {
 		proxy.DisableSNI = true
 	}
 	if hb := extString(ext, "heartbeat_interval"); hb != "" {
 		proxy.HeartbeatInterval = parseTuicHeartbeatMs(hb)
+	} else if hbMs := extInt(ext, "heartbeat_interval"); hbMs > 0 {
+		proxy.HeartbeatInterval = hbMs
 	}
 	return proxy
 }
@@ -757,8 +815,15 @@ func (c *ClashConverter) convertAnyTLS(spec contracts.SubscriptionSpec) *ClashPr
 	if sni := extString(ext, "server_name"); sni != "" {
 		proxy.SNI = sni
 	}
-	if skipVerify, _ := ext["skip_cert_verify"].(bool); skipVerify || strings.Contains(spec.URI, "insecure=1") {
+	if extBool(ext, "skip_cert_verify") || strings.Contains(spec.URI, "insecure=1") {
 		proxy.SkipCertVerify = true
+	}
+	fp := extString(ext, "utls_fingerprint")
+	if fp == "" {
+		fp = extString(ext, "client-fingerprint")
+	}
+	if fp != "" {
+		proxy.ClientFingerprint = fp
 	}
 	if v := extInt(ext, "idle_session_check_interval_seconds"); v > 0 {
 		proxy.IdleSessionCheckInterval = v
@@ -784,6 +849,13 @@ type NodeMap map[string]yaml.Node
 // fetchClashTemplate 从外部服务拉取 Clash 配置骨架。
 // 用一个假 SS 节点触发，返回包含 proxy-groups/rules 等字段的完整模板。
 func fetchClashTemplate() (NodeMap, error) {
+	return fetchClashTemplateWithContext(context.Background())
+}
+
+func fetchClashTemplateWithContext(ctx context.Context) (NodeMap, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	urls := clashTemplateURLsSnapshot()
 	if len(urls) == 0 {
 		// 没有配置任何模板源（subscription.clash_template_urls 为空）。这不是硬错误：
@@ -798,7 +870,7 @@ func fetchClashTemplate() (NodeMap, error) {
 			continue
 		}
 		reqURL := fmt.Sprintf(tmpl, url.QueryEscape(clashFakeSub))
-		data, err := httpGet(reqURL)
+		data, err := httpGetTemplateFn(ctx, reqURL)
 		if err != nil {
 			errMsg += "|" + err.Error()
 			continue
@@ -807,6 +879,10 @@ func fetchClashTemplate() (NodeMap, error) {
 		nodeMap := NodeMap{}
 		if err := yaml.Unmarshal(data, nodeMap); err != nil {
 			errMsg += "|" + err.Error()
+			continue
+		}
+		if _, ok := nodeMap[clashProxiesKey]; !ok {
+			errMsg += "|template missing proxies key"
 			continue
 		}
 		pruneUnsafeTemplateKeys(nodeMap)
@@ -971,6 +1047,9 @@ type ClashProxy struct {
 	HttpOpts          *HttpOpts    `yaml:"http-opts,omitempty"`
 	GrpcOpts          *GrpcOpts    `yaml:"grpc-opts,omitempty"`
 	XHTTPOpts         *XHTTPOpts   `yaml:"xhttp-opts,omitempty"`
+	Ports             string       `yaml:"ports,omitempty"`         // Hysteria2: port hopping range/list
+	ALPN              []string     `yaml:"alpn,omitempty"`          // Hysteria2: ALPN protocols
+	Fingerprint       string       `yaml:"fingerprint,omitempty"`   // Hysteria2: pinSHA256 cert fingerprint
 	Obfs              string       `yaml:"obfs,omitempty"`          // Hysteria2: salamander
 	ObfsPassword      string       `yaml:"obfs-password,omitempty"` // Hysteria2: obfs password
 	Up                string       `yaml:"up,omitempty"`            // Hysteria2: client bandwidth advertise
@@ -1111,10 +1190,11 @@ func (c *ClashConverter) buildLocalConfig(nodeNames []string, proxies []*ClashPr
 	var rules []string
 	if opts != nil {
 		for _, ruleConfig := range opts.Rules {
+			ruleLine := ruleConfig.String()
 			if err := ValidatePolicy(ruleConfig.Policy, definedGroups); err != nil {
-				return "", fmt.Errorf("invalid rule %q: %w", ruleConfig.Type+","+ruleConfig.Value+","+ruleConfig.Policy, err)
+				return "", fmt.Errorf("invalid rule %q: %w", ruleLine, err)
 			}
-			rules = append(rules, fmt.Sprintf("%s,%s,%s", ruleConfig.Type, ruleConfig.Value, ruleConfig.Policy))
+			rules = append(rules, ruleLine)
 		}
 	}
 
@@ -1209,10 +1289,11 @@ func (c *ClashConverter) patchTemplateWithOptions(nodeMap NodeMap, nodeNames []s
 	if len(opts.Rules) > 0 {
 		customRules := make([]interface{}, 0, len(opts.Rules))
 		for _, ruleConfig := range opts.Rules {
+			ruleLine := ruleConfig.String()
 			if err := ValidatePolicy(ruleConfig.Policy, definedGroups); err != nil {
-				return "", fmt.Errorf("invalid rule %q: %w", ruleConfig.Type+","+ruleConfig.Value+","+ruleConfig.Policy, err)
+				return "", fmt.Errorf("invalid rule %q: %w", ruleLine, err)
 			}
-			customRules = append(customRules, fmt.Sprintf("%s,%s,%s", ruleConfig.Type, ruleConfig.Value, ruleConfig.Policy))
+			customRules = append(customRules, ruleLine)
 		}
 		result["rules"] = append(customRules, toInterfaceSlice(result["rules"])...)
 	}
@@ -1230,30 +1311,34 @@ func ptrInt(v int) *int {
 	return &v
 }
 
-func buildPluginOpts(ext map[string]any) *PluginOpts {
-	if ext == nil {
+func buildH2Opts(ext map[string]any) *H2Opts {
+	path := extString(ext, "http_path")
+	if path == "" {
+		path = extString(ext, "h2_path")
+	}
+	hosts := extStringSlice(ext, "http_host")
+	if len(hosts) == 0 {
+		hosts = extStringSlice(ext, "h2_host")
+	}
+	if path == "" && len(hosts) == 0 {
 		return nil
 	}
-	opts := &PluginOpts{}
-	if mode := extString(ext, "plugin_mode"); mode != "" {
-		opts.Mode = mode
+	return &H2Opts{Host: hosts, Path: path}
+}
+
+func buildPluginOpts(pluginName string, info ssPluginInfo) *PluginOpts {
+	opts := &PluginOpts{
+		Mode:           info.Mode,
+		Host:           info.Host,
+		Path:           info.Path,
+		TLS:            info.TLS,
+		SkipCertVerify: info.SkipCertVerify,
+		MUX:            info.MUX,
+		Password:       info.Password,
+		Version:        info.Version,
 	}
-	if host := extString(ext, "plugin_host"); host != "" {
-		opts.Host = host
-	}
-	if path := extString(ext, "plugin_path"); path != "" {
-		opts.Path = path
-	}
-	if tls, ok := ext["plugin_tls"].(bool); ok {
-		opts.TLS = tls
-	}
-	if pwd := extString(ext, "plugin_password"); pwd != "" {
-		opts.Password = pwd
-	}
-	if ver := extString(ext, "plugin_version"); ver != "" {
-		if n, err := strconv.Atoi(ver); err == nil {
-			opts.Version = n
-		}
+	if strings.EqualFold(pluginName, "shadow-tls") {
+		opts.Host = stripHostPort(info.Host)
 	}
 	if *opts == (PluginOpts{}) {
 		return nil
