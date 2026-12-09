@@ -4,6 +4,20 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-09 — v2.14.3 修复 `node_exporter` 默认无指标并调整 `/api/metrics` 抓取超时为 3s
+
+本次小版本修复了自 `v2.0` 重构以来 `node_exporter` 系统指标默认采集为空的问题，同时将 `/api/metrics` 跨节点抓取 RPC 超时从 `1s` 放宽至 `3s`，并加固了多节点系统指标汇聚时的反序列化与切片安全。
+
+### Highlights
+
+- **修复 `node_exporter` 默认收集器未激活**（`pkg/collecter/node_collector.go`、`go.mod`）：在 `NewNodeCollector()` 中通过 `kingpinInitOnce` 调用一次 `kingpin.CommandLine.Parse([]string{})`，以触发 `node_exporter` 各内置 collector 开关与路径/排除规则默认值生效，同时避免读取 `os.Args` 或与 Cobra / `go test` CLI 参数冲突；将 `github.com/alecthomas/kingpin/v2` 提升为 `go.mod` 直接依赖。
+- **放宽 `/api/metrics` 抓取超时至 `3s`**（`pkg/http/metric_handler.go`）：将跨节点拉取 `v2raymg_traffic`、`ping_*` 与 `node_*` 指标的 RPC 上下文超时从 `1s` 调整为 `metricsScrapeTimeout = 3 * time.Second`，降低跨区域多节点返回全量 `node_exporter` 指标时的超时截断风险。
+- **多节点系统指标汇聚防 panic 加固**（`pkg/http/prometheus_desc/common.go`、`node_collector_desc.go`）：`GenerateLabel` 分配独立切片并跳过 `nil` 标签；`nodeMetricDesc.Collect` 过滤 `nil` 节点与 `pb.Unmarshal` 失败载荷，并使用非 panic 的 `prometheus.NewConstMetric` 容错。
+- **新增单元测试**（`pkg/collecter/node_collector_test.go`、`pkg/http/prometheus_desc/node_collector_desc_test.go`）：验证 `DefaultNodeCollector().Collect()` 可实际采出 `node_*` 系统指标，并覆盖多节点序列化/反序列化与畸形载荷下的 `prometheus.Registry.Gather()`。
+
+### ⚠️ 升级注意
+- **监控指标变化**：开启 `end_node.enable_prometheus: true` 后，`/api/metrics` 现会恢复输出节点级 `node_*`（CPU、内存、磁盘、网卡、`node_scrape_collector_*` 等）系统指标；若外网多节点数量较多，可按需留意单次抓取耗时仍在 `3s` 超时窗口内。
+
 ## 2026-12-09 — v2.14.2 `/api/profile` 过滤无入站节点
 
 本次小版本优化 `GET /api/profile`（及共用的普通用户视图 `GET /api/user` 与 MCP `get_profile`）的节点返回策略：若某个节点上已不存在当前用户的任何可用 inbound，响应结果中直接省略该节点，避免客户端消费无效空节点条目，同时保留底层 `EndNodeServer.GetProfile` RPC 对 `/sub` 跨节点累计流量统计的支持。
