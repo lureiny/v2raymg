@@ -201,18 +201,16 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 	}
 
 	if req.RestartPolicy != container.RestartPolicyNever && u.processCtrl != nil {
-		if u.processCtrl.IsRunning() {
+		wasRunning := u.processCtrl.IsRunning()
+		if wasRunning {
 			if err := u.processCtrl.Stop(); err != nil {
-				return result, u.restartFailure(err, backupPath)
+				return result, u.restartFailure(ctx, err, backupPath, wasRunning)
 			}
 		}
 		if err := u.processCtrl.Start(); err != nil {
-			return result, u.restartFailure(err, backupPath)
+			return result, u.restartFailure(ctx, err, backupPath, wasRunning)
 		}
-		readinessTimeout := u.cfg.ReadinessTimeout
-		if readinessTimeout <= 0 {
-			readinessTimeout = 10 * time.Second
-		}
+		readinessTimeout := u.effectiveReadinessTimeout()
 		readyCtx, cancel := context.WithTimeout(ctx, readinessTimeout)
 		readyErr := u.processCtrl.WaitReady(readyCtx)
 		cancel()
@@ -220,7 +218,7 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 			if stopErr := u.processCtrl.Stop(); stopErr != nil {
 				readyErr = errors.Join(readyErr, fmt.Errorf("stop after readiness failure: %w", stopErr))
 			}
-			return result, u.restartFailure(readyErr, backupPath)
+			return result, u.restartFailure(ctx, readyErr, backupPath, wasRunning)
 		}
 		result.Restarted = true
 	}
@@ -321,20 +319,50 @@ func (u *Updater) installReleaseLocked(ctx context.Context, tag string) (*contai
 	return result, backupPath, nil
 }
 
-func (u *Updater) restartFailure(restartErr error, backupPath string) error {
+func (u *Updater) effectiveReadinessTimeout() time.Duration {
+	if u.cfg.ReadinessTimeout > 0 {
+		return u.cfg.ReadinessTimeout
+	}
+	return 10 * time.Second
+}
+
+func (u *Updater) restartFailure(ctx context.Context, restartErr error, backupPath string, wasRunning bool) error {
 	u.swapMu.Lock()
 	rbErr := u.swapper.Rollback(u.cfg.BinaryPath, backupPath)
 	u.swapMu.Unlock()
-	if rbErr == nil {
-		return &ErrUpdateFailed{Stage: "restart", Cause: restartErr, Wrapped: ErrRestartFailed}
+	if rbErr != nil {
+		log.Errorf("[Singbox Updater] rollback after restart failure also failed: restart=%v rollback=%v; check %s.bak",
+			restartErr, rbErr, u.cfg.BinaryPath)
+		return &ErrUpdateFailed{
+			Stage:   "restart",
+			Cause:   errors.Join(restartErr, fmt.Errorf("rollback failed: %w", rbErr)),
+			Wrapped: ErrRestartFailed,
+		}
 	}
-	log.Errorf("[Singbox Updater] rollback after restart failure also failed: restart=%v rollback=%v; check %s.bak",
-		restartErr, rbErr, u.cfg.BinaryPath)
-	return &ErrUpdateFailed{
-		Stage:   "restart",
-		Cause:   errors.Join(restartErr, fmt.Errorf("rollback failed: %w", rbErr)),
-		Wrapped: ErrRestartFailed,
+
+	if wasRunning && u.processCtrl != nil && !u.processCtrl.IsRunning() {
+		if rbStartErr := u.processCtrl.Start(); rbStartErr != nil {
+			restartErr = errors.Join(restartErr, fmt.Errorf("restart previous binary after rollback: %w", rbStartErr))
+		} else {
+			rbBaseCtx := ctx
+			if rbBaseCtx == nil || rbBaseCtx.Err() != nil {
+				rbBaseCtx = context.Background()
+			}
+			rbCtx, cancel := context.WithTimeout(rbBaseCtx, u.effectiveReadinessTimeout())
+			rbReadyErr := u.processCtrl.WaitReady(rbCtx)
+			cancel()
+			if rbReadyErr != nil {
+				if stopErr := u.processCtrl.Stop(); stopErr != nil {
+					rbReadyErr = errors.Join(rbReadyErr, fmt.Errorf("stop rolled-back binary after readiness failure: %w", stopErr))
+				}
+				restartErr = errors.Join(restartErr, fmt.Errorf("wait ready on previous binary after rollback: %w", rbReadyErr))
+			} else {
+				log.Info("[Singbox Updater] restarted previous binary after rollback")
+			}
+		}
 	}
+
+	return &ErrUpdateFailed{Stage: "restart", Cause: restartErr, Wrapped: ErrRestartFailed}
 }
 
 func pickSingboxArchiveAsset(release *tools.GitHubRelease, arch string) (tools.GitHubAsset, error) {

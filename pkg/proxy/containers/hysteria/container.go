@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +81,8 @@ type HysteriaContainer struct {
 	// interleaved Start/Stop can never leak an untracked process.
 	procMu      sync.Mutex
 	startFailed atomic.Bool
+	scratchMu   sync.Mutex
+	scratchDir  string
 }
 
 var (
@@ -205,9 +209,11 @@ func WithHTTPPort(port int) HysteriaOption {
 }
 
 var (
-	downloadHysteriaBinary   = downloadHysteria
-	startHysteriaAfterUpdate = func(hc *HysteriaContainer) error { return hc.Start() }
-	certPollInterval         = 30 * time.Second
+	downloadHysteriaBinary     = downloadHysteria
+	startHysteriaAfterUpdate   = func(hc *HysteriaContainer) error { return hc.Start() }
+	waitHysteriaAfterUpdate    = waitHysteriaReady
+	hysteriaUpdateReadyTimeout = 10 * time.Second
+	certPollInterval           = 30 * time.Second
 )
 
 // NewHysteriaContainer creates a new HysteriaContainer from the given config.
@@ -265,7 +271,31 @@ func (hc *HysteriaContainer) Close() {
 			hc.userMgr.Unsubscribe(sub)
 		}
 		hc.forwardWg.Wait()
+
+		hc.scratchMu.Lock()
+		scratchDir := hc.scratchDir
+		hc.scratchDir = ""
+		hc.scratchMu.Unlock()
+		if scratchDir != "" {
+			_ = os.RemoveAll(scratchDir)
+		}
 	})
+}
+
+// CertScratchDir returns an exclusive temporary directory for per-call
+// certificate scratch files so FastAddInbound cleanup never touches shared
+// /tmp files or sibling container certs.
+func (hc *HysteriaContainer) CertScratchDir() string {
+	hc.scratchMu.Lock()
+	defer hc.scratchMu.Unlock()
+	if hc.scratchDir == "" {
+		dir, err := os.MkdirTemp("", "v2raymg-hy-scratch-*")
+		if err != nil {
+			return ""
+		}
+		hc.scratchDir = dir
+	}
+	return hc.scratchDir
 }
 
 // processUp reports whether the hysteria subprocess is actually running right
@@ -291,6 +321,18 @@ func (hc *HysteriaContainer) IsRunning() bool {
 	return hc.BaseContainer.IsRunning() && hc.processUp()
 }
 
+func (hc *HysteriaContainer) runnerState() (up bool, exited bool) {
+	hc.procMu.Lock()
+	defer hc.procMu.Unlock()
+	if hc.runner == nil {
+		return false, false
+	}
+	if hc.runner.IsRunning() {
+		return true, false
+	}
+	return false, true
+}
+
 // State downgrades a BaseContainer "Running" to "Starting" while the process is
 // not actually up yet (certificate wait, or a start that has not — or will not —
 // succeed), so status reporting reflects the truth. Stopped/Stopping/Starting
@@ -300,10 +342,11 @@ func (hc *HysteriaContainer) State() container.ContainerState {
 	if st := hc.BaseContainer.State(); st != container.ContainerStateRunning {
 		return st
 	}
-	if hc.processUp() {
+	up, exited := hc.runnerState()
+	if up {
 		return container.ContainerStateRunning
 	}
-	if hc.startFailed.Load() {
+	if hc.startFailed.Load() || exited {
 		return container.ContainerStateStopped
 	}
 	return container.ContainerStateStarting
@@ -468,7 +511,67 @@ func (hc *HysteriaContainer) ConfigFile() string {
 	return hc.cfg.ConfigFilePath
 }
 
-// Update downloads a new version, restarts the process, and returns the result.
+func waitHysteriaReady(ctx context.Context, hc *HysteriaContainer) error {
+	timeout := hysteriaUpdateReadyTimeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	hc.mu.Lock()
+	statsPort := hc.cfg.TrafficStatsPort
+	statsSecret := hc.cfg.TrafficStatsSecret
+	hc.mu.Unlock()
+
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+
+	client := &http.Client{Timeout: 500 * time.Millisecond}
+	confirmedAlive := false
+
+	for {
+		if hc.startFailed.Load() {
+			return fmt.Errorf("hysteria: process startup failed")
+		}
+		up, exited := hc.runnerState()
+		if exited {
+			return fmt.Errorf("hysteria: process exited before becoming ready")
+		}
+		if up {
+			if statsPort <= 0 {
+				if confirmedAlive {
+					return nil
+				}
+				confirmedAlive = true
+			} else {
+				req, err := http.NewRequestWithContext(probeCtx, http.MethodGet,
+					fmt.Sprintf("http://127.0.0.1:%d/traffic", statsPort), nil)
+				if err == nil {
+					if statsSecret != "" {
+						req.Header.Set("Authorization", statsSecret)
+					}
+					resp, err := client.Do(req)
+					if err == nil {
+						resp.Body.Close()
+						if resp.StatusCode == http.StatusOK {
+							return nil
+						}
+					}
+				}
+			}
+		}
+
+		select {
+		case <-probeCtx.Done():
+			return fmt.Errorf("hysteria: readiness wait timed out: %w", probeCtx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+// Update downloads a new version, restarts the process, waits for readiness, and returns the result.
+// Supports atomic swap with rollback and old-process restart on failure.
 func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
 	hc.mu.Lock()
 	fromVersion := hc.cfg.Version
@@ -489,13 +592,17 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 
 	// Download new version to a temp path
 	tmpBinary := binaryPath + ".new"
+	defer os.Remove(tmpBinary)
 	if err := downloadHysteriaBinary(ctx, targetVersion, tmpBinary); err != nil {
 		return nil, fmt.Errorf("hysteria: download update: %w", err)
 	}
 
-	// Stop current process
-	if err := hc.Stop(); err != nil {
-		return nil, fmt.Errorf("hysteria: stop for update: %w", err)
+	shouldRestart := req.RestartPolicy != container.RestartPolicyNever
+	if shouldRestart {
+		// Stop current process
+		if err := hc.Stop(); err != nil {
+			return nil, fmt.Errorf("hysteria: stop for update: %w", err)
+		}
 	}
 
 	// Backup current binary for rollback
@@ -503,8 +610,9 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 	hasBackup := false
 	if _, err := os.Stat(binaryPath); err == nil {
 		if err := os.Rename(binaryPath, backupPath); err != nil {
-			os.Remove(tmpBinary)
-			_ = hc.Start()
+			if shouldRestart {
+				_ = hc.Start()
+			}
 			return nil, fmt.Errorf("hysteria: backup binary for rollback: %w", err)
 		}
 		hasBackup = true
@@ -512,48 +620,77 @@ func (hc *HysteriaContainer) Update(ctx context.Context, req container.UpdateReq
 
 	// Atomic swap: move new binary into place
 	if err := os.Rename(tmpBinary, binaryPath); err != nil {
-		os.Remove(tmpBinary)
 		if hasBackup {
 			_ = os.Rename(backupPath, binaryPath)
 		}
-		_ = hc.Start()
+		if shouldRestart {
+			_ = hc.Start()
+		}
 		return nil, fmt.Errorf("hysteria: replace binary: %w", err)
 	}
 
 	hc.mu.Lock()
 	prevVersion := hc.cfg.Version
+	prevExplicitVersion := hc.cfg.explicitVersion
 	prevInboundVersion := ""
 	if hc.inbound != nil {
 		prevInboundVersion = hc.inbound.Version()
 		hc.inbound.SetVersion(targetVersion)
 	}
 	hc.cfg.Version = targetVersion
+	hc.cfg.explicitVersion = true
 	hc.mu.Unlock()
 
-	// Start new process
-	if err := startHysteriaAfterUpdate(hc); err != nil {
+	hc.persistMu.Lock()
+	if err := hc.saveInboundConfig(); err != nil {
+		slog.Warn("hysteria: save inbound config after version update failed", "err", err)
+	}
+	hc.persistMu.Unlock()
+
+	if !shouldRestart {
+		if hasBackup {
+			os.Remove(backupPath)
+		}
+		return &container.UpdateResult{
+			FromVersion: fromVersion,
+			ToVersion:   targetVersion,
+			Restarted:   false,
+		}, nil
+	}
+
+	rollbackAndRestartOld := func() {
+		_ = hc.Stop()
 		hc.mu.Lock()
 		hc.cfg.Version = prevVersion
+		hc.cfg.explicitVersion = prevExplicitVersion
 		if hc.inbound != nil {
 			hc.inbound.SetVersion(prevInboundVersion)
 		}
 		hc.mu.Unlock()
+		hc.persistMu.Lock()
+		if err := hc.saveInboundConfig(); err != nil {
+			slog.Warn("hysteria: save inbound config during rollback failed", "err", err)
+		}
+		hc.persistMu.Unlock()
 		if hasBackup {
 			_ = os.Rename(backupPath, binaryPath)
-			_ = hc.Start()
 		}
+		_ = hc.Start()
+	}
+
+	// Start new process and synchronously verify readiness before removing backup.
+	if err := startHysteriaAfterUpdate(hc); err != nil {
+		rollbackAndRestartOld()
 		return nil, fmt.Errorf("hysteria: start after update: %w", err)
+	}
+	if err := waitHysteriaAfterUpdate(ctx, hc); err != nil {
+		rollbackAndRestartOld()
+		return nil, fmt.Errorf("hysteria: new binary failed readiness check: %w", err)
 	}
 
 	if hasBackup {
 		os.Remove(backupPath)
 	}
-
-	hc.persistMu.Lock()
-	if err := hc.saveInboundConfig(); err != nil {
-		slog.Warn("hysteria: save inbound config after update failed", "err", err)
-	}
-	hc.persistMu.Unlock()
 
 	return &container.UpdateResult{
 		FromVersion: fromVersion,
@@ -716,10 +853,85 @@ func (hc *HysteriaContainer) SetInboundGroups(tag string, groups []string) error
 	return nil
 }
 
+func isPathWithinDir(baseDir, target string) bool {
+	baseDir = strings.TrimSpace(baseDir)
+	target = strings.TrimSpace(target)
+	if baseDir == "" || target == "" {
+		return false
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// cleanupScratchCerts removes temporary self_signed/pem scratch cert files ONLY
+// when they live inside this container's exclusive CertScratchDir and are not
+// referenced by the container's own TLS cert/key config.
+func (hc *HysteriaContainer) cleanupScratchCerts(params map[string]any) {
+	if len(params) == 0 {
+		return
+	}
+	src, _ := params["cert_source"].(string)
+	src = strings.ToLower(strings.TrimSpace(src))
+	if src != "self_signed" && src != "pem" {
+		return
+	}
+
+	hc.scratchMu.Lock()
+	scratchDir := strings.TrimSpace(hc.scratchDir)
+	hc.scratchMu.Unlock()
+	if scratchDir == "" || filepath.Clean(scratchDir) == filepath.Clean(os.TempDir()) {
+		return
+	}
+
+	hc.mu.Lock()
+	cfgCert := strings.TrimSpace(hc.cfg.CertFile)
+	cfgKey := strings.TrimSpace(hc.cfg.KeyFile)
+	hc.mu.Unlock()
+	if cfgCert != "" {
+		cfgCert = filepath.Clean(cfgCert)
+	}
+	if cfgKey != "" {
+		cfgKey = filepath.Clean(cfgKey)
+	}
+
+	seen := make(map[string]struct{}, 2)
+	for _, k := range []string{"cert_file", "certificateFile", "key_file", "keyFile"} {
+		p, _ := params[k].(string)
+		p = strings.TrimSpace(p)
+		if p == "" || !isPathWithinDir(scratchDir, p) {
+			continue
+		}
+		clean := filepath.Clean(p)
+		if clean == cfgCert || clean == cfgKey {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		_ = os.Remove(clean)
+	}
+}
+
 // FastAddInbound enables the default inbound: validates that chain mode is not
 // requested, normalizes optional groups and remark, persists the state
 // (rolling back on store error), and reconciles forward rules for all current users.
 func (hc *HysteriaContainer) FastAddInbound(tag string, params map[string]any) error {
+	// Mode A hysteria uses its container-level certificate config rather than per-inbound
+	// cert params; remove any scratch cert files generated inside hc.CertScratchDir()
+	// whether validation fails or ignores them.
+	defer hc.cleanupScratchCerts(params)
 	meta, err := parseFastAddMetaParams(params, hc.ValidateChainURI)
 	if err != nil {
 		return err
@@ -1004,12 +1216,12 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 	}
 
 	hc.mu.Lock()
-	// Only restore from store if the config field is at its zero/default value,
-	// so explicit config always wins over persisted state.
-	if hc.cfg.Port == 0 && restored.Port() > 0 {
+	// Only keep config fields that were explicitly specified; Decode defaults
+	// must not overwrite persisted values restored from StoreManager.
+	if !hc.cfg.isExplicitPort() && restored.Port() > 0 {
 		hc.cfg.Port = int(restored.Port())
 	}
-	if hc.cfg.Listen == "" && restored.ConfiguredListen() != "" {
+	if !hc.cfg.isExplicitListen() && restored.ConfiguredListen() != "" {
 		hc.cfg.Listen = restored.ConfiguredListen()
 	}
 	if hc.cfg.Domain == "" && restored.Domain() != "" {
@@ -1027,7 +1239,7 @@ func (hc *HysteriaContainer) restoreInboundConfig() error {
 	if hc.cfg.KeyFile == "" && restored.KeyFile() != "" {
 		hc.cfg.KeyFile = restored.KeyFile()
 	}
-	if hc.cfg.Version == "" && restored.Version() != "" {
+	if !hc.cfg.isExplicitVersion() && restored.Version() != "" {
 		hc.cfg.Version = restored.Version()
 	}
 	if hc.httpPort == 0 && restored.AuthCallbackPort() > 0 {

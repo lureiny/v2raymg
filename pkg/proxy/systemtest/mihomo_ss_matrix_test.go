@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,8 +29,10 @@ func randBase64Key(n int) string {
 // TestMihomoSSMatrix drives Phase 4 Shadowsocks cipher coverage through a
 // real mihomo server and a real mihomo client.
 //
-// Matrix scope: classic AEAD ciphers (aes-256-gcm / chacha20-ietf-poly1305)
-// and AEAD-2022 ciphers (2022-blake3-aes-256-gcm / 2022-blake3-aes-128-gcm).
+// Matrix scope: AEAD-2022 ciphers (2022-blake3-aes-256-gcm,
+// 2022-blake3-aes-128-gcm, 2022-blake3-chacha20-poly1305) plus negative
+// assertions confirming classic AEAD inbounds (aes-256-gcm / aes-128-gcm /
+// chacha20-ietf-poly1305) are rejected on inbound creation.
 // The plugin cases (obfs / v2ray-plugin / shadow-tls) require external
 // infrastructure and are skipped here — covered in unit tests.
 //
@@ -53,10 +56,9 @@ func TestMihomoSSMatrix(t *testing.T) {
 	t.Logf("mihomo server rig ready: api=%s data=%s", rig.apiAddr, rig.dataDir)
 
 	cases := []ssMatrixCase{
-		{name: "aes-256-gcm", cipher: "aes-256-gcm", password: "mihomo-ss-aes256-" + randHex(8)},
-		{name: "chacha20-ietf-poly1305", cipher: "chacha20-ietf-poly1305", password: "mihomo-ss-chacha-" + randHex(8)},
 		{name: "2022-aes-256-gcm", cipher: "2022-blake3-aes-256-gcm", password: randBase64Key(32)},
 		{name: "2022-aes-128-gcm", cipher: "2022-blake3-aes-128-gcm", password: randBase64Key(16)},
+		{name: "2022-chacha20-poly1305", cipher: "2022-blake3-chacha20-poly1305", password: randBase64Key(32)},
 	}
 
 	for _, tc := range cases {
@@ -64,6 +66,37 @@ func TestMihomoSSMatrix(t *testing.T) {
 			runSSMatrixCase(t, rig, mihomoBin, tc, upstream)
 		})
 	}
+
+	t.Run("reject_classic_aead_inbounds", func(t *testing.T) {
+		rejectCases := []ssMatrixCase{
+			{name: "aes-256-gcm", cipher: "aes-256-gcm", password: "mihomo-ss-aes256-" + randHex(8)},
+			{name: "aes-128-gcm", cipher: "aes-128-gcm", password: "mihomo-ss-aes128-" + randHex(8)},
+			{name: "chacha20-ietf-poly1305", cipher: "chacha20-ietf-poly1305", password: "mihomo-ss-chacha-" + randHex(8)},
+			{name: "short-2022-key", cipher: "2022-blake3-aes-256-gcm", password: randBase64Key(16)},
+		}
+		for _, tc := range rejectCases {
+			t.Run(tc.name, func(t *testing.T) {
+				inboundPort, err := freeTCPPort()
+				if err != nil {
+					t.Fatalf("freeTCPPort: %v", err)
+				}
+				tag := fmt.Sprintf("ss-reject-%s-%d", tc.name, inboundPort)
+				err = rig.container.FastAddInbound(tag, map[string]any{
+					"protocol": "shadowsocks",
+					"port":     inboundPort,
+					"password": tc.password,
+					"cipher":   tc.cipher,
+				})
+				if err == nil {
+					_ = rig.container.RemoveInboundConfig(tag)
+					t.Fatalf("expected FastAddInbound(%s) to reject non-SS-2022 or mismatched key, got nil", tc.name)
+				}
+				if !strings.Contains(err.Error(), "SS-2022") && !strings.Contains(err.Error(), "32-byte") {
+					t.Fatalf("unexpected rejection error for %s: %v", tc.name, err)
+				}
+			})
+		}
+	})
 
 	// Cross-cutting: verify the real GetUserSubscriptions → convertShadowsocks
 	// subscription chain for a 2022 cipher node. Catches converter-vs-fill

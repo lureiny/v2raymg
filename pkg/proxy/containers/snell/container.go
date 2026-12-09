@@ -287,15 +287,54 @@ func (sc *SnellContainer) ConfigFile() string {
 	return sc.cfg.ConfigFilePath
 }
 
-// Update downloads a new version, restarts the process, and returns the result.
+var downloadSnellForUpdate = downloadSnellServer
+
+// processUp reports whether the managed snell-server child process is currently live.
+func (sc *SnellContainer) processUp() bool {
+	sc.procMu.Lock()
+	runner := sc.runner
+	sc.procMu.Unlock()
+	return runner != nil && runner.IsRunning()
+}
+
+// IsRunning reports whether SnellContainer is marked running AND its child process is alive.
+func (sc *SnellContainer) IsRunning() bool {
+	return sc.BaseContainer.IsRunning() && sc.processUp()
+}
+
+// State reports ContainerStateStopped if BaseContainer believes it is Running
+// after the snell-server subprocess has exited unexpectedly.
+func (sc *SnellContainer) State() container.ContainerState {
+	st := sc.BaseContainer.State()
+	if st == container.ContainerStateRunning && !sc.processUp() {
+		return container.ContainerStateStopped
+	}
+	return st
+}
+
+// Start reconciles stale BaseContainer Running state when the child process has exited
+// before starting a fresh snell-server process.
+func (sc *SnellContainer) Start() error {
+	if sc.BaseContainer.State() == container.ContainerStateRunning && !sc.processUp() {
+		if err := sc.BaseContainer.Stop(); err != nil {
+			return err
+		}
+	}
+	return sc.BaseContainer.Start()
+}
+
+// Update downloads a new version, optionally restarts the process, and returns the result.
 // Supports atomic swap with rollback on failure.
 func (sc *SnellContainer) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
+	sc.mu.Lock()
+	fromVersion := sc.cfg.Version
+	binaryPath := sc.cfg.BinaryPath
+	sc.mu.Unlock()
+
 	targetVersion := req.TargetTag
 	if targetVersion == "" {
-		targetVersion = sc.cfg.Version
+		targetVersion = fromVersion
 	}
-
-	fromVersion := sc.cfg.Version
 
 	if req.DryRun {
 		return &container.UpdateResult{
@@ -305,38 +344,42 @@ func (sc *SnellContainer) Update(ctx context.Context, req container.UpdateReques
 	}
 
 	// Download new version to a temp path
-	tmpBinary := sc.cfg.BinaryPath + ".new"
-	if err := downloadSnellServer(ctx, targetVersion, tmpBinary); err != nil {
+	tmpBinary := binaryPath + ".new"
+	defer os.Remove(tmpBinary)
+	if err := downloadSnellForUpdate(ctx, targetVersion, tmpBinary); err != nil {
 		return nil, fmt.Errorf("snell: download update: %w", err)
 	}
 
-	// Stop current process
-	if err := sc.Stop(); err != nil {
-		os.Remove(tmpBinary)
-		return nil, fmt.Errorf("snell: stop for update: %w", err)
+	shouldRestart := req.RestartPolicy != container.RestartPolicyNever
+	if shouldRestart {
+		// Stop current process
+		if err := sc.Stop(); err != nil {
+			return nil, fmt.Errorf("snell: stop for update: %w", err)
+		}
 	}
 
 	// Backup current binary for rollback
-	backupPath := sc.cfg.BinaryPath + ".bak"
+	backupPath := binaryPath + ".bak"
 	hasBackup := false
-	if _, err := os.Stat(sc.cfg.BinaryPath); err == nil {
-		if err := os.Rename(sc.cfg.BinaryPath, backupPath); err != nil {
-			os.Remove(tmpBinary)
-			// Try to restart with old binary (it's still in place since rename failed)
-			_ = sc.Start()
+	if _, err := os.Stat(binaryPath); err == nil {
+		if err := os.Rename(binaryPath, backupPath); err != nil {
+			if shouldRestart {
+				// Try to restart with old binary (it's still in place since rename failed)
+				_ = sc.Start()
+			}
 			return nil, fmt.Errorf("snell: backup binary for rollback: %w", err)
 		}
 		hasBackup = true
 	}
 
 	// Atomic swap: move new binary into place
-	if err := os.Rename(tmpBinary, sc.cfg.BinaryPath); err != nil {
-		os.Remove(tmpBinary)
-		// Rollback: restore backup
+	if err := os.Rename(tmpBinary, binaryPath); err != nil {
 		if hasBackup {
-			_ = os.Rename(backupPath, sc.cfg.BinaryPath)
+			_ = os.Rename(backupPath, binaryPath)
 		}
-		_ = sc.Start()
+		if shouldRestart {
+			_ = sc.Start()
+		}
 		return nil, fmt.Errorf("snell: replace binary: %w", err)
 	}
 
@@ -353,6 +396,17 @@ func (sc *SnellContainer) Update(ctx context.Context, req container.UpdateReques
 	}
 	sc.persistMu.Unlock()
 
+	if !shouldRestart {
+		if hasBackup {
+			os.Remove(backupPath)
+		}
+		return &container.UpdateResult{
+			FromVersion: fromVersion,
+			ToVersion:   targetVersion,
+			Restarted:   false,
+		}, nil
+	}
+
 	// Start new process
 	if err := sc.Start(); err != nil {
 		sc.mu.Lock()
@@ -366,7 +420,7 @@ func (sc *SnellContainer) Update(ctx context.Context, req container.UpdateReques
 		sc.persistMu.Unlock()
 		// Rollback: restore old binary and restart
 		if hasBackup {
-			_ = os.Rename(backupPath, sc.cfg.BinaryPath)
+			_ = os.Rename(backupPath, binaryPath)
 			_ = sc.Start()
 		}
 		return nil, fmt.Errorf("snell: start after update: %w", err)
@@ -402,7 +456,7 @@ func (sc *SnellContainer) generateConfigFile() error {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0755); err != nil {
 		return fmt.Errorf("snell: create config dir: %w", err)
 	}
-	if err := os.WriteFile(cfgPath, []byte(content), 0644); err != nil {
+	if err := os.WriteFile(cfgPath, []byte(content), 0600); err != nil {
 		return fmt.Errorf("snell: write config: %w", err)
 	}
 	return nil

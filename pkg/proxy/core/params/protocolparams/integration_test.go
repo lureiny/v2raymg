@@ -15,7 +15,9 @@ package protocolparams_test
 // returns a populated *ProtocolParams with the right sub-spec).
 
 import (
+	"encoding/base64"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -233,6 +235,38 @@ func TestIntegrationFillDefaultsThenParseAnyTLS(t *testing.T) {
 	}
 }
 
+func TestIntegrationFillDefaultsThenParseShadowsocks2022(t *testing.T) {
+	raw := map[string]any{
+		"protocol": "ss",
+		"port":     uint32(8388),
+		"method":   "2022-blake3-chacha20-poly1305",
+	}
+	if err := params.FillDefaults(raw, "ss", nil, ""); err != nil {
+		t.Fatalf("FillDefaults: %v", err)
+	}
+	before := copyMap(raw)
+	pp, err := protocolparams.Parse(raw)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if pp.SS == nil || pp.SS.Cipher != "2022-blake3-chacha20-poly1305" {
+		t.Fatalf("unexpected SS params: %+v", pp.SS)
+	}
+	if !reflect.DeepEqual(raw, before) {
+		t.Errorf("Parse mutated raw map")
+	}
+
+	classic := map[string]any{
+		"protocol": "shadowsocks",
+		"port":     uint32(8388),
+		"cipher":   "aes-256-gcm",
+	}
+	err = params.FillDefaults(classic, "shadowsocks", nil, "")
+	if err == nil || !strings.Contains(err.Error(), "SS-2022-only") {
+		t.Fatalf("expected classic SS cipher rejected, got: %v", err)
+	}
+}
+
 // TestParseIsReadOnlyAcrossAllProtocols loops the 7 protocols in the
 // ProtocolParams scope and asserts Parse never mutates the raw map. Even
 // when the Phase 0 stub returns an error, the caller's map should be
@@ -247,8 +281,8 @@ func TestParseIsReadOnlyAcrossAllProtocols(t *testing.T) {
 				"protocol": proto,
 				"port":     uint32(1080),
 				"uuid":     "deadbeef",
-				"password": "p",
-				"cipher":   "aes-256-gcm",
+				"password": base64.StdEncoding.EncodeToString(make([]byte, 32)),
+				"cipher":   "2022-blake3-aes-256-gcm",
 			}
 			before := copyMap(raw)
 			_, _ = protocolparams.Parse(raw)

@@ -31,6 +31,9 @@ type GenerateVMessTLSParams struct {
 	// Tag is the inbound tag. If empty, auto-generated like "vmess-tcp-tls-<random>".
 	Tag string
 
+	// UUID is the default VMess user UUID. If empty, a random UUIDv4 is generated.
+	UUID string
+
 	// WSPath is the WebSocket path. Only used when Transport is "ws".
 	// Defaults to "/ws".
 	WSPath string
@@ -126,8 +129,11 @@ func GenerateVMessTLSInboundSpec(p GenerateVMessTLSParams) (contracts.InboundSpe
 		}
 	}
 
-	// Generate random UUID for VMess
-	uuidStr := uuid.New().String()
+	// Use caller-specified UUID if provided, otherwise generate random UUIDv4.
+	uuidStr := p.UUID
+	if uuidStr == "" {
+		uuidStr = uuid.New().String()
+	}
 
 	// Generate tag if not specified
 	tag := p.Tag
@@ -137,17 +143,17 @@ func GenerateVMessTLSInboundSpec(p GenerateVMessTLSParams) (contracts.InboundSpe
 
 	// Create default user config map for inbound_adapter
 	defaultUser := map[string]any{
-		"email":     "auto@vmess.local",
-		"uuid":      uuidStr,
-		"alter_id":  uint32(0),
+		"email":    "auto@vmess.local",
+		"uuid":     uuidStr,
+		"alter_id": uint32(0),
 	}
 
 	// Build extensions for xray adapter
 	extensions := map[string]any{
-		"transport":           p.Transport,
-		"security":            "tls", // Always TLS - hard constraint
-		"server_name":         p.Host,
-		"tls_allow_insecure":  false, // Trusted channel
+		"transport":          p.Transport,
+		"security":           "tls", // Always TLS - hard constraint
+		"server_name":        p.Host,
+		"tls_allow_insecure": false, // Trusted channel
 	}
 
 	// Add WS path if transport is ws

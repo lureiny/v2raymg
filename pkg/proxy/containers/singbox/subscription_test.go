@@ -149,8 +149,8 @@ func TestSingboxSubscriptionAllProtocolsTransportsAndConverter(t *testing.T) {
 			params: map[string]any{
 				"protocol":        "shadowsocks",
 				"port":            uint32(16006),
-				"cipher":          "aes-128-gcm",
-				"password":        "ss-pass",
+				"cipher":          "2022-blake3-aes-128-gcm",
+				"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"udp":             true,
 				"plugin":          "shadow-tls",
 				"plugin_host":     "stls.example.com:443",
@@ -350,13 +350,16 @@ func TestSingboxSubscriptionAllProtocolsTransportsAndConverter(t *testing.T) {
 		t.Fatalf("ConvertTrojanForTest mismatch: %+v", cp)
 	}
 
-	// Verify Shadowsocks shadow-tls + converter.
+	// Verify Shadowsocks shadow-tls + converter (D4-10: strip :port from plugin_host).
 	s6 := byTag["06-ss-shadowtls"]
+	if s6.Extensions["plugin_host"] != "stls.example.com" {
+		t.Fatalf("06-ss-shadowtls Extensions[plugin_host] = %v, want stls.example.com", s6.Extensions["plugin_host"])
+	}
 	decodedSS, err := codec.DecodeShadowsocks(s6.URI)
 	if err != nil {
 		t.Fatalf("DecodeShadowsocks: %v", err)
 	}
-	if decodedSS.Plugin != "shadow-tls" || decodedSS.PluginOpts["host"] != "stls.example.com:443" || decodedSS.PluginOpts["password"] != "stls-password" {
+	if decodedSS.Plugin != "shadow-tls" || decodedSS.PluginOpts["host"] != "stls.example.com" || decodedSS.PluginOpts["password"] != "stls-password" {
 		t.Fatalf("unexpected decoded ss: %+v", decodedSS)
 	}
 	if cp := converter.ConvertSSForTest(s6); cp == nil || cp.Plugin != "shadow-tls" {
@@ -389,13 +392,16 @@ func TestSingboxSubscriptionAllProtocolsTransportsAndConverter(t *testing.T) {
 		t.Fatalf("ConvertTuicForTest mismatch: %+v", cp)
 	}
 
-	// Verify AnyTLS + converter.
+	// Verify AnyTLS + converter (D4-4: URI omits hpkp=, keeps utls_fingerprint in Extensions).
 	s9 := byTag["09-anytls"]
+	if strings.Contains(s9.URI, "hpkp=") {
+		t.Fatalf("AnyTLS URI must not emit hpkp=: %s", s9.URI)
+	}
 	decodedAny, err := codec.DecodeAnyTLS(s9.URI)
 	if err != nil {
 		t.Fatalf("DecodeAnyTLS: %v", err)
 	}
-	if decodedAny.Password != "any-pass" || decodedAny.SNI != "any.example.com" || decodedAny.Fingerprint != "firefox" {
+	if decodedAny.Password != "any-pass" || decodedAny.SNI != "any.example.com" || decodedAny.Fingerprint != "" {
 		t.Fatalf("unexpected decoded anytls: %+v", decodedAny)
 	}
 	if s9.Extensions["utls_fingerprint"] != "firefox" {
@@ -403,5 +409,64 @@ func TestSingboxSubscriptionAllProtocolsTransportsAndConverter(t *testing.T) {
 	}
 	if cp := converter.ConvertAnyTLSForTest(s9); cp == nil || cp.Password != "any-pass" {
 		t.Fatalf("ConvertAnyTLSForTest mismatch: %+v", cp)
+	}
+}
+
+func TestSingboxSubscriptionShadowTLSHostStripVariants(t *testing.T) {
+	cases := []struct {
+		name     string
+		rawHost  string
+		wantHost string
+	}{
+		{name: "host_port", rawHost: "cloud.example.com:443", wantHost: "cloud.example.com"},
+		{name: "bare_host", rawHost: "bare.example.com", wantHost: "bare.example.com"},
+		{name: "ipv6_with_port", rawHost: "[2001:db8::1]:8443", wantHost: "2001:db8::1"},
+		{name: "ipv6_bare", rawHost: "2001:db8::1", wantHost: "2001:db8::1"},
+	}
+
+	for i, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, um := newTestSingboxSubEnv(t)
+			if err := um.AddUser(usermanager.AddUserRequest{Username: "alice", Password: "p1"}); err != nil {
+				t.Fatalf("AddUser(alice): %v", err)
+			}
+			inb, err := fastAddBuildInbound("ss-stls-host", map[string]any{
+				"protocol":        "shadowsocks",
+				"port":            uint32(16100 + i),
+				"cipher":          "2022-blake3-aes-128-gcm",
+				"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+				"plugin":          "shadow-tls",
+				"plugin_host":     tc.rawHost,
+				"plugin_version":  "3",
+				"plugin_password": "stls-password",
+			})
+			if err != nil {
+				t.Fatalf("fastAddBuildInbound: %v", err)
+			}
+			if err := c.addInboundLocked("ss-stls-host", inb); err != nil {
+				t.Fatalf("addInboundLocked: %v", err)
+			}
+			inb.SetUserManager(um)
+			if _, err := inb.AddUser("alice", &contracts.User{Username: "alice"}); err != nil {
+				t.Fatalf("AddUser: %v", err)
+			}
+			specs, err := c.GetUserSubscriptions(contracts.SubscriptionRequest{
+				User: contracts.User{Username: "alice"},
+				Host: "edge.example.com",
+			})
+			if err != nil || len(specs) != 1 {
+				t.Fatalf("GetUserSubscriptions specs=%v err=%v", specs, err)
+			}
+			if got := specs[0].Extensions["plugin_host"]; got != tc.wantHost {
+				t.Fatalf("Extensions[plugin_host] = %v, want %q", got, tc.wantHost)
+			}
+			decoded, err := codec.DecodeShadowsocks(specs[0].URI)
+			if err != nil {
+				t.Fatalf("DecodeShadowsocks: %v", err)
+			}
+			if got := decoded.PluginOpts["host"]; got != tc.wantHost {
+				t.Fatalf("decoded PluginOpts[host] = %q, want %q (URI=%s)", got, tc.wantHost, specs[0].URI)
+			}
+		})
 	}
 }

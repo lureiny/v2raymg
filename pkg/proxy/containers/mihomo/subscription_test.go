@@ -220,7 +220,7 @@ func TestGetUserSubscriptions_ShadowsocksExplicitCipher(t *testing.T) {
 	}
 	wireUserAndInbound(t, c, "alice", "ss-c", map[string]any{
 		"protocol": "shadowsocks", "port": 10003,
-		"password": "pw-ss", "cipher": "chacha20-ietf-poly1305",
+		"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=", "cipher": "2022-blake3-chacha20-poly1305",
 	})
 
 	specs, err := c.GetUserSubscriptions(contracts.SubscriptionRequest{
@@ -238,11 +238,11 @@ func TestGetUserSubscriptions_ShadowsocksExplicitCipher(t *testing.T) {
 	if spec.Protocol != contracts.ProtocolShadowsocks {
 		t.Errorf("Protocol = %q, want ss", spec.Protocol)
 	}
-	if spec.Password != "pw-ss" {
-		t.Errorf("Password = %q, want pw-ss", spec.Password)
+	if spec.Password != "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=" {
+		t.Errorf("Password = %q, want 32B base64 key", spec.Password)
 	}
-	if method, _ := spec.Extensions["method"].(string); method != "chacha20-ietf-poly1305" {
-		t.Errorf("Extensions[method] = %q, want chacha20-ietf-poly1305", method)
+	if method, _ := spec.Extensions["method"].(string); method != "2022-blake3-chacha20-poly1305" {
+		t.Errorf("Extensions[method] = %q, want 2022-blake3-chacha20-poly1305", method)
 	}
 	if !strings.HasPrefix(spec.URI, "ss://") {
 		t.Fatalf("URI scheme wrong: %q", spec.URI)
@@ -297,7 +297,7 @@ func TestGetUserSubscriptions_AggregatesMultipleInbounds(t *testing.T) {
 	})
 	wireUserAndInbound(t, c, "alice", "ss-c", map[string]any{
 		"protocol": "shadowsocks", "port": 10003,
-		"password": "p", "cipher": "aes-128-gcm",
+		"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==", "cipher": "2022-blake3-aes-128-gcm",
 	})
 
 	specs, err := c.GetUserSubscriptions(contracts.SubscriptionRequest{
@@ -442,7 +442,7 @@ func TestBuildSubscriptionSpec_EmptyCredentialErrors(t *testing.T) {
 		},
 		{
 			name: "shadowsocks empty password",
-			inb:  NewMihomoInbound("ss", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Cipher: "aes-256-gcm"}),
+			inb:  NewMihomoInbound("ss", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Cipher: "2022-blake3-aes-256-gcm"}),
 		},
 	}
 	for _, tc := range cases {

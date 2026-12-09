@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -57,6 +57,7 @@ type MihomoInbound struct {
 	// reconcile; the forward layer is the source of truth. See xray's
 	// XrayInbound.addedUsers for the same contract — all access goes
 	// through the helper methods below.
+	userSyncMu   sync.Mutex
 	addedUsersMu sync.Mutex
 	addedUsers   map[string]struct{}
 
@@ -352,8 +353,8 @@ func populateProtocolExtra(dst map[string]any, pp *protocolparams.ProtocolParams
 		setNonEmptyString(dst, "cipher", pp.SS.Cipher)
 		dst["udp"] = pp.SS.UDP
 		setNonEmptyString(dst, "plugin", pp.SS.Plugin)
-		if len(pp.SS.PluginOpts) > 0 {
-			dst["plugin_opts"] = maps.Clone(pp.SS.PluginOpts)
+		if safeOpts := sanitizeNonSecretPluginOpts(pp.SS.PluginOpts); len(safeOpts) > 0 {
+			dst["plugin_opts"] = safeOpts
 		}
 	}
 	if pp.Hysteria2 != nil {
@@ -653,23 +654,45 @@ func (i *MihomoInbound) validateHysteria2() error {
 
 // validateSS dispatches between the Phase 4 ProtocolParams path and the legacy
 // SharedCred path. ProtocolParams takes precedence when present.
-func (i *MihomoInbound) validateSS() error {
-	if i.ProtocolParams != nil && i.ProtocolParams.SS != nil {
-		ss := i.ProtocolParams.SS
-		if ss.Password == "" {
-			return fmt.Errorf("%w: shadowsocks requires password", ErrMissingCredential)
-		}
-		if ss.Cipher == "" {
-			return fmt.Errorf("%w: shadowsocks requires cipher", ErrMissingCredential)
-		}
+func sanitizeNonSecretPluginOpts(opts map[string]string) map[string]string {
+	if len(opts) == 0 {
 		return nil
 	}
-	// Legacy SharedCred path.
-	if i.SharedCred.Password == "" {
+	out := make(map[string]string, len(opts))
+	for k, v := range opts {
+		lower := strings.ToLower(strings.TrimSpace(k))
+		if lower == "password" || lower == "passwd" {
+			continue
+		}
+		out[k] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (i *MihomoInbound) validateSS() error {
+	var cipher, password string
+	if i.ProtocolParams != nil && i.ProtocolParams.SS != nil {
+		cipher = i.ProtocolParams.SS.Cipher
+		password = i.ProtocolParams.SS.Password
+	} else {
+		// Legacy SharedCred path.
+		cipher = i.SharedCred.Cipher
+		password = i.SharedCred.Password
+	}
+	if password == "" {
 		return fmt.Errorf("%w: shadowsocks requires password", ErrMissingCredential)
 	}
-	if i.SharedCred.Cipher == "" {
+	if cipher == "" {
 		return fmt.Errorf("%w: shadowsocks requires cipher", ErrMissingCredential)
+	}
+	if err := protocolparams.ValidateSS2022Cipher(cipher); err != nil {
+		return fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+	}
+	if err := protocolparams.ValidateSS2022Password(cipher, password); err != nil {
+		return fmt.Errorf("mihomo: %w", err)
 	}
 	return nil
 }
@@ -682,6 +705,9 @@ func validateMihomoTransport(proto contracts.Protocol, t *protocolparams.Transpo
 		if t.Kind == bad {
 			return fmt.Errorf("%w: %s transport=%s not supported by mihomo listener", ErrProtocolNotSupported, proto, t.Kind)
 		}
+	}
+	if t.Kind == contracts.TransportGRPC && strings.TrimSpace(t.GRPCServiceName) == "" {
+		return fmt.Errorf("%w: %s grpc requires grpc_service_name", ErrMissingCredential, proto)
 	}
 	return nil
 }
@@ -1051,6 +1077,8 @@ func (i *MihomoInbound) RemoveUser(username string) error {
 // map), but keeping the method self-consistent lets callers compose it
 // safely in the future.
 func (i *MihomoInbound) ReleaseAllUserPorts() error {
+	i.userSyncMu.Lock()
+	defer i.userSyncMu.Unlock()
 	if i.userMgr == nil {
 		return nil
 	}

@@ -118,6 +118,31 @@ func TestRenderMihomoProxy_AllSupportedProtocols(t *testing.T) {
 		if mST["plugin"] != "shadow-tls" || stOpts["password"] != "stls-pw" || stOpts["version"] != 3 || stOpts["host"] != "www.microsoft.com" {
 			t.Errorf("unexpected shadow-tls: %+v", mST)
 		}
+
+		// ShadowTLS host with :port (IPv4, domain, bracketed IPv6) strips :port cleanly.
+		for _, tc := range []struct {
+			rawHost  string
+			wantHost string
+		}{
+			{"www.microsoft.com:443", "www.microsoft.com"},
+			{"127.0.0.1:8443", "127.0.0.1"},
+			{"[2001:db8::1]:443", "2001:db8::1"},
+			{"bare.example.com", "bare.example.com"},
+		} {
+			stPortVal := url.QueryEscape("shadow-tls;host=" + tc.rawHost + ";passwd=stls-pw;version=3")
+			specSTPort, err := ParseURI("ss://" + ui + "@1.2.3.4:443?plugin=" + stPortVal)
+			if err != nil {
+				t.Fatalf("ParseURI(%s): %v", tc.rawHost, err)
+			}
+			mSTPort, err := RenderMihomoProxy("ss-st-port", specSTPort)
+			if err != nil {
+				t.Fatalf("RenderMihomoProxy(%s): %v", tc.rawHost, err)
+			}
+			gotHost := mSTPort["plugin-opts"].(map[string]any)["host"]
+			if gotHost != tc.wantHost {
+				t.Errorf("shadow-tls host(%q) = %q, want %q", tc.rawHost, gotHost, tc.wantHost)
+			}
+		}
 	})
 
 	t.Run("hysteria2 user:pass mport pinSHA256 strips sha256 prefix", func(t *testing.T) {
@@ -162,6 +187,49 @@ func TestRenderMihomoProxy_AllSupportedProtocols(t *testing.T) {
 		}
 		if m["type"] != "anytls" || m["password"] != "pwd" || m["fingerprint"] != "PIN" || m["skip-cert-verify"] != true {
 			t.Errorf("unexpected anytls dict: %+v", m)
+		}
+		if _, hasClientFP := m["client-fingerprint"]; hasClientFP {
+			t.Errorf("hpkp alone must not emit client-fingerprint: %+v", m)
+		}
+
+		// hpkp with sha256: prefix + fp uTLS fingerprint.
+		specBoth, err := ParseURI("anytls://pwd@any.example.com:443?sni=any.example.com&hpkp=sha256:DEAD:BEEF&fp=chrome")
+		if err != nil {
+			t.Fatalf("ParseURI both: %v", err)
+		}
+		mBoth, err := RenderMihomoProxy("any-both", specBoth)
+		if err != nil {
+			t.Fatalf("RenderMihomoProxy both: %v", err)
+		}
+		if mBoth["fingerprint"] != "DEAD:BEEF" || mBoth["client-fingerprint"] != "chrome" {
+			t.Errorf("unexpected anytls fingerprints: %+v", mBoth)
+		}
+
+		// ?hpkp=chrome must not be treated as client-fingerprint.
+		specHPKPChrome, err := ParseURI("anytls://pwd@any.example.com:443?hpkp=chrome")
+		if err != nil {
+			t.Fatalf("ParseURI hpkp=chrome: %v", err)
+		}
+		mHPKPChrome, err := RenderMihomoProxy("any-hpkp-chrome", specHPKPChrome)
+		if err != nil {
+			t.Fatalf("RenderMihomoProxy hpkp=chrome: %v", err)
+		}
+		if mHPKPChrome["fingerprint"] != "chrome" {
+			t.Errorf("expected fingerprint=chrome from hpkp, got %+v", mHPKPChrome)
+		}
+		if _, hasClientFP := mHPKPChrome["client-fingerprint"]; hasClientFP {
+			t.Errorf("hpkp=chrome must NOT set client-fingerprint: %+v", mHPKPChrome)
+		}
+
+		// Invalid uTLS fp rejected.
+		if _, err := RenderMihomoProxy("any-bad-fp", &OutboundSpec{
+			Protocol:    contracts.ProtocolAnyTLS,
+			Host:        "any.example.com",
+			Port:        443,
+			Password:    "pwd",
+			Fingerprint: "invalid-fp",
+		}); err == nil {
+			t.Error("expected invalid uTLS fingerprint rejected on mihomo anytls")
 		}
 	})
 

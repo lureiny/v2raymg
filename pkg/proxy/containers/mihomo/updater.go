@@ -109,10 +109,19 @@ type Updater struct {
 	swapper       BinarySwapper
 	processCtrl   ProcessController
 
-	// mu serializes Update calls. No lock is taken around other methods
-	// (SetProcessController) — those are expected to be configured once
-	// before Update is invoked.
-	mu sync.Mutex
+	mu         sync.Mutex   // serializes Update calls (including stop/start restart)
+	downloadMu sync.Mutex   // serializes remote fetch/download/verify/extract
+	swapMu     sync.RWMutex // innermost leaf lock protecting BinaryPath across SwapAtomic/Rollback vs exec
+}
+
+func (u *Updater) withBinaryRLock(fn func()) {
+	if u == nil {
+		fn()
+		return
+	}
+	u.swapMu.RLock()
+	defer u.swapMu.RUnlock()
+	fn()
 }
 
 // NewUpdater constructs an Updater with default production dependencies.
@@ -185,14 +194,45 @@ var (
 //     a caller must pass "Prerelease-Alpha" explicitly — /releases/latest
 //     excludes pre-releases by design.
 //   - any other string: looked up via /releases/tags/<tag>.
+//
+// EnsureInstalled ensures a mihomo binary exists at u.cfg.BinaryPath without
+// acquiring u.mu or touching u.processCtrl, preventing AB-BA lock cycles with
+// Update() when called from BaseContainer.Start().
+func (u *Updater) EnsureInstalled(ctx context.Context, targetTag string) error {
+	u.downloadMu.Lock()
+	defer u.downloadMu.Unlock()
+
+	if _, err := os.Stat(u.cfg.BinaryPath); err == nil {
+		return nil
+	} else if !os.IsNotExist(err) {
+		return &ErrUpdateFailed{Stage: "fetch", Cause: fmt.Errorf("stat binary %s: %w", u.cfg.BinaryPath, err)}
+	}
+
+	tag := strings.TrimSpace(targetTag)
+	if tag == "" {
+		tag = "latest"
+	}
+	_, _, err := u.installReleaseLocked(ctx, tag)
+	return err
+}
+
+func (u *Updater) effectiveReadinessTimeout() time.Duration {
+	if u.cfg.ReadinessTimeout > 0 {
+		return u.cfg.ReadinessTimeout
+	}
+	return 10 * time.Second
+}
+
+// Update runs the full update flow on linux/amd64 and linux/arm64. Other OS/arch
+// combinations fail fast at the fetch stage.
 func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
-	if updaterRuntimeGOOS != "linux" || updaterRuntimeGOARCH != "amd64" {
+	if updaterRuntimeGOOS != "linux" || (updaterRuntimeGOARCH != "amd64" && updaterRuntimeGOARCH != "arm64") {
 		return nil, &ErrUpdateFailed{
 			Stage: "fetch",
-			Cause: fmt.Errorf("only linux/amd64 is supported (current runtime is %s/%s)", updaterRuntimeGOOS, updaterRuntimeGOARCH),
+			Cause: fmt.Errorf("only linux/amd64 and linux/arm64 are supported (current runtime is %s/%s)", updaterRuntimeGOOS, updaterRuntimeGOARCH),
 		}
 	}
 
@@ -200,10 +240,6 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 	if tag == "" {
 		tag = "latest"
 	}
-	// Empty RestartPolicy is legally "the zero value" and under the "x !=
-	// Never" check below it would take the restart branch. Make that implicit
-	// behavior explicit so callers reading the struct know what they get —
-	// and so a future default change doesn't silently shift semantics.
 	if req.RestartPolicy == "" {
 		req.RestartPolicy = container.RestartPolicyAlways
 	}
@@ -216,116 +252,36 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 		return result, nil
 	}
 
-	// Step 1: fetch release metadata.
-	log.Info("[Mihomo Updater] fetching release", "owner", u.cfg.Owner, "repo", u.cfg.Repo, "tag", tag)
-	release, err := u.releaseClient.FetchRelease(ctx, u.cfg.Owner, u.cfg.Repo, tag)
+	u.downloadMu.Lock()
+	installRes, backupPath, err := u.installReleaseLocked(ctx, tag)
+	u.downloadMu.Unlock()
+	if installRes != nil {
+		result.Tag = installRes.Tag
+		result.ToVersion = installRes.ToVersion
+		result.ChecksumVerified = installRes.ChecksumVerified
+	}
 	if err != nil {
-		return result, &ErrUpdateFailed{Stage: "fetch", Cause: err}
-	}
-	result.Tag = release.TagName
-	result.ToVersion = release.TagName
-	log.Info("[Mihomo Updater] release resolved", "tag", release.TagName)
-
-	// Step 2: pick the linux/amd64 v1 asset for this release layout.
-	assetName, assetURL, err := pickLinuxAmd64V1Asset(release)
-	if err != nil {
-		return result, &ErrUpdateFailed{Stage: "fetch", Cause: err}
-	}
-	log.Info("[Mihomo Updater] selected asset", "name", assetName)
-
-	// Step 3: download the gzipped binary. DownloadDir was created in
-	// NewUpdater; no per-call MkdirAll.
-	gzPath := filepath.Join(u.cfg.DownloadDir, assetName)
-	defer os.Remove(gzPath)
-	if err := u.downloader.DownloadToFile(ctx, assetURL, gzPath); err != nil {
-		return result, &ErrUpdateFailed{Stage: "download", Cause: err}
-	}
-	log.Info("[Mihomo Updater] downloaded", "path", gzPath)
-
-	// Step 4: verify SHA256 when checksums.txt is published. The Alpha release
-	// always ships one; current stable releases (as of v1.19.x) do not, so the
-	// branch silently skips on stable. A future stable may add it; the same
-	// code path will pick it up automatically.
-	if checksumsURL := findAssetURL(release, "checksums.txt"); checksumsURL != "" {
-		checksumsPath := filepath.Join(u.cfg.DownloadDir, "mihomo-checksums.txt")
-		defer os.Remove(checksumsPath)
-		if err := u.downloader.DownloadToFile(ctx, checksumsURL, checksumsPath); err != nil {
-			return result, &ErrUpdateFailed{Stage: "verify", Cause: fmt.Errorf("download checksums.txt: %w", err)}
-		}
-		expected, err := extractChecksumFor(checksumsPath, assetName)
-		if err != nil {
-			return result, &ErrUpdateFailed{Stage: "verify", Cause: err}
-		}
-		if err := tools.VerifyChecksum(gzPath, expected); err != nil {
-			return result, &ErrUpdateFailed{Stage: "verify", Cause: err}
-		}
-		result.ChecksumVerified = true
-		log.Info("[Mihomo Updater] checksum verified")
-	} else {
-		// Stable releases currently ship without a checksums.txt (only the
-		// Alpha branch does as of 2026-04). This is expected for stable, so
-		// log at Debug — a Warn every Update would fill ops logs.
-		log.Debugf("[Mihomo Updater] no checksums.txt in release %s; skipping SHA256 verification", release.TagName)
+		return result, err
 	}
 
-	// Step 5: gunzip to a temp file alongside the download.
-	extractedPath, err := gunzipToTemp(gzPath, u.cfg.DownloadDir)
-	if err != nil {
-		return result, &ErrUpdateFailed{Stage: "extract", Cause: err}
-	}
-	defer os.Remove(extractedPath)
-
-	// Step 6: atomic swap — moves current binary aside, moves new into place.
-	backupPath, err := u.swapper.SwapAtomic(u.cfg.BinaryPath, extractedPath)
-	if err != nil {
-		return result, &ErrUpdateFailed{Stage: "swap", Cause: err}
-	}
-	log.Info("[Mihomo Updater] binary swapped", "backup", backupPath)
-
-	// Step 7: restart when a process controller is wired AND policy allows it.
-	// A restart failure at any point rolls the binary back so disk and running
-	// process stay consistent. If rollback itself also fails, the combined
-	// cause is surfaced via errors.Join — disk is now inconsistent and the
-	// operator must reconcile manually (the backup is at <BinaryPath>.bak).
 	if req.RestartPolicy != container.RestartPolicyNever && u.processCtrl != nil {
-		if u.processCtrl.IsRunning() {
+		wasRunning := u.processCtrl.IsRunning()
+		if wasRunning {
 			if err := u.processCtrl.Stop(); err != nil {
-				return result, u.restartFailure(err, backupPath)
+				return result, u.restartFailure(ctx, err, backupPath, wasRunning)
 			}
 		}
 		if err := u.processCtrl.Start(); err != nil {
-			return result, u.restartFailure(err, backupPath)
+			return result, u.restartFailure(ctx, err, backupPath, wasRunning)
 		}
-		// Post-Start liveness probe (stage 10a A2-3). Start() returning nil
-		// only proves fork+exec succeeded; a new binary can still crash on
-		// startup (GOAMD64 mismatch, missing dynamic deps, config parse
-		// error) and the old code would still report Restarted=true with a
-		// dead process and an already-swapped binary. Bound the probe by
-		// ReadinessTimeout; treat failure the same as Start failure — stop
-		// the (possibly half-alive) process, roll back the binary, and
-		// surface a restart-stage ErrUpdateFailed.
-		//
-		// Fallback to 10s when the config was built by hand without running
-		// NewUpdater (mirrors the RestartPolicy "" → Always normalisation
-		// above; sub-callers and test harnesses that assign cfg literally
-		// shouldn't fire a zero-timeout cancelled context at every probe).
-		readinessTimeout := u.cfg.ReadinessTimeout
-		if readinessTimeout <= 0 {
-			readinessTimeout = 10 * time.Second
-		}
-		readyCtx, cancel := context.WithTimeout(ctx, readinessTimeout)
+		readyCtx, cancel := context.WithTimeout(ctx, u.effectiveReadinessTimeout())
 		readyErr := u.processCtrl.WaitReady(readyCtx)
 		cancel()
 		if readyErr != nil {
-			// Stop the half-alive process before rollback so Rollback's
-			// atomic rename doesn't race a running process still holding
-			// an fd on the new binary path. Stop failures are joined into
-			// the returned Cause so callers see both the readiness error
-			// and any Stop failure.
 			if stopErr := u.processCtrl.Stop(); stopErr != nil {
 				readyErr = errors.Join(readyErr, fmt.Errorf("stop after readiness failure: %w", stopErr))
 			}
-			return result, u.restartFailure(readyErr, backupPath)
+			return result, u.restartFailure(ctx, readyErr, backupPath, wasRunning)
 		}
 		result.Restarted = true
 	}
@@ -333,47 +289,147 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 	return result, nil
 }
 
-// restartFailure assembles the ErrUpdateFailed for a restart-stage failure
-// and attempts a Rollback. If the rollback also fails it is logged at Error
-// level and joined into the returned Cause so callers can detect both via
-// errors.Is / errors.As.
-func (u *Updater) restartFailure(restartErr error, backupPath string) error {
-	rbErr := u.swapper.Rollback(u.cfg.BinaryPath, backupPath)
-	if rbErr == nil {
-		return &ErrUpdateFailed{Stage: "restart", Cause: restartErr, Wrapped: ErrRestartFailed}
+// installReleaseLocked performs fetch -> pick asset -> download -> verify -> extract -> atomic swap.
+// Caller MUST hold u.downloadMu (and must NOT hold processCtrl locks inside it).
+func (u *Updater) installReleaseLocked(ctx context.Context, tag string) (*container.UpdateResult, string, error) {
+	if updaterRuntimeGOOS != "linux" || (updaterRuntimeGOARCH != "amd64" && updaterRuntimeGOARCH != "arm64") {
+		return nil, "", &ErrUpdateFailed{
+			Stage: "fetch",
+			Cause: fmt.Errorf("only linux/amd64 and linux/arm64 are supported (current runtime is %s/%s)", updaterRuntimeGOOS, updaterRuntimeGOARCH),
+		}
 	}
-	log.Errorf("[Mihomo Updater] rollback after restart failure also failed: restart=%v rollback=%v; disk now inconsistent, check %s.bak",
-		restartErr, rbErr, u.cfg.BinaryPath)
-	return &ErrUpdateFailed{
-		Stage:   "restart",
-		Cause:   errors.Join(restartErr, fmt.Errorf("rollback failed: %w", rbErr)),
-		Wrapped: ErrRestartFailed,
+
+	result := &container.UpdateResult{
+		Tag:       tag,
+		ToVersion: tag,
 	}
+
+	log.Info("[Mihomo Updater] fetching release", "owner", u.cfg.Owner, "repo", u.cfg.Repo, "tag", tag)
+	release, err := u.releaseClient.FetchRelease(ctx, u.cfg.Owner, u.cfg.Repo, tag)
+	if err != nil {
+		return result, "", &ErrUpdateFailed{Stage: "fetch", Cause: err}
+	}
+	result.Tag = release.TagName
+	result.ToVersion = release.TagName
+	log.Info("[Mihomo Updater] release resolved", "tag", release.TagName)
+
+	assetName, assetURL, err := pickMihomoAsset(release, updaterRuntimeGOARCH)
+	if err != nil {
+		return result, "", &ErrUpdateFailed{Stage: "fetch", Cause: err}
+	}
+	log.Info("[Mihomo Updater] selected asset", "name", assetName)
+
+	gzPath := filepath.Join(u.cfg.DownloadDir, assetName)
+	defer os.Remove(gzPath)
+	if err := u.downloader.DownloadToFile(ctx, assetURL, gzPath); err != nil {
+		return result, "", &ErrUpdateFailed{Stage: "download", Cause: err}
+	}
+	log.Info("[Mihomo Updater] downloaded", "path", gzPath)
+
+	if checksumsURL := findAssetURL(release, "checksums.txt"); checksumsURL != "" {
+		checksumsPath := filepath.Join(u.cfg.DownloadDir, "mihomo-checksums.txt")
+		defer os.Remove(checksumsPath)
+		if err := u.downloader.DownloadToFile(ctx, checksumsURL, checksumsPath); err != nil {
+			return result, "", &ErrUpdateFailed{Stage: "verify", Cause: fmt.Errorf("download checksums.txt: %w", err)}
+		}
+		expected, err := extractChecksumFor(checksumsPath, assetName)
+		if err != nil {
+			return result, "", &ErrUpdateFailed{Stage: "verify", Cause: err}
+		}
+		if err := tools.VerifyChecksum(gzPath, expected); err != nil {
+			return result, "", &ErrUpdateFailed{Stage: "verify", Cause: err}
+		}
+		result.ChecksumVerified = true
+		log.Info("[Mihomo Updater] checksum verified")
+	} else {
+		log.Debugf("[Mihomo Updater] no checksums.txt in release %s; skipping SHA256 verification", release.TagName)
+	}
+
+	extractedPath, err := gunzipToTemp(gzPath, u.cfg.DownloadDir)
+	if err != nil {
+		return result, "", &ErrUpdateFailed{Stage: "extract", Cause: err}
+	}
+	defer os.Remove(extractedPath)
+
+	u.swapMu.Lock()
+	backupPath, err := u.swapper.SwapAtomic(u.cfg.BinaryPath, extractedPath)
+	u.swapMu.Unlock()
+	if err != nil {
+		return result, "", &ErrUpdateFailed{Stage: "swap", Cause: err}
+	}
+	log.Info("[Mihomo Updater] binary swapped", "backup", backupPath)
+	return result, backupPath, nil
 }
 
-// pickLinuxAmd64V1Asset selects the GOAMD64=v1 gzip asset.
-//
-// Alpha release (tag "Prerelease-Alpha"): asset name carries the git short
-// hash, e.g. "mihomo-linux-amd64-v1-alpha-1fea551.gz". We match by the
-// "-v1-alpha-" infix prefix, which also rejects "-v1-go120-alpha-" and
-// "-v1-go123-alpha-" toolchain variants whose names sit between the "v1" and
-// "alpha" segments.
-//
-// Stable release (any other tag): asset name is deterministic — it contains
-// the resolved tag directly, e.g. "mihomo-linux-amd64-v1-v1.19.24.gz". We
-// reconstruct the expected name and match exactly, which naturally excludes
-// the "-go120-" / "-go123-" toolchain variants.
+// restartFailure rolls back the swapped binary and, when the service was running
+// beforehand, restarts the previously running process with the rolled-back binary.
+func (u *Updater) restartFailure(ctx context.Context, restartErr error, backupPath string, wasRunning bool) error {
+	u.swapMu.Lock()
+	rbErr := u.swapper.Rollback(u.cfg.BinaryPath, backupPath)
+	u.swapMu.Unlock()
+	if rbErr != nil {
+		log.Errorf("[Mihomo Updater] rollback after restart failure also failed: restart=%v rollback=%v; disk now inconsistent, check %s.bak",
+			restartErr, rbErr, u.cfg.BinaryPath)
+		return &ErrUpdateFailed{
+			Stage:   "restart",
+			Cause:   errors.Join(restartErr, fmt.Errorf("rollback failed: %w", rbErr)),
+			Wrapped: ErrRestartFailed,
+		}
+	}
+
+	if wasRunning && u.processCtrl != nil && !u.processCtrl.IsRunning() {
+		if rbStartErr := u.processCtrl.Start(); rbStartErr != nil {
+			restartErr = errors.Join(restartErr, fmt.Errorf("restart previous binary after rollback: %w", rbStartErr))
+		} else {
+			rbBaseCtx := ctx
+			if rbBaseCtx == nil || rbBaseCtx.Err() != nil {
+				rbBaseCtx = context.Background()
+			}
+			rbCtx, cancel := context.WithTimeout(rbBaseCtx, u.effectiveReadinessTimeout())
+			rbReadyErr := u.processCtrl.WaitReady(rbCtx)
+			cancel()
+			if rbReadyErr != nil {
+				if stopErr := u.processCtrl.Stop(); stopErr != nil {
+					rbReadyErr = errors.Join(rbReadyErr, fmt.Errorf("stop rolled-back binary after readiness failure: %w", stopErr))
+				}
+				restartErr = errors.Join(restartErr, fmt.Errorf("wait ready on previous binary after rollback: %w", rbReadyErr))
+			} else {
+				log.Info("[Mihomo Updater] restarted previous binary after rollback")
+			}
+		}
+	}
+
+	return &ErrUpdateFailed{Stage: "restart", Cause: restartErr, Wrapped: ErrRestartFailed}
+}
+
 func pickLinuxAmd64V1Asset(release *tools.GitHubRelease) (name, url string, err error) {
+	return pickMihomoAsset(release, "amd64")
+}
+
+// pickMihomoAsset selects the gzipped release binary for the target Linux arch:
+// amd64 uses the GOAMD64=v1 naming ("mihomo-linux-amd64-v1-..."), while arm64
+// uses "mihomo-linux-arm64-...".
+func pickMihomoAsset(release *tools.GitHubRelease, arch string) (name, url string, err error) {
+	if release == nil {
+		return "", "", fmt.Errorf("nil release")
+	}
 	if release.TagName == "Prerelease-Alpha" {
+		prefix := alphaAssetPrefix
+		if arch == "arm64" {
+			prefix = "mihomo-linux-arm64-alpha-"
+		}
 		for _, a := range release.Assets {
-			if strings.HasPrefix(a.Name, alphaAssetPrefix) && strings.HasSuffix(a.Name, ".gz") {
+			if strings.HasPrefix(a.Name, prefix) && strings.HasSuffix(a.Name, ".gz") {
 				return a.Name, a.URL, nil
 			}
 		}
-		return "", "", fmt.Errorf("no asset matching %q*.gz in release %s", alphaAssetPrefix, release.TagName)
+		return "", "", fmt.Errorf("no asset matching %q*.gz in release %s", prefix, release.TagName)
 	}
 
 	expected := "mihomo-linux-amd64-v1-" + release.TagName + ".gz"
+	if arch == "arm64" {
+		expected = "mihomo-linux-arm64-" + release.TagName + ".gz"
+	}
 	for _, a := range release.Assets {
 		if a.Name == expected {
 			return a.Name, a.URL, nil

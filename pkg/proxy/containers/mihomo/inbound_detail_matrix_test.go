@@ -688,57 +688,23 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			chainSecrets:      []string{chainURI, chainUser, chainPass},
 		},
 
-		// ---- Shadowsocks (10 via FastAddInbound; legacy SharedCred tested separately) ----
+		// ---- Shadowsocks (SS-2022-only) ----
 		{
-			name: "ss/aes-256-gcm",
-			tag:  "mh-ss-aes256",
+			name: "ss/2022-blake3-chacha20-poly1305",
+			tag:  "mh-ss-2022-chacha",
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(25401),
-				"cipher":   "aes-256-gcm",
-				"password": ssPass,
+				"cipher":   "2022-blake3-chacha20-poly1305",
+				"password": ss2022Key32,
 			},
 			wantProtocol:    contracts.ProtocolShadowsocks,
 			wantListenAddr:  "127.0.0.1",
 			wantTransport:   contracts.TransportTCP,
 			wantSecurity:    contracts.SecurityNone,
 			wantInboundType: contracts.InboundTypeDirect,
-			wantExtKeys:     map[string]any{"cipher": "aes-256-gcm", "udp": true},
-			secretStrings:   []string{ssPass},
-		},
-		{
-			name: "ss/aes-128-gcm",
-			tag:  "mh-ss-aes128",
-			params: map[string]any{
-				"protocol": "shadowsocks",
-				"port":     uint32(25402),
-				"cipher":   "aes-128-gcm",
-				"password": ssPass,
-			},
-			wantProtocol:    contracts.ProtocolShadowsocks,
-			wantListenAddr:  "127.0.0.1",
-			wantTransport:   contracts.TransportTCP,
-			wantSecurity:    contracts.SecurityNone,
-			wantInboundType: contracts.InboundTypeDirect,
-			wantExtKeys:     map[string]any{"cipher": "aes-128-gcm", "udp": true},
-			secretStrings:   []string{ssPass},
-		},
-		{
-			name: "ss/chacha20-ietf-poly1305",
-			tag:  "mh-ss-chacha20",
-			params: map[string]any{
-				"protocol": "shadowsocks",
-				"port":     uint32(25403),
-				"cipher":   "chacha20-ietf-poly1305",
-				"password": ssPass,
-			},
-			wantProtocol:    contracts.ProtocolShadowsocks,
-			wantListenAddr:  "127.0.0.1",
-			wantTransport:   contracts.TransportTCP,
-			wantSecurity:    contracts.SecurityNone,
-			wantInboundType: contracts.InboundTypeDirect,
-			wantExtKeys:     map[string]any{"cipher": "chacha20-ietf-poly1305", "udp": true},
-			secretStrings:   []string{ssPass},
+			wantExtKeys:     map[string]any{"cipher": "2022-blake3-chacha20-poly1305", "udp": true},
+			secretStrings:   []string{ss2022Key32},
 		},
 		{
 			name: "ss/2022-blake3-aes-128-gcm",
@@ -780,8 +746,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(25406),
-				"cipher":   "aes-256-gcm",
-				"password": ssPass,
+				"cipher":   "2022-blake3-aes-256-gcm",
+				"password": ss2022Key32,
 				"udp":      true,
 			},
 			wantProtocol:    contracts.ProtocolShadowsocks,
@@ -789,8 +755,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			wantTransport:   contracts.TransportTCP,
 			wantSecurity:    contracts.SecurityNone,
 			wantInboundType: contracts.InboundTypeDirect,
-			wantExtKeys:     map[string]any{"cipher": "aes-256-gcm", "udp": true},
-			secretStrings:   []string{ssPass},
+			wantExtKeys:     map[string]any{"cipher": "2022-blake3-aes-256-gcm", "udp": true},
+			secretStrings:   []string{ss2022Key32},
 		},
 		{
 			name: "ss/udp_false",
@@ -798,8 +764,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(25411),
-				"cipher":   "aes-256-gcm",
-				"password": ssPass,
+				"cipher":   "2022-blake3-aes-256-gcm",
+				"password": ss2022Key32,
 				"udp":      false,
 			},
 			wantProtocol:    contracts.ProtocolShadowsocks,
@@ -807,8 +773,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			wantTransport:   contracts.TransportTCP,
 			wantSecurity:    contracts.SecurityNone,
 			wantInboundType: contracts.InboundTypeDirect,
-			wantExtKeys:     map[string]any{"cipher": "aes-256-gcm", "udp": false},
-			secretStrings:   []string{ssPass},
+			wantExtKeys:     map[string]any{"cipher": "2022-blake3-aes-256-gcm", "udp": false},
+			secretStrings:   []string{ss2022Key32},
 		},
 		{
 			name: "ss/obfs-local",
@@ -816,8 +782,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			params: map[string]any{
 				"protocol":    "shadowsocks",
 				"port":        uint32(25407),
-				"cipher":      "aes-256-gcm",
-				"password":    ssPass,
+				"cipher":      "2022-blake3-aes-256-gcm",
+				"password":    ss2022Key32,
 				"plugin":      "obfs-local",
 				"plugin_mode": "http",
 				"plugin_host": "cdn.example.com",
@@ -831,7 +797,7 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 				"plugin":      "obfs-local",
 				"plugin_opts": map[string]string{"mode": "http", "host": "cdn.example.com"},
 			},
-			secretStrings: []string{ssPass},
+			secretStrings: []string{ss2022Key32},
 			mutatableKeys: []string{"plugin_opts"},
 		},
 		{
@@ -840,8 +806,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			params: map[string]any{
 				"protocol":    "shadowsocks",
 				"port":        uint32(25408),
-				"cipher":      "aes-256-gcm",
-				"password":    ssPass,
+				"cipher":      "2022-blake3-aes-256-gcm",
+				"password":    ss2022Key32,
 				"plugin":      "v2ray-plugin",
 				"plugin_mode": "websocket",
 				"plugin_host": "v2p.example.com",
@@ -862,7 +828,7 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 					"tls":  "true",
 				},
 			},
-			secretStrings: []string{ssPass},
+			secretStrings: []string{ss2022Key32},
 			mutatableKeys: []string{"plugin_opts"},
 		},
 		{
@@ -871,8 +837,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			params: map[string]any{
 				"protocol":        "shadowsocks",
 				"port":            uint32(25409),
-				"cipher":          "aes-256-gcm",
-				"password":        ssPass,
+				"cipher":          "2022-blake3-aes-256-gcm",
+				"password":        ss2022Key32,
 				"plugin":          "shadow-tls",
 				"plugin_host":     "stls.example.com",
 				"plugin_password": stlsPluginPass,
@@ -886,12 +852,11 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			wantExtKeys: map[string]any{
 				"plugin": "shadow-tls",
 				"plugin_opts": map[string]string{
-					"host":     "stls.example.com",
-					"password": stlsPluginPass,
-					"version":  "3",
+					"host":    "stls.example.com",
+					"version": "3",
 				},
 			},
-			secretStrings: []string{ssPass, stlsPluginPass},
+			secretStrings: []string{ss2022Key32, stlsPluginPass},
 			mutatableKeys: []string{"plugin_opts"},
 		},
 		{
@@ -900,8 +865,8 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			params: map[string]any{
 				"protocol":     "shadowsocks",
 				"port":         uint32(25410),
-				"cipher":       "aes-256-gcm",
-				"password":     ssPass,
+				"cipher":       "2022-blake3-aes-256-gcm",
+				"password":     ss2022Key32,
 				"inbound_type": "chain",
 				"chain_uri":    chainURI,
 			},
@@ -913,7 +878,7 @@ func TestMihomoInboundDetail_FastAddMatrix(t *testing.T) {
 			wantRemark:        "MihomoChain",
 			wantChainProtocol: "socks5",
 			wantChainTarget:   "127.0.0.1:1080",
-			secretStrings:     []string{ssPass},
+			secretStrings:     []string{ss2022Key32},
 			chainSecrets:      []string{chainURI, chainUser, chainPass},
 		},
 
@@ -1220,7 +1185,7 @@ func TestMihomoInboundDetail_LegacySharedCredAndFromNative(t *testing.T) {
 	const (
 		legacyUUID = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
 		trojanPass = "legacy-trojan-secret"
-		ssPass     = "legacy-ss-secret"
+		ssPass     = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
 	)
 
 	cases := []mihomoMatrixCase{
@@ -1281,7 +1246,7 @@ func TestMihomoInboundDetail_LegacySharedCredAndFromNative(t *testing.T) {
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     26104,
-				"cipher":   "aes-256-gcm",
+				"cipher":   "2022-blake3-aes-256-gcm",
 				"password": ssPass,
 			},
 			wantProtocol:    contracts.ProtocolShadowsocks,
@@ -1289,7 +1254,7 @@ func TestMihomoInboundDetail_LegacySharedCredAndFromNative(t *testing.T) {
 			wantTransport:   contracts.TransportTCP,
 			wantSecurity:    contracts.SecurityNone,
 			wantInboundType: contracts.InboundTypeDirect,
-			wantExtKeys:     map[string]any{"legacy_shared_cred": true, "cipher": "aes-256-gcm"},
+			wantExtKeys:     map[string]any{"legacy_shared_cred": true, "cipher": "2022-blake3-aes-256-gcm"},
 			secretStrings:   []string{ssPass},
 		},
 	}

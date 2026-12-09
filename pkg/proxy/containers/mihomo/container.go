@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +112,7 @@ var (
 	_ container.ChainCapable        = (*MihomoContainer)(nil)
 	_ container.InboundGroupUpdater = (*MihomoContainer)(nil)
 	_ container.InboundMetaProvider = (*MihomoContainer)(nil)
+	_ container.StateProvider       = (*MihomoContainer)(nil)
 )
 
 // MihomoOption configures optional dependencies at construction time.
@@ -283,7 +285,7 @@ func NewMihomoContainer(cfg MihomoConfig, opts ...MihomoOption) (*MihomoContaine
 		if err != nil {
 			return nil, fmt.Errorf("mihomo: init updater: %w", err)
 		}
-		updater.SetProcessController(c)
+		updater.SetProcessController(&mihomoProcessController{c: c})
 		c.updater = updater
 	}
 
@@ -516,6 +518,40 @@ func (c *MihomoContainer) Version() string {
 	return c.cachedVersion
 }
 
+type mihomoProcessController struct {
+	c *MihomoContainer
+}
+
+func (p *mihomoProcessController) Start() error { return p.c.Start() }
+func (p *mihomoProcessController) Stop() error  { return p.c.Stop() }
+func (p *mihomoProcessController) IsRunning() bool {
+	return p.c.BaseContainer.State() != container.ContainerStateStopped
+}
+func (p *mihomoProcessController) WaitReady(ctx context.Context) error {
+	return p.c.WaitReady(ctx)
+}
+
+func (c *MihomoContainer) isProcessRunning() bool {
+	c.mu.RLock()
+	runner := c.runner
+	c.mu.RUnlock()
+	return runner != nil && runner.IsRunning()
+}
+
+// IsRunning reports true only when both BaseContainer and the child mihomo process are running.
+func (c *MihomoContainer) IsRunning() bool {
+	return c.BaseContainer.IsRunning() && c.isProcessRunning()
+}
+
+// State reports the container lifecycle state reconciled with actual process liveness.
+func (c *MihomoContainer) State() container.ContainerState {
+	st := c.BaseContainer.State()
+	if st == container.ContainerStateRunning && !c.isProcessRunning() {
+		return container.ContainerStateStopped
+	}
+	return st
+}
+
 // WaitReady satisfies the Updater's ProcessController interface. Stage 10a
 // A2-3: after the updater's Start() succeeds we still need positive evidence
 // the new binary is actually serving — a binary that crashes on startup
@@ -555,6 +591,9 @@ func (c *MihomoContainer) WaitReady(ctx context.Context) error {
 func (c *MihomoContainer) Update(ctx context.Context, req container.UpdateRequest) (*container.UpdateResult, error) {
 	if c.updater == nil {
 		return nil, container.ErrNotSupported
+	}
+	if strings.TrimSpace(req.TargetTag) == "" && strings.TrimSpace(c.cfg.ReleaseTag) != "" {
+		req.TargetTag = c.cfg.ReleaseTag
 	}
 	// Capture the pre-update runtime version (the GET /version string) so the
 	// result carries a complete before/after for callers displaying update
@@ -636,6 +675,17 @@ func (c *MihomoContainer) FastAddInbound(tag string, params map[string]any) erro
 		return fmt.Errorf("mihomo: params must not be nil")
 	}
 
+	committed := false
+	var claimed uint32
+	defer func() {
+		if !committed {
+			if claimed != 0 {
+				container.ReleaseInboundPort(c.portClaimer, claimed)
+			}
+			c.cleanupUncommittedCertFiles(params)
+		}
+	}()
+
 	meta, listen, listenAddr, err := c.parseFastAddMetadata(tag, params)
 	if err != nil {
 		return err
@@ -645,16 +695,6 @@ func (c *MihomoContainer) FastAddInbound(tag string, params map[string]any) erro
 	if err != nil {
 		return err
 	}
-	// The claim is provisional until the inbound is committed. Every early
-	// return below (build error, duplicate tag, persist failure, REST
-	// rejection) must give the port back, or a failed add leaks it for the
-	// lifetime of the process.
-	committed := false
-	defer func() {
-		if !committed {
-			container.ReleaseInboundPort(c.portClaimer, claimed)
-		}
-	}()
 
 	if meta.InboundType == contracts.InboundTypeChain {
 		resolved["listen"] = "127.0.0.1"
@@ -692,6 +732,80 @@ func (c *MihomoContainer) FastAddInbound(tag string, params map[string]any) erro
 	// periodic reconcile loop converges further drift. Matches xray.
 	c.reconcileUsersForInbound(tag)
 	return nil
+}
+
+// cleanupUncommittedCertFiles removes newly generated "pem"/"self_signed"
+// cert/key files inside CertScratchDir when FastAddInbound rolls back, while
+// preserving caller-supplied certs and files still referenced by surviving inbounds.
+func (c *MihomoContainer) cleanupUncommittedCertFiles(params map[string]any) {
+	scratchDir := strings.TrimSpace(c.CertScratchDir())
+	if scratchDir == "" {
+		return
+	}
+	certSource, _ := optionalParamString(params, "cert_source")
+	if !shouldCleanupCertSource(strings.ToLower(strings.TrimSpace(certSource))) {
+		return
+	}
+	certFile, _ := optionalParamString(params, "cert_file")
+	keyFile, _ := optionalParamString(params, "key_file")
+	candidates := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	for _, raw := range []string{certFile, keyFile} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || !isPathWithinDir(scratchDir, raw) {
+			continue
+		}
+		clean := filepath.Clean(raw)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		candidates = append(candidates, clean)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	stillReferenced := make(map[string]struct{})
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+	for _, other := range c.inbounds {
+		for _, f := range other.cleanupCertFiles() {
+			if f = strings.TrimSpace(f); f != "" {
+				stillReferenced[filepath.Clean(f)] = struct{}{}
+			}
+		}
+	}
+
+	for _, p := range candidates {
+		if _, shared := stillReferenced[p]; shared {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			log.Warnf("mihomo: cleanup rollback cert file %q: %v", p, err)
+		}
+	}
+}
+
+func isPathWithinDir(baseDir, target string) bool {
+	baseDir = strings.TrimSpace(baseDir)
+	target = strings.TrimSpace(target)
+	if baseDir == "" || target == "" {
+		return false
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (c *MihomoContainer) parseFastAddMetadata(tag string, params map[string]any) (contracts.InboundMeta, string, string, error) {
@@ -1392,13 +1506,16 @@ func (c *MihomoContainer) syncUserToInbound(username string, user *contracts.Use
 		return
 	}
 	for _, inb := range c.snapshotInbounds() {
+		inb.userSyncMu.Lock()
+		if inb.removed.Load() {
+			inb.userSyncMu.Unlock()
+			continue
+		}
 		if c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 			if _, err := inb.AddUser(username, user); err != nil {
 				log.Warn("mihomo: add user to inbound failed",
 					"user", username, "inbound", inb.Tag(), "err", err)
-				continue
-			}
-			if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
+			} else if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 				_ = inb.RemoveUser(username)
 			}
 		} else {
@@ -1407,6 +1524,7 @@ func (c *MihomoContainer) syncUserToInbound(username string, user *contracts.Use
 					"user", username, "inbound", inb.Tag(), "err", err)
 			}
 		}
+		inb.userSyncMu.Unlock()
 	}
 }
 
@@ -1415,10 +1533,12 @@ func (c *MihomoContainer) syncUserToInbound(username string, user *contracts.Use
 // were never added.
 func (c *MihomoContainer) removeUserFromInbounds(username string) {
 	for _, inb := range c.snapshotInbounds() {
+		inb.userSyncMu.Lock()
 		if err := inb.RemoveUser(username); err != nil {
 			log.Warn("mihomo: remove user from inbound failed",
 				"user", username, "inbound", inb.Tag(), "err", err)
 		}
+		inb.userSyncMu.Unlock()
 	}
 }
 
@@ -1483,6 +1603,11 @@ func indexUsersByName(users []*contracts.User) map[string]*contracts.User {
 }
 
 func (c *MihomoContainer) reconcileInboundUsers(inb *MihomoInbound, users []*contracts.User, active map[string]*contracts.User) {
+	inb.userSyncMu.Lock()
+	defer inb.userSyncMu.Unlock()
+	if inb.removed.Load() {
+		return
+	}
 	inboundGroups := inb.GetGroups()
 	for _, username := range inb.listAddedUsers() {
 		user, ok := active[username]

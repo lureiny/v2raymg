@@ -32,7 +32,7 @@ type OutboundSpec struct {
 	TLS            bool     `json:"tls,omitempty"`
 	SNI            string   `json:"sni,omitempty"`
 	ALPN           []string `json:"alpn,omitempty"`
-	Fingerprint    string   `json:"fingerprint,omitempty"` // uTLS fp or cert-pin hpkp
+	Fingerprint    string   `json:"fingerprint,omitempty"` // uTLS fingerprint (fp/fingerprint)
 	SkipCertVerify bool     `json:"skip_cert_verify,omitempty"`
 
 	// Reality parameters.

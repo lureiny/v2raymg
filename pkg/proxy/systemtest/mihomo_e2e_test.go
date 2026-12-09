@@ -105,8 +105,8 @@ func e2eCases() []e2eCase {
 			Protocol: "shadowsocks",
 			serverParams: func(port int) map[string]any {
 				return map[string]any{
-					"password": "ss-e2e-" + randHex(16),
-					"cipher":   "aes-256-gcm",
+					"password": randBase64Key(32),
+					"cipher":   "2022-blake3-aes-256-gcm",
 					"port":     port,
 				}
 			},

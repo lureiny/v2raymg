@@ -1,6 +1,7 @@
 package protocolparams
 
 import (
+	"encoding/base64"
 	"errors"
 	"testing"
 
@@ -66,8 +67,8 @@ func TestParseAllContractsProtocolsHaveBranch(t *testing.T) {
 				KeyProtocol: string(proto),
 				KeyPort:     uint32(1080),
 				KeyUUID:     "00112233-4455-6677-8899-aabbccddeeff",
-				KeyPassword: "p",
-				KeyCipher:   "aes-256-gcm",
+				KeyPassword: base64.StdEncoding.EncodeToString(make([]byte, 32)),
+				KeyCipher:   "2022-blake3-aes-256-gcm",
 			}
 			_, err := Parse(raw)
 			if errors.Is(err, ErrProtocolNotSupported) {

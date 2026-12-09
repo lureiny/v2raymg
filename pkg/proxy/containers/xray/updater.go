@@ -10,10 +10,31 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools"
 )
+
+func xrayAssetNameForArch(arch string) (string, error) {
+	switch arch {
+	case "amd64":
+		return "Xray-linux-64.zip", nil
+	case "arm64":
+		return "Xray-linux-arm64-v8a.zip", nil
+	default:
+		return "", fmt.Errorf("xray: unsupported architecture %q", arch)
+	}
+}
+
+func defaultXrayAssetName() string {
+	asset, err := xrayAssetNameForArch(runtime.GOARCH)
+	if err != nil {
+		return "Xray-linux-64.zip"
+	}
+	return asset
+}
 
 // ErrUpdateFailed is the main error for update failures.
 type ErrUpdateFailed struct {
@@ -85,7 +106,11 @@ func NewUpdater(cfg UpdaterConfig) (*Updater, error) {
 		cfg.Repo = "Xray-core"
 	}
 	if cfg.AssetName == "" {
-		cfg.AssetName = "Xray-linux-64.zip"
+		asset, err := xrayAssetNameForArch(runtime.GOARCH)
+		if err != nil {
+			return nil, err
+		}
+		cfg.AssetName = asset
 	}
 	if cfg.DownloadDir == "" {
 		cfg.DownloadDir = "/tmp"
@@ -180,16 +205,20 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 	// Step 6: Restart based on policy (if running)
 	restarted := false
 	if req.RestartPolicy != container.RestartPolicyNever && u.processCtrl != nil {
-		if u.processCtrl.IsRunning() {
+		wasRunning := u.processCtrl.IsRunning()
+		if wasRunning {
 			if err := u.processCtrl.Stop(); err != nil {
-				// Stop failed, try to rollback
-				u.swapper.Rollback(u.config.BinaryPath, backupPath)
+				// Stop failed, rollback binary and restart old process if needed
+				_ = u.swapper.Rollback(u.config.BinaryPath, backupPath)
 				return result, &ErrUpdateFailed{Stage: "restart", Cause: err, Wrapped: ErrRestartFailed}
 			}
 		}
 		if err := u.processCtrl.Start(); err != nil {
-			// Start failed, rollback
-			u.swapper.Rollback(u.config.BinaryPath, backupPath)
+			// Start failed, rollback and restart old binary if it was running
+			_ = u.swapper.Rollback(u.config.BinaryPath, backupPath)
+			if wasRunning {
+				_ = u.processCtrl.Start()
+			}
 			return result, &ErrUpdateFailed{Stage: "restart", Cause: err, Wrapped: ErrRestartFailed}
 		}
 		restarted = true
@@ -197,12 +226,41 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 		if restoreCtx == nil {
 			restoreCtx = context.Background()
 		}
+
+		rollbackRestartOld := func() {
+			if u.processCtrl.IsRunning() {
+				_ = u.processCtrl.Stop()
+			}
+			if rbErr := u.swapper.Rollback(u.config.BinaryPath, backupPath); rbErr != nil {
+				log.Error("[Xray Updater] failed to rollback binary", "err", rbErr)
+				return
+			}
+			if wasRunning {
+				if startErr := u.processCtrl.Start(); startErr != nil {
+					log.Error("[Xray Updater] failed to restart old binary after rollback", "err", startErr)
+				} else if waiter, ok := u.processCtrl.(interface {
+					WaitForAPIReady(ctx context.Context) error
+				}); ok {
+					rbCtx, rbCancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer rbCancel()
+					if readyErr := waiter.WaitForAPIReady(rbCtx); readyErr == nil {
+						if restorer, ok := u.processCtrl.(interface {
+							Restore(ctx context.Context) error
+						}); ok {
+							_ = restorer.Restore(rbCtx)
+						}
+					}
+				}
+			}
+		}
+
 		if waiter, ok := u.processCtrl.(interface {
 			WaitForAPIReady(ctx context.Context) error
 		}); ok {
 			if err := waiter.WaitForAPIReady(restoreCtx); err != nil {
 				log.Error("[Xray Updater] xray gRPC API not ready after restart", "err", err)
 				result.Restarted = restarted
+				rollbackRestartOld()
 				return result, &ErrUpdateFailed{Stage: "restore", Cause: err}
 			}
 		}
@@ -212,9 +270,13 @@ func (u *Updater) Update(ctx context.Context, req container.UpdateRequest) (*con
 			if err := restorer.Restore(restoreCtx); err != nil {
 				log.Error("[Xray Updater] failed to restore inbounds after restart", "err", err)
 				result.Restarted = restarted
+				rollbackRestartOld()
 				return result, &ErrUpdateFailed{Stage: "restore", Cause: err}
 			}
 		}
+	}
+	if backupPath != "" {
+		_ = os.Remove(backupPath)
 	}
 
 	result.Restarted = restarted

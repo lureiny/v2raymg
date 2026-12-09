@@ -43,14 +43,57 @@ func TestFromParams_Shadowsocks(t *testing.T) {
 	inb, err := FromParams("ss-a", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     10003,
-		"password": "pw",
-		"cipher":   "aes-128-gcm",
+		"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+		"cipher":   "2022-blake3-aes-128-gcm",
 	})
 	if err != nil {
 		t.Fatalf("FromParams: %v", err)
 	}
-	if inb.SharedCred.Password != "pw" || inb.SharedCred.Cipher != "aes-128-gcm" {
+	if inb.SharedCred.Password != "MTIzNDU2Nzg5MDEyMzQ1Ng==" || inb.SharedCred.Cipher != "2022-blake3-aes-128-gcm" {
 		t.Errorf("unexpected cred: %+v", inb.SharedCred)
+	}
+}
+
+func TestFastAddBuildInbound_NormalizesSSAlias(t *testing.T) {
+	for _, rawProto := range []string{"ss", "SS"} {
+		t.Run(rawProto, func(t *testing.T) {
+			inb, err := fastAddBuildInbound("ss-alias", map[string]any{
+				"protocol": rawProto,
+				"port":     uint32(10004),
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+				"cipher":   "2022-blake3-aes-128-gcm",
+			})
+			if err != nil {
+				t.Fatalf("fastAddBuildInbound(%q): %v", rawProto, err)
+			}
+			if inb.Protocol() != contracts.ProtocolShadowsocks || inb.ProtocolParams == nil || inb.ProtocolParams.SS == nil {
+				t.Fatalf("unexpected inbound from ss alias: proto=%q pp=%+v", inb.Protocol(), inb.ProtocolParams)
+			}
+		})
+	}
+}
+
+func TestFromParams_RejectsClassicSS(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cipher string
+		pw     string
+	}{
+		{"aes-128-gcm", "aes-128-gcm", "MTIzNDU2Nzg5MDEyMzQ1Ng=="},
+		{"aes-256-gcm", "aes-256-gcm", "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="},
+		{"chacha20-ietf-poly1305", "chacha20-ietf-poly1305", "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="},
+		{"short-key-2022-256", "2022-blake3-aes-256-gcm", "MTIzNDU2Nzg5MDEyMzQ1Ng=="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := FromParams("ss-bad", map[string]any{
+				"protocol": "shadowsocks",
+				"port":     10003,
+				"password": tc.pw,
+				"cipher":   tc.cipher,
+			}); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
 	}
 }
 

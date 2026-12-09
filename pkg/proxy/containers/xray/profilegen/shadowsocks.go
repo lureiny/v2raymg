@@ -14,8 +14,8 @@ import (
 // Supported Shadowsocks methods
 const (
 	// 2022 methods (recommended)
-	Method2022Blake3Aes256Gcm     = "2022-blake3-aes-256-gcm"
-	Method2022Blake3Aes128Gcm     = "2022-blake3-aes-128-gcm"
+	Method2022Blake3Aes256Gcm        = "2022-blake3-aes-256-gcm"
+	Method2022Blake3Aes128Gcm        = "2022-blake3-aes-128-gcm"
 	Method2022Blake3ChaCha20Poly1305 = "2022-blake3-chacha20-poly1305"
 
 	// Legacy methods (for compatibility)
@@ -71,6 +71,12 @@ type GenerateShadowsocksParams struct {
 
 	// WSPath is the WebSocket path. Only used when Transport is "ws".
 	WSPath string
+
+	// CertFile is the path to the TLS certificate file (used when Security is "tls").
+	CertFile string
+
+	// KeyFile is the path to the TLS private key file (used when Security is "tls").
+	KeyFile string
 }
 
 // Validate checks required parameters.
@@ -94,14 +100,18 @@ func (p *GenerateShadowsocksParams) Validate() error {
 		return fmt.Errorf("port %d out of range [100, 65535]", p.Port)
 	}
 
-	// Validate method if specified
+	// Enforce SS-2022-only methods.
 	if p.Method != "" && !isValidShadowsocksMethod(p.Method) {
-		return fmt.Errorf("invalid encryption method: %s", p.Method)
+		return fmt.Errorf("invalid encryption method %q: shadowsocks inbound is SS-2022-only (supported: 2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm, 2022-blake3-chacha20-poly1305)", p.Method)
 	}
 
-	// Validate 2022 password if provided
-	if p.Password != "" && is2022Method(p.Method) {
-		if err := validate2022Password(p.Method, p.Password); err != nil {
+	// Validate 2022 password if provided.
+	effectiveMethod := p.Method
+	if effectiveMethod == "" {
+		effectiveMethod = DefaultShadowsocksMethod
+	}
+	if p.Password != "" {
+		if err := validate2022Password(effectiveMethod, p.Password); err != nil {
 			return err
 		}
 	}
@@ -109,20 +119,13 @@ func (p *GenerateShadowsocksParams) Validate() error {
 	return nil
 }
 
-// isValidShadowsocksMethod checks if the given method is a valid Shadowsocks encryption method.
+// isValidShadowsocksMethod checks if the given method is a supported SS-2022 cipher.
 func isValidShadowsocksMethod(method string) bool {
 	switch method {
 	case
 		Method2022Blake3Aes256Gcm,
 		Method2022Blake3Aes128Gcm,
-		Method2022Blake3ChaCha20Poly1305,
-		MethodAes256Gcm,
-		MethodAes128Gcm,
-		MethodChaCha20Poly1305,
-		MethodAes256Cfb,
-		MethodAes128Cfb,
-		MethodChaCha20Ietf,
-		MethodPlain:
+		Method2022Blake3ChaCha20Poly1305:
 		return true
 	}
 	return false
@@ -167,23 +170,14 @@ func is2022Method(method string) bool {
 	return len(method) >= 4 && method[:4] == "2022"
 }
 
-// generateRandomSSPassword generates a random Shadowsocks password.
-// For 2022 methods, we generate raw bytes of appropriate length and encode to base64 (no truncation).
-// For legacy methods, we generate a base64 string.
+// generateRandomSSPassword generates a random base64-encoded key for SS-2022 methods.
 func generateRandomSSPassword(method string) string {
-	// For 2022 methods, use raw bytes of correct length
-	if is2022Method(method) {
-		length := get2022KeyLength(method)
-		if length == 0 {
-			length = 32 // fallback
-		}
-		b := make([]byte, length)
-		rand.Read(b)
-		return base64.StdEncoding.EncodeToString(b) // full base64, no truncation
+	length := get2022KeyLength(method)
+	if length == 0 {
+		length = 32
 	}
-	// For legacy methods, generate a simpler password
-	b := make([]byte, 16)
-	rand.Read(b)
+	b := make([]byte, length)
+	_, _ = rand.Read(b)
 	return base64.StdEncoding.EncodeToString(b)
 }
 
@@ -269,6 +263,17 @@ func GenerateShadowsocksInboundSpec(p GenerateShadowsocksParams) (contracts.Inbo
 	// Add WebSocket path if transport is ws
 	if p.Transport == "ws" && p.WSPath != "" {
 		extensions["ws_path"] = p.WSPath
+	}
+
+	// Add TLS settings if security is tls
+	if p.Security == "tls" {
+		if p.Host != "" {
+			extensions["server_name"] = p.Host
+		}
+		if p.CertFile != "" && p.KeyFile != "" {
+			extensions["cert_file"] = p.CertFile
+			extensions["key_file"] = p.KeyFile
+		}
 	}
 
 	// Add listen address if not default

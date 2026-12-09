@@ -1,7 +1,9 @@
 package params
 
 import (
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,58 +61,129 @@ func TestFillDefaults_Shadowsocks_DefaultsPasswordAndCipher(t *testing.T) {
 	if p["cipher"] != "2022-blake3-aes-256-gcm" {
 		t.Fatalf("cipher default mismatch: got %v", p["cipher"])
 	}
+	if p["method"] != "2022-blake3-aes-256-gcm" {
+		t.Fatalf("method alias default mismatch: got %v", p["method"])
+	}
 }
 
 func TestFillDefaults_Shadowsocks_2022CipherProducesBase64Password(t *testing.T) {
 	// SIP022 ciphers require a raw-key-material password encoded as standard
 	// base64; a hex string is NOT a valid key for these ciphers.
-	for _, cipher := range []string{
-		"2022-blake3-aes-256-gcm",
-		"2022-blake3-aes-128-gcm",
+	for _, tc := range []struct {
+		cipher  string
+		wantLen int
+	}{
+		{"2022-blake3-aes-256-gcm", 32},
+		{"2022-blake3-aes-128-gcm", 16},
+		{"2022-blake3-chacha20-poly1305", 32},
 	} {
-		t.Run(cipher, func(t *testing.T) {
-			p := map[string]any{"cipher": cipher}
+		t.Run(tc.cipher, func(t *testing.T) {
+			p := map[string]any{"cipher": tc.cipher}
 			if err := FillDefaults(p, "shadowsocks", nil, ""); err != nil {
 				t.Fatalf("FillDefaults: %v", err)
 			}
+			if p["method"] != tc.cipher {
+				t.Fatalf("method alias mismatch: got %v want %s", p["method"], tc.cipher)
+			}
 			pw, _ := p["password"].(string)
 			if pw == "" {
-				t.Fatalf("password not filled for %s", cipher)
+				t.Fatalf("password not filled for %s", tc.cipher)
 			}
 			raw, err := base64.StdEncoding.DecodeString(pw)
 			if err != nil {
-				t.Fatalf("cipher %s: generated password %q is not valid standard base64: %v", cipher, pw, err)
+				t.Fatalf("cipher %s: generated password %q is not valid standard base64: %v", tc.cipher, pw, err)
 			}
-			want := 32
-			if strings.Contains(cipher, "128") {
-				want = 16
-			}
-			if len(raw) != want {
-				t.Fatalf("cipher %s: decoded key length = %d, want %d", cipher, len(raw), want)
+			if len(raw) != tc.wantLen {
+				t.Fatalf("cipher %s: decoded key length = %d, want %d", tc.cipher, len(raw), tc.wantLen)
 			}
 		})
 	}
 }
 
-func TestFillDefaults_Shadowsocks_ClassicCipherKeepsHexPassword(t *testing.T) {
-	// Non-2022 ciphers use a hex string (legacy behaviour preserved).
-	p := map[string]any{"cipher": "aes-256-gcm"}
-	if err := FillDefaults(p, "shadowsocks", nil, ""); err != nil {
-		t.Fatalf("FillDefaults: %v", err)
+func TestFillDefaults_Shadowsocks_RejectsClassicCiphers(t *testing.T) {
+	for _, classic := range []string{
+		"aes-256-gcm",
+		"aes-128-gcm",
+		"chacha20-ietf-poly1305",
+		"xchacha20-ietf-poly1305",
+		"plain",
+	} {
+		t.Run(classic, func(t *testing.T) {
+			p := map[string]any{"cipher": classic}
+			err := FillDefaults(p, "shadowsocks", nil, "")
+			if err == nil {
+				t.Fatalf("expected classic cipher %q to be rejected", classic)
+			}
+			if !strings.Contains(err.Error(), "SS-2022-only") {
+				t.Fatalf("error should mention SS-2022-only, got: %v", err)
+			}
+		})
 	}
-	pw, _ := p["password"].(string)
-	if pw == "" {
-		t.Fatalf("password not filled")
-	}
-	// A 16-byte hex password is 32 characters, all hex digits.
-	if len(pw) != 32 {
-		t.Fatalf("expected 32-char hex password for aes-256-gcm, got %q (len %d)", pw, len(pw))
-	}
-	for _, c := range pw {
-		if !strings.ContainsRune("0123456789abcdef", c) {
-			t.Fatalf("non-hex character %q in password %q", c, pw)
+}
+
+func TestFillDefaults_Shadowsocks_MethodCipherAliasesAndKeyValidation(t *testing.T) {
+	t.Run("method alias populates cipher and 16B key", func(t *testing.T) {
+		p := map[string]any{"method": "2022-blake3-aes-128-gcm"}
+		if err := FillDefaults(p, "shadowsocks", nil, ""); err != nil {
+			t.Fatalf("FillDefaults: %v", err)
 		}
-	}
+		if p["cipher"] != "2022-blake3-aes-128-gcm" || p["method"] != "2022-blake3-aes-128-gcm" {
+			t.Fatalf("alias sync mismatch: cipher=%v method=%v", p["cipher"], p["method"])
+		}
+		pw, _ := p["password"].(string)
+		raw, err := base64.StdEncoding.DecodeString(pw)
+		if err != nil || len(raw) != 16 {
+			t.Fatalf("expected 16B base64 password, got %q (len=%d, err=%v)", pw, len(raw), err)
+		}
+	})
+
+	t.Run("conflicting cipher and method rejected without overwriting", func(t *testing.T) {
+		p := map[string]any{
+			"cipher": "2022-blake3-aes-128-gcm",
+			"method": "2022-blake3-aes-256-gcm",
+		}
+		err := FillDefaults(p, "shadowsocks", nil, "")
+		if err == nil || !strings.Contains(err.Error(), "conflicting") {
+			t.Fatalf("expected conflicting alias error, got: %v", err)
+		}
+		if p["cipher"] != "2022-blake3-aes-128-gcm" || p["method"] != "2022-blake3-aes-256-gcm" {
+			t.Fatalf("caller values must not be overwritten: %+v", p)
+		}
+	})
+
+	t.Run("valid caller-supplied SS-2022 key preserved", func(t *testing.T) {
+		key32 := base64.StdEncoding.EncodeToString(make([]byte, 32))
+		p := map[string]any{
+			"cipher":   "2022-blake3-chacha20-poly1305",
+			"password": key32,
+		}
+		if err := FillDefaults(p, "shadowsocks", nil, ""); err != nil {
+			t.Fatalf("FillDefaults: %v", err)
+		}
+		if p["password"] != key32 {
+			t.Fatalf("caller password overwritten: got %v want %v", p["password"], key32)
+		}
+	})
+
+	t.Run("invalid or wrong-length SS-2022 password rejected", func(t *testing.T) {
+		key16 := base64.StdEncoding.EncodeToString(make([]byte, 16))
+		for _, tc := range []struct {
+			name   string
+			cipher string
+			pw     string
+		}{
+			{"non-base64", "2022-blake3-aes-256-gcm", "not-base64!"},
+			{"too-short", "2022-blake3-aes-256-gcm", key16},
+			{"too-long-for-128", "2022-blake3-aes-128-gcm", base64.StdEncoding.EncodeToString(make([]byte, 32))},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				p := map[string]any{"cipher": tc.cipher, "password": tc.pw}
+				if err := FillDefaults(p, "shadowsocks", nil, ""); err == nil {
+					t.Fatalf("expected invalid SS-2022 key rejected for %s", tc.name)
+				}
+			})
+		}
+	})
 }
 
 func TestFillDefaults_Shadowsocks_SS_Alias(t *testing.T) {
@@ -491,5 +564,202 @@ func TestFillDefaults_AnyTLS_FillsPassword(t *testing.T) {
 func TestFillDefaults_AnyTLS_TLSRequired(t *testing.T) {
 	if err := FillDefaults(map[string]any{}, "anytls", nil, ""); err == nil {
 		t.Fatalf("anytls without cert source must error (needsTLS)")
+	}
+}
+
+// ---------- D4-1: self-signed path traversal & sanitization ----------
+
+func TestFillDefaults_SelfSigned_SanitizesMaliciousCommonNames(t *testing.T) {
+	cases := []struct {
+		name string
+		cn   string
+	}{
+		{"traversal", "../../../outside"},
+		{"backslash_traversal", `..\..\outside`},
+		{"wildcard", "*.example.com"},
+		{"slash_injection", "evil.com/sub\\path"},
+		{"spaces_and_nul", "bad name\x00.example"},
+		{"dots_only", "..."},
+	}
+
+	seenCertBases := make(map[string]string)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			scratchDir := t.TempDir()
+			p := map[string]any{
+				"self_signed": true,
+				"server_name": tc.cn,
+			}
+			if err := FillDefaults(p, "trojan", nil, scratchDir); err != nil {
+				t.Fatalf("FillDefaults(%q): %v", tc.cn, err)
+			}
+			cf, _ := p["cert_file"].(string)
+			kf, _ := p["key_file"].(string)
+			if cf == "" || kf == "" {
+				t.Fatalf("expected cert_file/key_file populated")
+			}
+			if p["certificateFile"] != cf || p["keyFile"] != kf {
+				t.Fatalf("aliases not synced: cf=%v/%v kf=%v/%v", cf, p["certificateFile"], kf, p["keyFile"])
+			}
+
+			// Assert files stay strictly inside scratchDir.
+			for _, f := range []string{cf, kf} {
+				if filepath.Dir(f) != filepath.Clean(scratchDir) {
+					t.Fatalf("file %q escaped scratchDir %q", f, scratchDir)
+				}
+				rel, err := filepath.Rel(filepath.Clean(scratchDir), f)
+				if err != nil || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+					t.Fatalf("filepath.Rel(%q, %q) = (%q, %v)", scratchDir, f, rel, err)
+				}
+				base := filepath.Base(f)
+				if strings.ContainsAny(base, `/\ *`+"\x00") || strings.Contains(base, "..") {
+					t.Fatalf("unsafe filename %q for CN %q", base, tc.cn)
+				}
+			}
+
+			// Verify original commonName is preserved inside X.509 cert metadata.
+			pemBytes, err := os.ReadFile(cf)
+			if err != nil {
+				t.Fatalf("read cert: %v", err)
+			}
+			block, _ := pem.Decode(pemBytes)
+			if block == nil {
+				t.Fatalf("invalid PEM in %s", cf)
+			}
+			cert, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("ParseCertificate: %v", err)
+			}
+			if cert.Subject.CommonName != tc.cn {
+				t.Errorf("X.509 CommonName = %q, want %q", cert.Subject.CommonName, tc.cn)
+			}
+
+			// Ensure scrubbed prefix differs across distinct malicious CNs.
+			base := filepath.Base(cf)
+			prefix := base[:strings.LastIndex(base[:len(base)-len("-cert.pem")], "-")]
+			if prev, dup := seenCertBases[prefix]; dup {
+				t.Errorf("scrubbed prefix %q collided between %q and %q", prefix, prev, tc.cn)
+			}
+			seenCertBases[prefix] = tc.cn
+		})
+	}
+}
+
+func TestFillDefaults_SelfSigned_ScrubbedWildcardsDoNotCollide(t *testing.T) {
+	a := sanitizeCertLabel("*.example.com")
+	b := sanitizeCertLabel("?.example.com")
+	c := sanitizeCertLabel("example.com")
+	if a == b || a == c || b == c {
+		t.Fatalf("labels should be distinct: a=%q b=%q c=%q", a, b, c)
+	}
+	if !strings.HasPrefix(a, "example.com-") || c != "example.com" {
+		t.Fatalf("unexpected labels: wildcard=%q plain=%q", a, c)
+	}
+}
+
+// ---------- D3-3 / D4-7: Cert aliases and non-TLS self-signed guard ----------
+
+func TestFillDefaults_CertFileAliases(t *testing.T) {
+	t.Run("certificateFile_keyFile_populates_snake_case", func(t *testing.T) {
+		dir := t.TempDir()
+		p := map[string]any{
+			"certificateFile": "/abs/cert.pem",
+			"keyFile":         "/abs/key.pem",
+			"self_signed":     true, // explicit paths must win without writing self-signed
+		}
+		if err := FillDefaults(p, "trojan", nil, dir); err != nil {
+			t.Fatalf("FillDefaults: %v", err)
+		}
+		if p["cert_file"] != "/abs/cert.pem" || p["key_file"] != "/abs/key.pem" {
+			t.Fatalf("snake_case aliases missing: %+v", p)
+		}
+		if p["cert_source"] != "file" {
+			t.Fatalf("cert_source = %v, want file", p["cert_source"])
+		}
+		entries, _ := os.ReadDir(dir)
+		if len(entries) != 0 {
+			t.Fatalf("expected no scratch files when explicit paths supplied, got %d", len(entries))
+		}
+	})
+
+	t.Run("cert_file_key_file_populates_camel_case", func(t *testing.T) {
+		p := map[string]any{
+			"cert_file": "/abs/cert.pem",
+			"key_file":  "/abs/key.pem",
+		}
+		if err := FillDefaults(p, "trojan", nil, ""); err != nil {
+			t.Fatalf("FillDefaults: %v", err)
+		}
+		if p["certificateFile"] != "/abs/cert.pem" || p["keyFile"] != "/abs/key.pem" {
+			t.Fatalf("camelCase aliases missing: %+v", p)
+		}
+	})
+
+	t.Run("conflicting_cert_aliases_rejected", func(t *testing.T) {
+		p := map[string]any{
+			"cert_file":       "/a/cert.pem",
+			"certificateFile": "/b/cert.pem",
+			"key_file":        "/a/key.pem",
+		}
+		err := FillDefaults(p, "trojan", nil, "")
+		if err == nil || !strings.Contains(err.Error(), "conflicting") {
+			t.Fatalf("expected conflicting error, got: %v", err)
+		}
+		if p["cert_file"] != "/a/cert.pem" || p["certificateFile"] != "/b/cert.pem" {
+			t.Fatalf("caller values must not be overwritten")
+		}
+	})
+}
+
+func TestFillDefaults_NonTLSSkipsSelfSignedGeneration(t *testing.T) {
+	cases := []struct {
+		name     string
+		protocol string
+		params   map[string]any
+	}{
+		{
+			name:     "shadowsocks_with_self_signed_and_tls",
+			protocol: "shadowsocks",
+			params:   map[string]any{"self_signed": true, "security": "tls"},
+		},
+		{
+			name:     "ss_with_self_signed",
+			protocol: "ss",
+			params:   map[string]any{"self_signed": true},
+		},
+		{
+			name:     "vless_security_none_with_self_signed",
+			protocol: "vless",
+			params:   map[string]any{"security": "none", "self_signed": true},
+		},
+		{
+			name:     "vless_security_reality_with_self_signed",
+			protocol: "vless",
+			params:   map[string]any{"security": "reality", "self_signed": true},
+		},
+		{
+			name:     "vmess_security_none_with_self_signed",
+			protocol: "vmess",
+			params:   map[string]any{"security": "none", "self_signed": true},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := FillDefaults(tc.params, tc.protocol, nil, dir); err != nil {
+				t.Fatalf("FillDefaults: %v", err)
+			}
+			if _, ok := tc.params["cert_file"]; ok {
+				t.Fatalf("non-TLS inbound should not get cert_file: %+v", tc.params)
+			}
+			if _, ok := tc.params["certificateFile"]; ok {
+				t.Fatalf("non-TLS inbound should not get certificateFile: %+v", tc.params)
+			}
+			entries, _ := os.ReadDir(dir)
+			if len(entries) != 0 {
+				t.Fatalf("stray self-signed files written for non-TLS inbound: %v", entries)
+			}
+		})
 	}
 }

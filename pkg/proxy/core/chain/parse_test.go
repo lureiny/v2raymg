@@ -115,8 +115,34 @@ func TestParseURI_AllProtocols(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseURI: %v", err)
 		}
-		if spec.Protocol != contracts.ProtocolAnyTLS || spec.Host != "2001:db8::1" || spec.Password != "apw" || spec.Fingerprint != "FINGERPRINT" || !spec.SkipCertVerify {
+		if spec.Protocol != contracts.ProtocolAnyTLS || spec.Host != "2001:db8::1" || spec.Password != "apw" || spec.PinSHA256 != "FINGERPRINT" || spec.Fingerprint != "" || !spec.SkipCertVerify {
 			t.Errorf("anytls mismatch: %+v", spec)
+		}
+	})
+
+	t.Run("anytls hpkp vs fp and fingerprint", func(t *testing.T) {
+		spec, err := ParseURI("anytls://apw@any.example.com:443?sni=any.example.com&hpkp=sha256%2Fabc&fp=chrome#AnyFP")
+		if err != nil {
+			t.Fatalf("ParseURI: %v", err)
+		}
+		if spec.PinSHA256 != "sha256/abc" || spec.Fingerprint != "chrome" {
+			t.Errorf("expected PinSHA256=sha256/abc Fingerprint=chrome, got %+v", spec)
+		}
+
+		spec2, err := ParseURI("anytls://apw@any.example.com:443?fingerprint=firefox#AnyFP2")
+		if err != nil {
+			t.Fatalf("ParseURI: %v", err)
+		}
+		if spec2.Fingerprint != "firefox" || spec2.PinSHA256 != "" {
+			t.Errorf("expected Fingerprint=firefox PinSHA256 empty, got %+v", spec2)
+		}
+
+		specHPKPChrome, err := ParseURI("anytls://apw@any.example.com:443?hpkp=chrome#AnyHPKP")
+		if err != nil {
+			t.Fatalf("ParseURI: %v", err)
+		}
+		if specHPKPChrome.PinSHA256 != "chrome" || specHPKPChrome.Fingerprint != "" {
+			t.Errorf("hpkp=chrome must NOT populate Fingerprint: %+v", specHPKPChrome)
 		}
 	})
 

@@ -5,6 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1200,4 +1204,414 @@ func TestHysteriaTerminalStartFailure_CleansAndBlocksForwardRulesUntilRecovery(t
 			t.Fatal("reconcileUsers must remain blocked after ticker-loop start failure")
 		}
 	})
+}
+
+func TestHysteriaAssetNameForArch(t *testing.T) {
+	if got, err := hysteriaAssetNameForArch("amd64"); err != nil || got != "hysteria-linux-amd64" {
+		t.Fatalf("amd64: got (%q, %v)", got, err)
+	}
+	if got, err := hysteriaAssetNameForArch("arm64"); err != nil || got != "hysteria-linux-arm64" {
+		t.Fatalf("arm64: got (%q, %v)", got, err)
+	}
+	if _, err := hysteriaAssetNameForArch("386"); err == nil {
+		t.Fatal("expected error for unsupported arch 386")
+	}
+}
+
+func TestHysteriaDecodeAndRestore_PreservesPersistedVersion(t *testing.T) {
+	dir := t.TempDir()
+	bin, _ := writeFakeHysteriaBinary(t, dir)
+	sm, err := store.NewStoreManager(filepath.Join(dir, "test.db"), migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	// Save a record reflecting an updated version app/v2.8.0.
+	savedInb := NewHysteriaInbound(
+		defaultInboundTag,
+		19444,
+		WithInboundConfiguredListen("127.0.0.1"),
+		WithInboundDomain("hy.example.com"),
+		WithInboundVersion("app/v2.8.0"),
+		WithInboundEnabled(true),
+	)
+	native, err := savedInb.ToNative()
+	if err != nil {
+		t.Fatalf("ToNative: %v", err)
+	}
+	if err := sm.InboundStore().Save(&store.InboundRecord{
+		Tag:           defaultInboundTag,
+		ContainerType: string(contracts.ContainerHysteria),
+		CertSource:    "none",
+		NativeJSON:    native,
+		InboundType:   string(contracts.InboundTypeDirect),
+	}); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	// Decode without explicit "version" -> Decode default must NOT clobber restored app/v2.8.0.
+	var cfg1 HysteriaConfig
+	if err := cfg1.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": filepath.Join(dir, "hy1.yaml"),
+	}); err != nil {
+		t.Fatalf("cfg1.Decode: %v", err)
+	}
+	hc1, err := NewHysteriaContainer(cfg1, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewHysteriaContainer 1: %v", err)
+	}
+	defer hc1.Close()
+	if err := hc1.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore 1: %v", err)
+	}
+	if got := hc1.Version(); got != "app/v2.8.0" {
+		t.Fatalf("Version() after Decode+Restore = %q, want persisted app/v2.8.0", got)
+	}
+
+	// Decode WITH explicit "version" -> explicit config must win.
+	var cfg2 HysteriaConfig
+	if err := cfg2.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": filepath.Join(dir, "hy2.yaml"),
+		"version":          "app/v2.9.0",
+	}); err != nil {
+		t.Fatalf("cfg2.Decode: %v", err)
+	}
+	hc2, err := NewHysteriaContainer(cfg2, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewHysteriaContainer 2: %v", err)
+	}
+	defer hc2.Close()
+	if err := hc2.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore 2: %v", err)
+	}
+	if got := hc2.Version(); got != "app/v2.9.0" {
+		t.Fatalf("Version() with explicit Decode = %q, want app/v2.9.0", got)
+	}
+}
+
+func TestHysteriaUpdate_ReadinessHTTPProbeAndRollbackAndRestartPolicyNever(t *testing.T) {
+	t.Run("readiness HTTP /traffic check fails on bad auth -> rolls back binary, version, and restarts old", func(t *testing.T) {
+		origTimeout := hysteriaUpdateReadyTimeout
+		hysteriaUpdateReadyTimeout = 250 * time.Millisecond
+		t.Cleanup(func() { hysteriaUpdateReadyTimeout = origTimeout })
+
+		dir := t.TempDir()
+		bin, pidFile := writeFakeHysteriaBinary(t, dir)
+		oldMarker := "#!/bin/sh\n# old-v1\necho $$ > " + pidFile + "\nexec sleep 60\n"
+		if err := os.WriteFile(bin, []byte(oldMarker), 0o755); err != nil {
+			t.Fatalf("write old binary: %v", err)
+		}
+
+		var gotAuth string
+		var authMu sync.Mutex
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/traffic" {
+				http.NotFound(w, r)
+				return
+			}
+			authMu.Lock()
+			gotAuth = r.Header.Get("Authorization")
+			authMu.Unlock()
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+		u, _ := url.Parse(srv.URL)
+		_, portStr, _ := net.SplitHostPort(u.Host)
+		statsPort, _ := strconv.Atoi(portStr)
+
+		cfg := newLifecycleTestConfig(dir, bin)
+		cfg.CertFile = filepath.Join(dir, "cert.pem")
+		cfg.KeyFile = filepath.Join(dir, "key.pem")
+		cfg.Version = "app/v2.6.0"
+		cfg.TrafficStatsPort = statsPort
+		cfg.TrafficStatsSecret = "expected-secret"
+
+		hc, err := NewHysteriaContainer(cfg)
+		if err != nil {
+			t.Fatalf("NewHysteriaContainer: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+		if err := hc.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		origPid := waitPidAlive(t, pidFile, 5*time.Second)
+
+		origDownload := downloadHysteriaBinary
+		t.Cleanup(func() { downloadHysteriaBinary = origDownload })
+		downloadHysteriaBinary = func(_ context.Context, _ string, destPath string) error {
+			return os.WriteFile(destPath, []byte("#!/bin/sh\n# new-v2\necho $$ > "+pidFile+"\nexec sleep 60\n"), 0o755)
+		}
+
+		_ = os.Remove(pidFile)
+		_, err = hc.Update(context.Background(), container.UpdateRequest{TargetTag: "app/v2.7.1"})
+		if err == nil {
+			t.Fatal("expected Update error when /traffic probe returns 401")
+		}
+
+		authMu.Lock()
+		seenAuth := gotAuth
+		authMu.Unlock()
+		if seenAuth != "expected-secret" {
+			t.Fatalf("/traffic Authorization header = %q, want expected-secret", seenAuth)
+		}
+
+		// Binary must be rolled back to oldMarker and old process restarted cleanly.
+		diskData, err := os.ReadFile(bin)
+		if err != nil || !strings.Contains(string(diskData), "old-v1") {
+			t.Fatalf("expected rolled back old binary on disk, err=%v content=%q", err, string(diskData))
+		}
+		if hc.Version() != "app/v2.6.0" {
+			t.Fatalf("Version() after rollback = %q, want app/v2.6.0", hc.Version())
+		}
+		restartedPid := waitPidAlive(t, pidFile, 5*time.Second)
+		if restartedPid == origPid {
+			t.Fatalf("expected old binary restarted with new PID, got same %d", restartedPid)
+		}
+		if !hc.IsRunning() {
+			t.Fatal("expected container running after old binary restart on rollback")
+		}
+	})
+
+	t.Run("readiness HTTP /traffic check succeeds and RestartPolicyNever skips restart", func(t *testing.T) {
+		dir := t.TempDir()
+		bin, pidFile := writeFakeHysteriaBinary(t, dir)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/traffic" && r.Header.Get("Authorization") == "tok-ok" {
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}))
+		defer srv.Close()
+		u, _ := url.Parse(srv.URL)
+		_, portStr, _ := net.SplitHostPort(u.Host)
+		statsPort, _ := strconv.Atoi(portStr)
+
+		cfg := newLifecycleTestConfig(dir, bin)
+		cfg.CertFile = filepath.Join(dir, "cert.pem")
+		cfg.KeyFile = filepath.Join(dir, "key.pem")
+		cfg.Version = "app/v2.6.0"
+		cfg.TrafficStatsPort = statsPort
+		cfg.TrafficStatsSecret = "tok-ok"
+
+		hc, err := NewHysteriaContainer(cfg)
+		if err != nil {
+			t.Fatalf("NewHysteriaContainer: %v", err)
+		}
+		defer func() { _ = hc.Stop(); hc.Close() }()
+		if err := hc.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitPidAlive(t, pidFile, 5*time.Second)
+
+		origDownload := downloadHysteriaBinary
+		t.Cleanup(func() { downloadHysteriaBinary = origDownload })
+		downloadHysteriaBinary = func(_ context.Context, version string, destPath string) error {
+			return os.WriteFile(destPath, []byte("#!/bin/sh\n# "+version+"\necho $$ > "+pidFile+"\nexec sleep 60\n"), 0o755)
+		}
+
+		_ = os.Remove(pidFile)
+		res, err := hc.Update(context.Background(), container.UpdateRequest{TargetTag: "app/v2.7.1"})
+		if err != nil {
+			t.Fatalf("Update failed: %v", err)
+		}
+		if !res.Restarted || res.ToVersion != "app/v2.7.1" {
+			t.Fatalf("unexpected UpdateResult: %+v", res)
+		}
+		pidAfterFirst := waitPidAlive(t, pidFile, 5*time.Second)
+
+		// Now test RestartPolicyNever: swaps on disk and updates version without restarting.
+		res2, err := hc.Update(context.Background(), container.UpdateRequest{
+			TargetTag:     "app/v2.7.2",
+			RestartPolicy: container.RestartPolicyNever,
+		})
+		if err != nil {
+			t.Fatalf("Update RestartPolicyNever failed: %v", err)
+		}
+		if res2.Restarted || hc.Version() != "app/v2.7.2" {
+			t.Fatalf("unexpected RestartPolicyNever result=%+v version=%q", res2, hc.Version())
+		}
+		curPid, ok := readPidFile(pidFile)
+		if !ok || curPid != pidAfterFirst || !processAlive(pidAfterFirst) {
+			t.Fatalf("RestartPolicyNever should not restart process: cur=%d prev=%d alive=%v", curPid, pidAfterFirst, processAlive(pidAfterFirst))
+		}
+		diskData, _ := os.ReadFile(bin)
+		if !strings.Contains(string(diskData), "app/v2.7.2") {
+			t.Fatalf("expected updated binary on disk, got %q", string(diskData))
+		}
+	})
+}
+
+func TestHysteriaConfig_Decode_NumericZeroPortDoesNotSetExplicitPort(t *testing.T) {
+	zeroValues := []struct {
+		name string
+		val  any
+	}{
+		{name: "int(0)", val: int(0)},
+		{name: "int64(0)", val: int64(0)},
+		{name: "uint64(0)", val: uint64(0)},
+		{name: "float64(0)", val: float64(0)},
+		{name: "json.Number(0)", val: json.Number("0")},
+	}
+	for _, tc := range zeroValues {
+		t.Run(tc.name, func(t *testing.T) {
+			// Also cover pre-populated non-zero Port before Decode.
+			cfg := HysteriaConfig{Port: 19443}
+			if err := cfg.Decode(map[string]any{"port": tc.val}); err != nil {
+				t.Fatalf("Decode(%s): %v", tc.name, err)
+			}
+			if cfg.isExplicitPort() {
+				t.Fatalf("port=%s must not mark explicitPort=true", tc.name)
+			}
+		})
+	}
+
+	var cfgPos HysteriaConfig
+	if err := cfgPos.Decode(map[string]any{"port": float64(8443)}); err != nil {
+		t.Fatalf("Decode positive float64 port: %v", err)
+	}
+	if !cfgPos.isExplicitPort() || cfgPos.Port != 8443 {
+		t.Fatalf("expected explicitPort=true and Port=8443, got explicit=%v Port=%d", cfgPos.isExplicitPort(), cfgPos.Port)
+	}
+}
+
+func TestHysteria_Update_PersistsVersionAcrossStartWhenDecodeOmittedVersion(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeHysteriaBinary(t, dir)
+	sm, _, _ := newHysteriaForwardTestDeps(t, 26300, 26350)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/traffic" && r.Header.Get("Authorization") == "tok-ver" {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	u, _ := url.Parse(srv.URL)
+	_, portStr, _ := net.SplitHostPort(u.Host)
+	statsPort, _ := strconv.Atoi(portStr)
+
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certPath, []byte("cert"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Decode intentionally omits "version" (as production config files commonly do).
+	var cfg HysteriaConfig
+	if err := cfg.Decode(map[string]any{
+		"binary_path":          bin,
+		"config_file_path":     filepath.Join(dir, "hysteria.yaml"),
+		"listen":               "127.0.0.1",
+		"port":                 float64(19450),
+		"host":                 "127.0.0.1",
+		"domain":               "test.local",
+		"cert_file":            certPath,
+		"key_file":             keyPath,
+		"traffic_stats_port":   statsPort,
+		"traffic_stats_secret": "tok-ver",
+	}); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if cfg.isExplicitVersion() {
+		t.Fatal("expected isExplicitVersion() == false when Decode omits version")
+	}
+	cfg.Version = "app/v2.6.0"
+
+	// Persist initial version app/v2.6.0 into store before creating runtime container from Decode.
+	seed, err := NewHysteriaContainer(cfg, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("seed NewHysteriaContainer: %v", err)
+	}
+	if err := seed.saveInboundConfig(); err != nil {
+		t.Fatalf("seed saveInboundConfig: %v", err)
+	}
+	seed.Close()
+
+	// Re-decode without "version" (so explicitVersion=false) and attach StoreManager.
+	var cfgNoVer HysteriaConfig
+	if err := cfgNoVer.Decode(map[string]any{
+		"binary_path":          bin,
+		"config_file_path":     filepath.Join(dir, "hysteria.yaml"),
+		"listen":               "127.0.0.1",
+		"port":                 float64(19450),
+		"host":                 "127.0.0.1",
+		"domain":               "test.local",
+		"cert_file":            certPath,
+		"key_file":             keyPath,
+		"traffic_stats_port":   statsPort,
+		"traffic_stats_secret": "tok-ver",
+	}); err != nil {
+		t.Fatalf("Decode cfgNoVer: %v", err)
+	}
+	hc, err := NewHysteriaContainer(cfgNoVer, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewHysteriaContainer: %v", err)
+	}
+	defer func() { _ = hc.Stop(); hc.Close() }()
+
+	if err := hc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitPidAlive(t, pidFile, 5*time.Second)
+	if hc.Version() != "app/v2.6.0" {
+		t.Fatalf("expected restored initial version app/v2.6.0, got %q", hc.Version())
+	}
+
+	origDownload := downloadHysteriaBinary
+	t.Cleanup(func() { downloadHysteriaBinary = origDownload })
+	downloadHysteriaBinary = func(_ context.Context, version string, destPath string) error {
+		return os.WriteFile(destPath, []byte("#!/bin/sh\n# "+version+"\necho $$ > "+pidFile+"\nexec sleep 60\n"), 0o755)
+	}
+
+	// Update to app/v2.7.5; Start() inside Update must NOT clobber targetVersion back to app/v2.6.0.
+	_ = os.Remove(pidFile)
+	res, err := hc.Update(context.Background(), container.UpdateRequest{TargetTag: "app/v2.7.5"})
+	if err != nil {
+		t.Fatalf("Update failed: %v", err)
+	}
+	if !res.Restarted || res.ToVersion != "app/v2.7.5" {
+		t.Fatalf("unexpected UpdateResult: %+v", res)
+	}
+	waitPidAlive(t, pidFile, 5*time.Second)
+	if hc.Version() != "app/v2.7.5" {
+		t.Fatalf("hc.Version() clobbered after Update+Start: got %q, want app/v2.7.5", hc.Version())
+	}
+
+	// A fresh container decoded without "version" starting against the same store must see app/v2.7.5.
+	_ = hc.Stop()
+	hc2, err := NewHysteriaContainer(cfgNoVer, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewHysteriaContainer hc2: %v", err)
+	}
+	defer func() { _ = hc2.Stop(); hc2.Close() }()
+	if err := hc2.Start(); err != nil {
+		t.Fatalf("hc2 Start: %v", err)
+	}
+	if hc2.Version() != "app/v2.7.5" {
+		t.Fatalf("expected restored version app/v2.7.5 on fresh container, got %q", hc2.Version())
+	}
+
+	// Rollback failure must revert both in-memory version and persisted store version back to app/v2.7.5.
+	origWait := waitHysteriaAfterUpdate
+	waitHysteriaAfterUpdate = func(context.Context, *HysteriaContainer) error {
+		return errors.New("readiness failed")
+	}
+	t.Cleanup(func() { waitHysteriaAfterUpdate = origWait })
+
+	if _, err := hc2.Update(context.Background(), container.UpdateRequest{TargetTag: "app/v2.8.0"}); err == nil {
+		t.Fatal("expected rollback error when readiness fails")
+	}
+	if hc2.Version() != "app/v2.7.5" {
+		t.Fatalf("expected rolled-back version app/v2.7.5, got %q", hc2.Version())
+	}
 }

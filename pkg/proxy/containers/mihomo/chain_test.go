@@ -86,7 +86,7 @@ func TestBuildConfig_ChainRoutingYAML(t *testing.T) {
 		InboundType:      contracts.InboundTypeChain,
 		ChainOutboundURI: "hy2://user:pass@home-b.ddns.example:28443?sni=bing.com&insecure=1&mport=20000-30000#HomeB",
 	})
-	chainA := NewMihomoInbound("a-chain", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "pw-a", Cipher: "aes-128-gcm"})
+	chainA := NewMihomoInbound("a-chain", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"})
 	chainA.SetMeta(contracts.InboundMeta{
 		InboundType:      contracts.InboundTypeChain,
 		ChainOutboundURI: "socks5://u:p@100.64.0.5:1080#HomeA",

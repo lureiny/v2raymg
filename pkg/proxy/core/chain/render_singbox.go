@@ -298,9 +298,9 @@ func renderSingboxShadowsocksWithShadowTLS(tag string, spec *OutboundSpec) ([]ma
 		ver = 3
 	}
 
-	sni := firstMapVal(spec.PluginOpts, "host")
+	sni := stripHostPort(firstMapVal(spec.PluginOpts, "host"))
 	if sni == "" {
-		sni = spec.SNI
+		sni = stripHostPort(spec.SNI)
 	}
 
 	tlsObj := map[string]any{
@@ -467,47 +467,15 @@ func renderSingboxHysteria2(tag string, spec *OutboundSpec) (map[string]any, err
 }
 
 func parseSingboxPortRanges(raw string) ([]string, error) {
-	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		token := strings.TrimSpace(part)
-		if token == "" {
-			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
-		}
-		sepIdx := strings.IndexAny(token, "-:")
-		if sepIdx < 0 {
-			p, err := parsePortUint16(token)
-			if err != nil {
-				return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
-			}
-			pStr := strconv.Itoa(p)
-			out = append(out, pStr+":"+pStr)
-			continue
-		}
-		left := strings.TrimSpace(token[:sepIdx])
-		right := strings.TrimSpace(token[sepIdx+1:])
-		if strings.ContainsAny(right, "-:") {
-			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
-		}
-		start, err := parsePortUint16(left)
-		if err != nil {
-			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
-		}
-		end, err := parsePortUint16(right)
-		if err != nil || start > end {
-			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
-		}
-		out = append(out, strconv.Itoa(start)+":"+strconv.Itoa(end))
+	ranges, err := parsePortRanges(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(ranges))
+	for _, r := range ranges {
+		out = append(out, strconv.FormatUint(uint64(r.start), 10)+":"+strconv.FormatUint(uint64(r.end), 10))
 	}
 	return out, nil
-}
-
-func parsePortUint16(s string) (int, error) {
-	p, err := strconv.Atoi(s)
-	if err != nil || p < 1 || p > 65535 {
-		return 0, fmt.Errorf("port out of range")
-	}
-	return p, nil
 }
 
 // normalizeSingboxSPKIPin validates that raw is a 32-byte base64-encoded SPKI
@@ -521,7 +489,7 @@ func normalizeSingboxSPKIPin(raw string) (string, error) {
 		s = strings.TrimSpace(s[len("sha256/"):])
 	}
 	if s == "" {
-		return "", fmt.Errorf("singbox hysteria2 requires non-empty base64 SPKI SHA-256 in tls.certificate_public_key_sha256")
+		return "", fmt.Errorf("singbox requires non-empty base64 SPKI SHA-256 in tls.certificate_public_key_sha256")
 	}
 	for _, enc := range []*base64.Encoding{
 		base64.StdEncoding,
@@ -536,7 +504,7 @@ func normalizeSingboxSPKIPin(raw string) (string, error) {
 			break
 		}
 	}
-	return "", fmt.Errorf("singbox hysteria2 only supports 32-byte base64 SPKI SHA-256 in tls.certificate_public_key_sha256 (hex/certificate pinSHA256 is unsupported; use mihomo container instead)")
+	return "", fmt.Errorf("singbox only supports 32-byte base64 SPKI SHA-256 in tls.certificate_public_key_sha256 (hex/certificate pinSHA256 is unsupported; use mihomo container instead)")
 }
 
 func renderSingboxTUIC(tag string, spec *OutboundSpec) (map[string]any, error) {
@@ -588,6 +556,13 @@ func renderSingboxAnyTLS(tag string, spec *OutboundSpec) (map[string]any, error)
 	}
 
 	tlsObj := newSingboxBaseTLS(spec)
+	if spec.PinSHA256 != "" {
+		pin, err := normalizeSingboxSPKIPin(spec.PinSHA256)
+		if err != nil {
+			return nil, err
+		}
+		tlsObj["certificate_public_key_sha256"] = pin
+	}
 	if spec.Fingerprint != "" {
 		if err := applySingboxUTLS(tlsObj, spec.Fingerprint); err != nil {
 			return nil, err

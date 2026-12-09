@@ -160,3 +160,61 @@ func TestParseAndValidate(t *testing.T) {
 		t.Error("expected local reserved port URI rejected")
 	}
 }
+
+func TestValidateSpec_Hysteria2MPortPolicy(t *testing.T) {
+	policy := AddressPolicy{
+		AllowLoopback: true,
+		LocalHosts:    []string{"203.0.113.10", "node1.example.com"},
+		ReservedPorts: map[uint32]struct{}{
+			8080:  {},
+			62789: {},
+		},
+		IsPortAllocated: func(p uint32) bool {
+			return p == 20001 || p == 20005
+		},
+	}
+
+	rejected := []struct {
+		name string
+		spec *OutboundSpec
+	}{
+		{"loopback single reserved mport", &OutboundSpec{Host: "127.0.0.1", Port: 7890, Ports: "62789"}},
+		{"loopback hyphen range hits allocated mport", &OutboundSpec{Host: "127.0.0.1", Port: 7890, Ports: "20000-20010"}},
+		{"loopback ipv6 colon range hits reserved mport", &OutboundSpec{Host: "::1", Port: 7890, Ports: "8000:8100"}},
+		{"localhost comma segments hit allocated mport", &OutboundSpec{Host: "localhost", Port: 7890, Ports: "443,20004-20006"}},
+		{"local ip hits reserved mport", &OutboundSpec{Host: "203.0.113.10", Port: 19999, Ports: "9000,62789"}},
+		{"local domain hits allocated mport", &OutboundSpec{Host: "NODE1.EXAMPLE.COM.", Port: 19999, Ports: "19990-20010"}},
+		{"inverted range on remote host", &OutboundSpec{Host: "8.8.8.8", Port: 443, Ports: "40000-20000"}},
+		{"port 0 in range on remote host", &OutboundSpec{Host: "8.8.8.8", Port: 443, Ports: "0-100"}},
+		{"port > 65535 on remote host", &OutboundSpec{Host: "8.8.8.8", Port: 443, Ports: "70000"}},
+		{"empty comma segment on remote host", &OutboundSpec{Host: "8.8.8.8", Port: 443, Ports: "443,,500"}},
+		{"whitespace-only mport", &OutboundSpec{Host: "8.8.8.8", Port: 443, Ports: "   "}},
+	}
+	for _, tc := range rejected {
+		t.Run("reject_"+tc.name, func(t *testing.T) {
+			if err := ValidateSpec(tc.spec, policy); err == nil {
+				t.Errorf("expected ValidateSpec(%+v) rejected, got nil", tc.spec)
+			}
+		})
+	}
+
+	allowed := []struct {
+		name string
+		spec *OutboundSpec
+	}{
+		{"local ip safe mport ranges", &OutboundSpec{Host: "203.0.113.10", Port: 19999, Ports: "30000-30010,30020:30030,30040"}},
+		{"loopback safe mport ranges", &OutboundSpec{Host: "127.0.0.1", Port: 7890, Ports: "20002-20004,20006"}},
+		{"remote ip overlaps local reserved/allocated", &OutboundSpec{Host: "8.8.8.8", Port: 443, Ports: "8080,20000-20010,62789"}},
+	}
+	for _, tc := range allowed {
+		t.Run("allow_"+tc.name, func(t *testing.T) {
+			if err := ValidateSpec(tc.spec, policy); err != nil {
+				t.Errorf("expected ValidateSpec(%+v) allowed, got %v", tc.spec, err)
+			}
+		})
+	}
+
+	if _, err := ParseAndValidate("hy2://u:p@127.0.0.1:7890?mport=20000-20010", policy); err == nil {
+		t.Error("expected ParseAndValidate to reject loopback ?mport overlapping allocated port")
+	}
+}

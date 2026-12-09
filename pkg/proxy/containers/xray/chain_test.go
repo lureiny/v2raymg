@@ -61,13 +61,16 @@ type chainTestHarness struct {
 	fm       forward.ForwardManager
 	userMgr  *usermanager.UserManager
 
-	mu            sync.Mutex
-	events        []string
-	grpcInbounds  map[string]*proxyman.InboundHandlerConfig
-	cliOutbounds  map[string]json.RawMessage
-	cliRules      map[string]string
-	failAddInbErr error
-	failCLI       func(subcmd string, args []string, stdin []byte) error
+	mu                sync.Mutex
+	events            []string
+	grpcInbounds      map[string]*proxyman.InboundHandlerConfig
+	cliOutbounds      map[string]json.RawMessage
+	cliRules          map[string]string
+	failAddInbErr     error
+	addInbErrKeepLive bool
+	failRemoveInbErr  error
+	failListInbErr    error
+	failCLI           func(subcmd string, args []string, stdin []byte) error
 }
 
 func newChainTestHarness(t *testing.T, withUserMgr bool) *chainTestHarness {
@@ -129,6 +132,9 @@ func (h *chainTestHarness) AddInbound(ctx context.Context, req *command.AddInbou
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.failAddInbErr != nil {
+		if h.addInbErrKeepLive {
+			h.grpcInbounds[tag] = req.GetInbound()
+		}
 		return nil, h.failAddInbErr
 	}
 	if _, exists := h.grpcInbounds[tag]; exists {
@@ -144,6 +150,9 @@ func (h *chainTestHarness) RemoveInbound(ctx context.Context, req *command.Remov
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.events = append(h.events, "grpc:RemoveInbound:"+tag)
+	if h.failRemoveInbErr != nil {
+		return nil, h.failRemoveInbErr
+	}
 	delete(h.grpcInbounds, tag)
 	return &command.RemoveInboundResponse{}, nil
 }
@@ -158,6 +167,9 @@ func (h *chainTestHarness) AlterInbound(ctx context.Context, req *command.AlterI
 func (h *chainTestHarness) ListInbounds(ctx context.Context, req *command.ListInboundsRequest) (*command.ListInboundsResponse, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.failListInbErr != nil {
+		return nil, h.failListInbErr
+	}
 	out := make([]*proxyman.InboundHandlerConfig, 0, len(h.grpcInbounds))
 	for _, inb := range h.grpcInbounds {
 		out = append(out, inb)
@@ -810,7 +822,7 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		h := newChainTestHarness(t, true)
 		tmpDir := t.TempDir()
 		scriptPath := filepath.Join(tmpDir, "fake-xray")
-		require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\nexec sleep 30\n"), 0755))
+		require.NoError(t, os.WriteFile(scriptPath, []byte("#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Xray 26.2.6\"\n  exit 0\nfi\nexec sleep 30\n"), 0755))
 		cfgPath := filepath.Join(tmpDir, "xray.json")
 		require.NoError(t, os.WriteFile(cfgPath, []byte(`{"inbounds":[],"outbounds":[{"tag":"direct","protocol":"freedom"}]}`), 0644))
 
@@ -1373,6 +1385,24 @@ func TestWaitForAPIReady_RespectsCancelledAndExpiredContext(t *testing.T) {
 	err = exec.WaitForAPIReady(expiredCtx)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Less(t, time.Since(start), time.Second, "expired ctx must return immediately")
+
+	// Empty store (0 persisted non-API inbounds) must STILL probe grpcAPIAddress.
+	emptyHarness := newChainTestHarness(t, false)
+	emptyExec := emptyHarness.newExecutor(t, "", "")
+	emptyExec.grpcAPIAddress = "127.0.0.1:1"
+	probeCtx, cancelProbe := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancelProbe()
+	err = emptyExec.WaitForAPIReady(probeCtx)
+	require.Error(t, err, "WaitForAPIReady must probe even with 0 persisted inbounds")
+
+	emptyExec.grpcAPIAddress = emptyHarness.grpcAddr
+	require.NoError(t, emptyExec.WaitForAPIReady(context.Background()))
+
+	// EnsureBinary(nil) must not panic on nil context.
+	fakeBin := filepath.Join(t.TempDir(), "fake-xray")
+	require.NoError(t, os.WriteFile(fakeBin, []byte("#!/bin/sh\necho Xray 26.2.6\n"), 0755))
+	nilCtxExec := emptyHarness.newExecutor(t, fakeBin, "")
+	require.NoError(t, nilCtxExec.EnsureBinary(nil)) //nolint:staticcheck // intentional nil ctx guard test
 }
 
 func TestInboundGroupsOverrideNodeGroups(t *testing.T) {
@@ -1568,4 +1598,260 @@ func TestInboundGroupsOverrideNodeGroups(t *testing.T) {
 	assert.Contains(t, specUsersAfterStale, "u_spec2")
 	assert.NotContains(t, specUsersAfterStale, "u_other")
 	assert.Empty(t, directDef.ListUsers())
+}
+
+func TestRestore_LiveTagSkipped_AndFailClosedChainRollback(t *testing.T) {
+	t.Run("Restore skips already-live tags without replaying CLI routing or gRPC AddInbound", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		exec1 := h.newExecutor(t, "", "")
+		require.NoError(t, exec1.FastAddInbound("live-chain", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36551,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		}))
+
+		// Simulate container manager reboot where xray process & gRPC inbound stayed live.
+		h.clearEvents()
+		exec2 := h.newExecutor(t, "", "")
+		require.NoError(t, exec2.Restore(context.Background()))
+		assert.Empty(t, h.snapshotEvents(), "already-live inbound must be skipped during Restore")
+
+		inb, err := exec2.GetInboundConfig("live-chain")
+		require.NoError(t, err)
+		assert.Equal(t, uint32(36551), inb.Port())
+	})
+
+	t.Run("chain rollback removes live inbound before removing rule and outbound", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		exec1 := h.newExecutor(t, "", "")
+		require.NoError(t, exec1.FastAddInbound("ch-rb-live", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36552,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		}))
+
+		// Wipe live state to force replay, then make AddInbound keep tag live and error.
+		h.mu.Lock()
+		h.grpcInbounds = make(map[string]*proxyman.InboundHandlerConfig)
+		h.cliOutbounds = make(map[string]json.RawMessage)
+		h.cliRules = make(map[string]string)
+		h.events = nil
+		h.failAddInbErr = errors.New("client timeout after xray added")
+		h.addInbErrKeepLive = true
+		h.mu.Unlock()
+		h.fm.ReleasePort(36552)
+
+		exec2 := h.newExecutor(t, "", "")
+		err := exec2.Restore(context.Background())
+		require.Error(t, err)
+
+		assert.Equal(t, []string{
+			"cli:rmrules:__chain_rule__:ch-rb-live",
+			"cli:rmo:__chain_out__:ch-rb-live",
+			"cli:ado:__chain_out__:ch-rb-live",
+			"cli:adrules:__chain_rule__:ch-rb-live:ch-rb-live->__chain_out__:ch-rb-live",
+			"grpc:RemoveInbound:ch-rb-live",
+			"cli:rmrules:__chain_rule__:ch-rb-live",
+			"cli:rmo:__chain_out__:ch-rb-live",
+		}, h.snapshotEvents())
+		h.mu.Lock()
+		_, stillLive := h.grpcInbounds["ch-rb-live"]
+		h.mu.Unlock()
+		assert.False(t, stillLive)
+	})
+
+	t.Run("chain rollback aborts rule/outbound deletion when live inbound cannot be removed (Fail-Closed)", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		exec1 := h.newExecutor(t, "", "")
+		require.NoError(t, exec1.FastAddInbound("ch-fail-closed", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36553,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		}))
+
+		h.mu.Lock()
+		h.grpcInbounds = make(map[string]*proxyman.InboundHandlerConfig)
+		h.cliOutbounds = make(map[string]json.RawMessage)
+		h.cliRules = make(map[string]string)
+		h.events = nil
+		h.failAddInbErr = errors.New("client timeout after xray added")
+		h.addInbErrKeepLive = true
+		h.failRemoveInbErr = errors.New("remove inbound refused")
+		h.mu.Unlock()
+		h.fm.ReleasePort(36553)
+
+		exec2 := h.newExecutor(t, "", "")
+		err := exec2.Restore(context.Background())
+		require.Error(t, err)
+
+		h.mu.Lock()
+		_, stillLive := h.grpcInbounds["ch-fail-closed"]
+		_, hasRule := h.cliRules["__chain_rule__:ch-fail-closed"]
+		_, hasOut := h.cliOutbounds["__chain_out__:ch-fail-closed"]
+		h.mu.Unlock()
+
+		assert.True(t, stillLive)
+		assert.True(t, hasRule, "rule must stay intact while chain inbound remains live (fail-closed)")
+		assert.True(t, hasOut, "outbound must stay intact while chain inbound remains live (fail-closed)")
+	})
+}
+
+func TestFailClosed_FastAddInbound_RemoveInboundConfig_And_Restore(t *testing.T) {
+	t.Run("FastAddInbound AddInbound failure keeping live tag refuses to strip rule/outbound when RemoveInbound fails", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		h.mu.Lock()
+		h.failAddInbErr = errors.New("timeout after xray created inbound")
+		h.addInbErrKeepLive = true
+		h.failRemoveInbErr = errors.New("remove failed")
+		h.mu.Unlock()
+		exec := h.newExecutor(t, "", "")
+
+		err := exec.FastAddInbound("ch-fast-add-fc", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36560,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		})
+		require.Error(t, err)
+
+		h.mu.Lock()
+		_, stillLive := h.grpcInbounds["ch-fast-add-fc"]
+		_, hasRule := h.cliRules["__chain_rule__:ch-fast-add-fc"]
+		_, hasOut := h.cliOutbounds["__chain_out__:ch-fast-add-fc"]
+		h.mu.Unlock()
+
+		assert.True(t, stillLive)
+		assert.True(t, hasRule, "rule must remain intact while inbound is live (fail-closed)")
+		assert.True(t, hasOut, "outbound must remain intact while inbound is live (fail-closed)")
+	})
+
+	t.Run("FastAddInbound store Save error refuses to strip rule/outbound when RemoveInbound fails", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		exec := h.newExecutor(t, "", "")
+
+		_, sqlErr := h.storeMgr.DB().DB().Exec(`CREATE TRIGGER fail_inbound_insert_fc BEFORE INSERT ON inbounds BEGIN SELECT RAISE(ABORT, 'disk full'); END;`)
+		require.NoError(t, sqlErr)
+		h.mu.Lock()
+		h.failRemoveInbErr = errors.New("remove refused")
+		h.mu.Unlock()
+
+		err := exec.FastAddInbound("ch-save-fc", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36561,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		})
+		require.Error(t, err)
+
+		h.mu.Lock()
+		_, stillLive := h.grpcInbounds["ch-save-fc"]
+		_, hasRule := h.cliRules["__chain_rule__:ch-save-fc"]
+		_, hasOut := h.cliOutbounds["__chain_out__:ch-save-fc"]
+		h.mu.Unlock()
+
+		assert.True(t, stillLive)
+		assert.True(t, hasRule, "rule must remain intact while live inbound could not be removed")
+		assert.True(t, hasOut, "outbound must remain intact while live inbound could not be removed")
+	})
+
+	t.Run("RemoveInboundConfig fails closed when RemoveInbound or post-check ListInbounds fails, and retries cleanly", func(t *testing.T) {
+		h := newChainTestHarness(t, true)
+		exec := h.newExecutor(t, "", "")
+		require.NoError(t, exec.FastAddInbound("ch-rm-fc", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36562,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		}))
+
+		// Failure mode 1: RemoveInbound itself errors -> fail-closed.
+		h.mu.Lock()
+		h.failRemoveInbErr = errors.New("grpc remove error")
+		h.events = nil
+		h.mu.Unlock()
+
+		err := exec.RemoveInboundConfig("ch-rm-fc")
+		require.Error(t, err)
+
+		h.mu.Lock()
+		_, stillLive := h.grpcInbounds["ch-rm-fc"]
+		_, hasRule := h.cliRules["__chain_rule__:ch-rm-fc"]
+		_, hasOut := h.cliOutbounds["__chain_out__:ch-rm-fc"]
+		h.mu.Unlock()
+		assert.True(t, stillLive)
+		assert.True(t, hasRule)
+		assert.True(t, hasOut)
+		rec, storeErr := h.storeMgr.InboundStore().Get("ch-rm-fc")
+		require.NoError(t, storeErr)
+		assert.NotNil(t, rec, "store record must stay intact on fail-closed RemoveInboundConfig abort")
+
+		// Failure mode 2: ListInbounds fails so liveness after RemoveInbound cannot be confirmed -> fail-closed.
+		h.mu.Lock()
+		h.failRemoveInbErr = nil
+		h.failListInbErr = errors.New("list timeout")
+		h.mu.Unlock()
+
+		err = exec.RemoveInboundConfig("ch-rm-fc")
+		require.Error(t, err)
+		h.mu.Lock()
+		_, hasRuleAfterListErr := h.cliRules["__chain_rule__:ch-rm-fc"]
+		_, hasOutAfterListErr := h.cliOutbounds["__chain_out__:ch-rm-fc"]
+		h.mu.Unlock()
+		assert.True(t, hasRuleAfterListErr)
+		assert.True(t, hasOutAfterListErr)
+
+		// Recovery: once gRPC ListInbounds recovers, retry succeeds cleanly.
+		h.mu.Lock()
+		h.failListInbErr = nil
+		h.mu.Unlock()
+		require.NoError(t, exec.RemoveInboundConfig("ch-rm-fc"))
+		assertNoInbound(t, exec, "ch-rm-fc")
+		recAfter, err := h.storeMgr.InboundStore().Get("ch-rm-fc")
+		require.NoError(t, err)
+		assert.Nil(t, recAfter)
+	})
+
+	t.Run("Restore refuses to delete chain rule/outbound when ListInbounds fails", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		exec1 := h.newExecutor(t, "", "")
+		require.NoError(t, exec1.FastAddInbound("ch-list-fc", map[string]any{
+			"protocol":     "vmess",
+			"security":     "none",
+			"port":         36563,
+			"inbound_type": "chain",
+			"chain_uri":    testChainVLESSURI,
+		}))
+
+		// Simulate inbound, rule, and outbound still live in xray while ListInbounds fails.
+		h.mu.Lock()
+		h.failListInbErr = errors.New("list failed")
+		h.failRemoveInbErr = errors.New("remove failed")
+		h.events = nil
+		h.mu.Unlock()
+		h.fm.ReleasePort(36563)
+
+		exec2 := h.newExecutor(t, "", "")
+		err := exec2.Restore(context.Background())
+		require.Error(t, err)
+
+		h.mu.Lock()
+		_, hasRule := h.cliRules["__chain_rule__:ch-list-fc"]
+		_, hasOut := h.cliOutbounds["__chain_out__:ch-list-fc"]
+		h.mu.Unlock()
+		assert.True(t, hasRule, "Restore must not strip chain rule when ListInbounds fails")
+		assert.True(t, hasOut, "Restore must not strip chain outbound when ListInbounds fails")
+		for _, ev := range h.snapshotEvents() {
+			assert.NotContains(t, ev, "cli:rmrules:")
+			assert.NotContains(t, ev, "cli:rmo:")
+		}
+	})
 }

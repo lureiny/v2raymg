@@ -25,6 +25,7 @@ const (
 	KeyUUID     = "uuid"
 	KeyPassword = "password"
 	KeyCipher   = "cipher"
+	KeyMethod   = "method" // Shadowsocks alias for KeyCipher
 	KeyAlterID  = "alter_id"
 
 	// VLESS-specific
@@ -55,7 +56,9 @@ const (
 	KeySNI                 = "sni"
 	KeyALPN                = "alpn" // comma-separated list on the wire; array after Parse
 	KeyCertFile            = "cert_file"
+	KeyCertificateFile     = "certificateFile" // TLS alias for KeyCertFile
 	KeyKeyFile             = "key_file"
+	KeyKeyFileAlias        = "keyFile" // TLS alias for KeyKeyFile
 	KeyCertSource          = "cert_source"
 	KeyCertificatePEM      = "certificate"
 	KeyKeyPEM              = "key"

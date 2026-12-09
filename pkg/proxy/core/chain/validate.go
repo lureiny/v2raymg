@@ -3,6 +3,8 @@ package chain
 import (
 	"fmt"
 	"net/netip"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -50,9 +52,25 @@ func ValidateSpec(spec *OutboundSpec, policy AddressPolicy) error {
 		return fmt.Errorf("chain: target port %d out of range [1, 65535]", spec.Port)
 	}
 
+	var portRanges []portRange
+	if spec.Ports != "" {
+		var err error
+		portRanges, err = parsePortRanges(spec.Ports)
+		if err != nil {
+			return err
+		}
+	}
+
 	// Check if host is an IP literal (handle IPv6 zones cleanly).
 	if ip, err := netip.ParseAddr(host); err == nil {
-		return validateIPTarget(ip, spec.Port, policy)
+		if err := validateIPTarget(ip, spec.Port, policy); err != nil {
+			return err
+		}
+		normIP := ip.WithZone("").Unmap()
+		if len(portRanges) > 0 && (normIP.IsLoopback() || policy.matchesLocalIP(normIP)) {
+			return validateLocalPortRanges(normIP.String(), portRanges, policy)
+		}
+		return nil
 	}
 
 	// Domain / hostname validation (never resolve DNS so DDNS stays fresh).
@@ -81,10 +99,109 @@ func ValidateSpec(spec *OutboundSpec, policy AddressPolicy) error {
 		return fmt.Errorf("chain: loopback target %q rejected (allow_loopback_chain_target is disabled)", spec.Host)
 	}
 
-	if (isLoopbackHost || policy.matchesLocalDomain(host)) && policy.isPortProtected(spec.Port) {
-		return fmt.Errorf("chain: local target %s:%d hits reserved or allocated port", spec.Host, spec.Port)
+	if isLoopbackHost || policy.matchesLocalDomain(host) {
+		if policy.isPortProtected(spec.Port) {
+			return fmt.Errorf("chain: local target %s:%d hits reserved or allocated port", spec.Host, spec.Port)
+		}
+		if len(portRanges) > 0 {
+			return validateLocalPortRanges(spec.Host, portRanges, policy)
+		}
 	}
 
+	return nil
+}
+
+type portRange struct {
+	start uint32
+	end   uint32
+}
+
+func parsePortRanges(raw string) ([]portRange, error) {
+	parts := strings.Split(raw, ",")
+	out := make([]portRange, 0, len(parts))
+	for _, part := range parts {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
+		}
+		sepIdx := strings.IndexAny(token, "-:")
+		if sepIdx < 0 {
+			p, err := parsePortUint32(token)
+			if err != nil {
+				return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
+			}
+			out = append(out, portRange{start: p, end: p})
+			continue
+		}
+		left := strings.TrimSpace(token[:sepIdx])
+		right := strings.TrimSpace(token[sepIdx+1:])
+		if strings.ContainsAny(right, "-:") {
+			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
+		}
+		start, err := parsePortUint32(left)
+		if err != nil {
+			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
+		}
+		end, err := parsePortUint32(right)
+		if err != nil || start > end {
+			return nil, fmt.Errorf("chain: invalid hysteria2 port range %q", raw)
+		}
+		out = append(out, portRange{start: start, end: end})
+	}
+	return out, nil
+}
+
+func parsePortUint32(s string) (uint32, error) {
+	p, err := strconv.Atoi(s)
+	if err != nil || p < 1 || p > 65535 {
+		return 0, fmt.Errorf("port out of range")
+	}
+	return uint32(p), nil
+}
+
+func mergePortRanges(ranges []portRange) []portRange {
+	if len(ranges) <= 1 {
+		return ranges
+	}
+	sorted := append([]portRange(nil), ranges...)
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].start != sorted[j].start {
+			return sorted[i].start < sorted[j].start
+		}
+		return sorted[i].end < sorted[j].end
+	})
+	merged := []portRange{sorted[0]}
+	for _, r := range sorted[1:] {
+		last := &merged[len(merged)-1]
+		if r.start <= last.end+1 {
+			if r.end > last.end {
+				last.end = r.end
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	return merged
+}
+
+func validateLocalPortRanges(host string, ranges []portRange, policy AddressPolicy) error {
+	merged := mergePortRanges(ranges)
+	for rp := range policy.ReservedPorts {
+		for _, r := range merged {
+			if rp >= r.start && rp <= r.end {
+				return fmt.Errorf("chain: local target %s port range hits reserved port %d", host, rp)
+			}
+		}
+	}
+	if policy.IsPortAllocated != nil {
+		for _, r := range merged {
+			for p := r.start; p <= r.end; p++ {
+				if policy.IsPortAllocated(p) {
+					return fmt.Errorf("chain: local target %s port range hits allocated port %d", host, p)
+				}
+			}
+		}
+	}
 	return nil
 }
 

@@ -1,7 +1,9 @@
 package mihomo
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -120,6 +122,12 @@ func extractSharedCred(protocol contracts.Protocol, params map[string]any) (Miho
 		if err != nil {
 			return MihomoSharedCred{}, err
 		}
+		if err := protocolparams.ValidateSS2022Cipher(cipher); err != nil {
+			return MihomoSharedCred{}, fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+		}
+		if err := protocolparams.ValidateSS2022Password(cipher, pw); err != nil {
+			return MihomoSharedCred{}, fmt.Errorf("mihomo: %w", err)
+		}
 		return MihomoSharedCred{Password: pw, Cipher: cipher}, nil
 
 	default:
@@ -209,7 +217,11 @@ func isLoopbackListen(addr string) bool {
 // phase has landed.
 func fastAddBuildInbound(tag string, params map[string]any) (*MihomoInbound, error) {
 	protoStr, _ := params["protocol"].(string)
-	switch contracts.Protocol(protoStr) {
+	proto := contracts.Protocol(strings.ToLower(strings.TrimSpace(protoStr)))
+	if proto == "ss" {
+		proto = contracts.ProtocolShadowsocks
+	}
+	switch proto {
 	case contracts.ProtocolVLess, contracts.ProtocolVMess, contracts.ProtocolTrojan,
 		contracts.ProtocolShadowsocks, contracts.ProtocolHysteria2,
 		contracts.ProtocolTUIC, contracts.ProtocolAnyTLS:
@@ -219,12 +231,27 @@ func fastAddBuildInbound(tag string, params map[string]any) (*MihomoInbound, err
 		// the raw map (no write-before-parse).
 		pp, err := protocolparams.Parse(params)
 		if err != nil {
-			return nil, err
+			return nil, wrapProtocolParamsError(err)
 		}
 		pp.Tag = tag
 		return FromProtocolParams(pp)
 	default:
 		return FromParams(tag, params)
+	}
+}
+
+func wrapProtocolParamsError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, protocolparams.ErrProtocolNotSupported),
+		errors.Is(err, protocolparams.ErrInvalidCombination):
+		return fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+	case errors.Is(err, protocolparams.ErrMissingRequired):
+		return fmt.Errorf("%w: %w", ErrMissingCredential, err)
+	default:
+		return err
 	}
 }
 

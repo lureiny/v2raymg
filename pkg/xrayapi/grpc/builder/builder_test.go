@@ -82,11 +82,23 @@ func TestBuildTrojanTCPWithTLS(t *testing.T) {
 func TestBuildShadowsocks(t *testing.T) {
 	b := NewInboundBuilder()
 
-	cfg, err := b.BuildShadowsocks("test-ss", 10091, "0.0.0.0", "test@example.com", "password123", "aes-256-gcm")
+	// 32-byte key in standard base64 for 2022-blake3-aes-256-gcm
+	key32 := "dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="
+	cfg, err := b.BuildShadowsocks("test-ss", 10091, "0.0.0.0", "test@example.com", key32, "2022-blake3-aes-256-gcm")
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
 
 	assert.Equal(t, "test-ss", cfg.Tag)
+}
+
+func TestBuildShadowsocks_RejectsClassicAndInvalidKey(t *testing.T) {
+	b := NewInboundBuilder()
+
+	_, err := b.BuildShadowsocks("test-ss", 10091, "0.0.0.0", "test@example.com", "password123", "aes-256-gcm")
+	require.Error(t, err)
+
+	_, err = b.BuildShadowsocks("test-ss", 10091, "0.0.0.0", "test@example.com", "dGVzdA==", "2022-blake3-aes-256-gcm")
+	require.Error(t, err)
 }
 
 func TestBuildVMessNoUUID(t *testing.T) {
@@ -113,7 +125,8 @@ func TestBuildTrojanNoTLSRejected(t *testing.T) {
 func TestBuildShadowsocksPortNotZero(t *testing.T) {
 	b := NewInboundBuilder()
 
-	_, err := b.BuildShadowsocksPortNotZero("test-ss", 0, "0.0.0.0", "test@example.com", "password123", "aes-256-gcm")
+	key32 := "dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="
+	_, err := b.BuildShadowsocksPortNotZero("test-ss", 0, "0.0.0.0", "test@example.com", key32, "2022-blake3-aes-256-gcm")
 	require.Error(t, err)
 }
 

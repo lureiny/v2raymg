@@ -2,11 +2,18 @@
 package xray
 
 import (
+	"context"
+	"encoding/base64"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	certmgmtdomain "github.com/lureiny/v2raymg/pkg/certmgmt/domain"
+	"github.com/lureiny/v2raymg/pkg/proxy/containers/xray/profilegen"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	errs "github.com/lureiny/v2raymg/pkg/proxy/errors"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/types"
 )
 
 func TestFastAddInbound_TagRequired(t *testing.T) {
@@ -672,5 +679,288 @@ func TestFastAddInbound_TLS_DomainCertFound(t *testing.T) {
 	}
 	if xrayIn.extra["key_file"] != keyFile {
 		t.Errorf("key_file = %v, want %v", xrayIn.extra["key_file"], keyFile)
+	}
+}
+
+func TestFastAddInbound_D3_3_Aliases_Cleanup_And_SS2022Only(t *testing.T) {
+	t.Run("cert_file/key_file aliases are honored without overwriting by self_signed", func(t *testing.T) {
+		certFile, keyFile := generateTempSelfSignedCert(t)
+		h := newChainTestHarness(t, false)
+		exec := h.newExecutor(t, "", "")
+
+		err := exec.FastAddInbound("alias-certs", map[string]any{
+			"protocol":    "vmess",
+			"security":    "tls",
+			"cert_file":   certFile,
+			"key_file":    keyFile,
+			"self_signed": true,
+			"port":        36560,
+		})
+		if err != nil {
+			t.Fatalf("FastAddInbound: %v", err)
+		}
+		in := mustXrayInbound(t, exec, "alias-certs")
+		if len(in.tempCertFiles) != 0 {
+			t.Fatalf("expected external cert_file not marked temp cleanup, got %v", in.tempCertFiles)
+		}
+		if in.extra["cert_file"] != certFile || in.extra["key_file"] != keyFile {
+			t.Fatalf("cert_file/key_file overwritten: got (%v, %v), want (%s, %s)", in.extra["cert_file"], in.extra["key_file"], certFile, keyFile)
+		}
+	})
+
+	t.Run("self_signed cert_source from FillDefaults cleans up scratch files on failure and removal", func(t *testing.T) {
+		dir := t.TempDir()
+		certFile := filepath.Join(dir, "ss-fill-cert.pem")
+		keyFile := filepath.Join(dir, "ss-fill-key.pem")
+		_ = os.WriteFile(certFile, []byte("cert"), 0o600)
+		_ = os.WriteFile(keyFile, []byte("key"), 0o600)
+
+		h := newChainTestHarness(t, false)
+		h.mu.Lock()
+		h.failAddInbErr = errs.New(errs.ErrInternal, "grpc fail")
+		h.mu.Unlock()
+		exec := h.newExecutor(t, "", "")
+
+		err := exec.FastAddInbound("ss-cleanup", map[string]any{
+			"protocol":        "vless",
+			"security":        "tls",
+			"cert_source":     "self_signed",
+			"cert_file":       certFile,
+			"certificateFile": certFile,
+			"key_file":        keyFile,
+			"keyFile":         keyFile,
+			"port":            36561,
+		})
+		if err == nil {
+			t.Fatal("expected error")
+		}
+		if _, statErr := os.Stat(certFile); !os.IsNotExist(statErr) {
+			t.Fatalf("expected self_signed certFile %s cleaned up on rollback, err=%v", certFile, statErr)
+		}
+		if _, statErr := os.Stat(keyFile); !os.IsNotExist(statErr) {
+			t.Fatalf("expected self_signed keyFile %s cleaned up on rollback, err=%v", keyFile, statErr)
+		}
+	})
+
+	t.Run("cipher alias supported and classic SS / invalid keys rejected", func(t *testing.T) {
+		h := newChainTestHarness(t, false)
+		exec := h.newExecutor(t, "", "")
+
+		key16 := base64.StdEncoding.EncodeToString([]byte("1234567890abcdef"))
+		if err := exec.FastAddInbound("ss-cipher-alias", map[string]any{
+			"protocol": "shadowsocks",
+			"cipher":   "2022-blake3-aes-128-gcm",
+			"password": key16,
+			"port":     36562,
+		}); err != nil {
+			t.Fatalf("SS-2022 cipher alias failed: %v", err)
+		}
+		in := mustXrayInbound(t, exec, "ss-cipher-alias")
+		if in.extra["method"] != "2022-blake3-aes-128-gcm" {
+			t.Fatalf("method = %v, want 2022-blake3-aes-128-gcm", in.extra["method"])
+		}
+
+		for _, bad := range []map[string]any{
+			{"protocol": "shadowsocks", "method": "aes-256-gcm", "password": "secret"},
+			{"protocol": "shadowsocks", "cipher": "chacha20-ietf-poly1305", "password": "secret"},
+			{"protocol": "shadowsocks", "method": "2022-blake3-aes-256-gcm", "password": key16}, // 16B for 32B cipher
+		} {
+			if err := exec.FastAddInbound("ss-bad", bad); err == nil {
+				t.Fatalf("expected rejection for %v", bad)
+			}
+		}
+	})
+}
+
+func TestFastAddInbound_D3_5_PEMAndSkipCertVerifyRestoreRoundtrip(t *testing.T) {
+	certPEM, keyPEM, err := GenerateSelfSignedCert("pem.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := newChainTestHarness(t, false)
+	exec1 := h.newExecutor(t, "", "")
+	if err := exec1.FastAddInbound("pem-skip", map[string]any{
+		"protocol":         "vless",
+		"security":         "tls",
+		"server_name":      "pem.example.com",
+		"certificate":      certPEM,
+		"key":              keyPEM,
+		"skip_cert_verify": true,
+		"port":             36563,
+	}); err != nil {
+		t.Fatalf("FastAddInbound PEM: %v", err)
+	}
+
+	in1 := mustXrayInbound(t, exec1, "pem-skip")
+	if len(in1.tempCertFiles) != 2 {
+		t.Fatalf("expected 2 tempCertFiles for pem, got %v", in1.tempCertFiles)
+	}
+	if v, _ := in1.extra["skip_cert_verify"].(bool); !v {
+		t.Fatalf("expected skip_cert_verify=true before restart, got %v", in1.extra)
+	}
+
+	// Simulate restart: wipe runtime temp cert files, clear mock gRPC & port claimer.
+	for _, f := range in1.tempCertFiles {
+		_ = os.Remove(f)
+	}
+	h.mu.Lock()
+	clear(h.grpcInbounds)
+	h.mu.Unlock()
+	h.fm.ReleasePort(36563)
+
+	exec2 := h.newExecutor(t, "", "")
+	if err := exec2.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore PEM inbound failed: %v", err)
+	}
+	in2 := mustXrayInbound(t, exec2, "pem-skip")
+	if len(in2.tempCertFiles) != 2 {
+		t.Fatalf("expected 2 fresh tempCertFiles after PEM Restore, got %v", in2.tempCertFiles)
+	}
+	for _, f := range in2.tempCertFiles {
+		if _, err := os.Stat(f); err != nil {
+			t.Fatalf("restored PEM temp file %s missing: %v", f, err)
+		}
+	}
+	if v, _ := in2.extra["skip_cert_verify"].(bool); !v {
+		t.Fatalf("expected skip_cert_verify=true restored via extractNativeExtra, got %v", in2.extra)
+	}
+	spec := contracts.SubscriptionSpec{
+		Protocol:   contracts.ProtocolVLess,
+		Host:       "pem.example.com",
+		Port:       36563,
+		Password:   in2.DefaultClientUUID(),
+		Extensions: buildSubscriptionExtensions(in2, contracts.UserSpec{Username: "u1"}),
+	}
+	uri, err := generateURI(spec)
+	if err != nil || !strings.Contains(uri, "insecure=1") {
+		t.Fatalf("expected restored subscription URI to include insecure=1, got uri=%q err=%v", uri, err)
+	}
+}
+
+func TestRestore_D3_11_SyncStaticInboundsFromXrayProtoWithoutAddInbound(t *testing.T) {
+	h := newChainTestHarness(t, false)
+	staticJSON := []byte(`{
+		"tag": "static-vless-ws",
+		"protocol": "vless",
+		"listen": "0.0.0.0",
+		"port": 36564,
+		"settings": {
+			"clients": [{"id": "33333333-3333-4333-8333-333333333333"}],
+			"decryption": "none"
+		},
+		"streamSettings": {
+			"network": "ws",
+			"security": "none",
+			"wsSettings": {"path": "/static-ws", "headers": {"Host": "static.example.com"}}
+		}
+	}`)
+	pbInbound, err := types.ParseInboundConfig(staticJSON)
+	if err != nil {
+		t.Fatalf("ParseInboundConfig: %v", err)
+	}
+	h.mu.Lock()
+	h.grpcInbounds["static-vless-ws"] = pbInbound
+	h.events = nil
+	h.mu.Unlock()
+
+	exec := h.newExecutor(t, "", "")
+	if err := exec.Restore(context.Background()); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	for _, ev := range h.snapshotEvents() {
+		if strings.HasPrefix(ev, "grpc:AddInbound:") {
+			t.Fatalf("syncInboundsFromXrayLocked must NOT call AddInbound for already-running xray inbound: %v", h.snapshotEvents())
+		}
+	}
+	in := mustXrayInbound(t, exec, "static-vless-ws")
+	if in.Protocol() != contracts.ProtocolVLess || in.Port() != 36564 || in.Transport() != contracts.TransportWS {
+		t.Fatalf("unexpected synced inbound: proto=%v port=%d transport=%v", in.Protocol(), in.Port(), in.Transport())
+	}
+	if in.extra["ws_path"] != "/static-ws" || in.extra["ws_host"] != "static.example.com" {
+		t.Fatalf("unexpected synced extra: %v", in.extra)
+	}
+	if rec, err := h.storeMgr.InboundStore().Get("static-vless-ws"); err != nil || rec == nil {
+		t.Fatalf("expected synced static inbound persisted to InboundStore, rec=%v err=%v", rec, err)
+	}
+}
+
+func TestFastAddInbound_D3_12_TransportNone_VMessUUID_SSSecurity_RealityShortID(t *testing.T) {
+	certFile, keyFile := generateTempSelfSignedCert(t)
+	privKey, pubKey, err := profilegen.GenerateRealityKeyPairWithPublic()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newChainTestHarness(t, false)
+	exec := h.newExecutor(t, "", "")
+
+	// 1. security=none preserves ws_path / ws_host.
+	if err := exec.FastAddInbound("vless-ws-none", map[string]any{
+		"protocol":  "vless",
+		"security":  "none",
+		"transport": "ws",
+		"ws_path":   "/plain-ws",
+		"ws_host":   "plain.example.com",
+		"port":      36565,
+	}); err != nil {
+		t.Fatalf("FastAddInbound vless-ws-none: %v", err)
+	}
+	in1 := mustXrayInbound(t, exec, "vless-ws-none")
+	if in1.extra["ws_path"] != "/plain-ws" || in1.extra["ws_host"] != "plain.example.com" {
+		t.Fatalf("security=none dropped ws params: %v", in1.extra)
+	}
+
+	// 2. VMess+TLS honors caller-specified uuid.
+	wantUUID := "44444444-4444-4444-8444-444444444444"
+	if err := exec.FastAddInbound("vmess-tls-uuid", map[string]any{
+		"protocol":    "vmess",
+		"security":    "tls",
+		"uuid":        wantUUID,
+		"server_name": "vmess.example.com",
+		"cert_file":   certFile,
+		"key_file":    keyFile,
+		"port":        36566,
+	}); err != nil {
+		t.Fatalf("FastAddInbound vmess-tls-uuid: %v", err)
+	}
+	in2 := mustXrayInbound(t, exec, "vmess-tls-uuid")
+	if in2.DefaultClientUUID() != wantUUID {
+		t.Fatalf("VMess+TLS UUID = %q, want caller %q", in2.DefaultClientUUID(), wantUUID)
+	}
+
+	// 3. Shadowsocks preserves security=tls + ws_path / grpc_service_name.
+	if err := exec.FastAddInbound("ss-ws-tls", map[string]any{
+		"protocol":    "shadowsocks",
+		"transport":   "ws",
+		"ws_path":     "/ss-ws",
+		"security":    "tls",
+		"server_name": "ss.example.com",
+		"cert_file":   certFile,
+		"key_file":    keyFile,
+		"port":        36567,
+	}); err != nil {
+		t.Fatalf("FastAddInbound ss-ws-tls: %v", err)
+	}
+	in3 := mustXrayInbound(t, exec, "ss-ws-tls")
+	if in3.Security() != contracts.SecurityTLS || in3.extra["ws_path"] != "/ss-ws" {
+		t.Fatalf("SS dropped security/ws_path: sec=%v extra=%v", in3.Security(), in3.extra)
+	}
+
+	// 4. Reality single reality_short_id is normalized cleanly.
+	if err := exec.FastAddInbound("vless-reality-single-sid", map[string]any{
+		"protocol":             "vless",
+		"security":             "reality",
+		"reality_target":       "www.microsoft.com:443",
+		"reality_server_names": []string{"www.microsoft.com"},
+		"reality_short_id":     "deadbeefcafebabe",
+		"reality_private_key":  privKey,
+		"reality_public_key":   pubKey,
+		"port":                 36568,
+	}); err != nil {
+		t.Fatalf("FastAddInbound vless-reality-single-sid: %v", err)
+	}
+	in4 := mustXrayInbound(t, exec, "vless-reality-single-sid")
+	if sids, _ := in4.extra["reality_short_ids"].([]string); len(sids) != 1 || sids[0] != "deadbeefcafebabe" {
+		t.Fatalf("reality_short_ids = %v, want [deadbeefcafebabe]", in4.extra["reality_short_ids"])
 	}
 }

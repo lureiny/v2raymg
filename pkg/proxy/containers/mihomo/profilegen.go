@@ -3,6 +3,7 @@ package mihomo
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/params/protocolparams"
@@ -115,22 +116,8 @@ func fillTrojanListener(m map[string]any, inb *MihomoInbound) error {
 		{"password": trojan.Password},
 	}
 
-	if t := inb.ProtocolParams.Transport; t != nil {
-		switch t.Kind {
-		case contracts.TransportTCP, "":
-			// default; emit nothing
-		case contracts.TransportWS:
-			if t.WSPath != "" {
-				m["ws-path"] = t.WSPath
-			}
-		case contracts.TransportGRPC:
-			if t.GRPCServiceName != "" {
-				m["grpc-service-name"] = t.GRPCServiceName
-			}
-		default:
-			return fmt.Errorf("%w: trojan transport %q not wired in mihomo profilegen",
-				ErrProtocolNotSupported, t.Kind)
-		}
+	if err := fillMihomoTransport(m, contracts.ProtocolTrojan, inb.ProtocolParams.Transport, false); err != nil {
+		return err
 	}
 
 	if s := inb.ProtocolParams.Security; s != nil {
@@ -161,13 +148,25 @@ func fillTrojanListener(m map[string]any, inb *MihomoInbound) error {
 // generation only — the listener itself runs plain SS.
 func fillSSListener(m map[string]any, inb *MihomoInbound) error {
 	if inb.ProtocolParams == nil || inb.ProtocolParams.SS == nil {
-		// Legacy SharedCred path: plain password + cipher only.
+		// Legacy SharedCred path: enforce SS-2022 as well.
+		if err := protocolparams.ValidateSS2022Cipher(inb.SharedCred.Cipher); err != nil {
+			return fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+		}
+		if err := protocolparams.ValidateSS2022Password(inb.SharedCred.Cipher, inb.SharedCred.Password); err != nil {
+			return fmt.Errorf("mihomo: %w", err)
+		}
 		m["password"] = inb.SharedCred.Password
 		m["cipher"] = inb.SharedCred.Cipher
 		return nil
 	}
 
 	ss := inb.ProtocolParams.SS
+	if err := protocolparams.ValidateSS2022Cipher(ss.Cipher); err != nil {
+		return fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+	}
+	if err := protocolparams.ValidateSS2022Password(ss.Cipher, ss.Password); err != nil {
+		return fmt.Errorf("mihomo: %w", err)
+	}
 	m["password"] = ss.Password
 	m["cipher"] = ss.Cipher
 	if ss.UDP {
@@ -234,40 +233,8 @@ func fillVLESSListener(m map[string]any, inb *MihomoInbound) error {
 
 	// Transport: mihomo Alpha infers network from which transport field
 	// is populated; exactly one is written.
-	if t := inb.ProtocolParams.Transport; t != nil {
-		switch t.Kind {
-		case contracts.TransportTCP, "":
-			// Nothing to set; tcp is the default when no transport field
-			// is present.
-		case contracts.TransportWS:
-			if t.WSPath != "" {
-				m["ws-path"] = t.WSPath
-			}
-		case contracts.TransportGRPC:
-			if t.GRPCServiceName != "" {
-				m["grpc-service-name"] = t.GRPCServiceName
-			}
-		case contracts.TransportXHTTP, contracts.TransportSplitHTTP:
-			xh := map[string]any{}
-			if t.XHTTPPath != "" {
-				xh["path"] = t.XHTTPPath
-			}
-			if t.XHTTPHost != "" {
-				xh["host"] = t.XHTTPHost
-			}
-			if t.XHTTPMode != "" {
-				xh["mode"] = t.XHTTPMode
-			}
-			if len(xh) > 0 {
-				m["xhttp-config"] = xh
-			}
-		default:
-			// parseVLESS pre-rejects httpupgrade and h2, so this branch
-			// only fires on newly-added contracts.Transport constants
-			// that forgot to wire in the mihomo emit path.
-			return fmt.Errorf("%w: vless transport %q not wired in mihomo profilegen",
-				ErrProtocolNotSupported, t.Kind)
-		}
+	if err := fillMihomoTransport(m, contracts.ProtocolVLess, inb.ProtocolParams.Transport, true); err != nil {
+		return err
 	}
 
 	// Security: TLS → certificate/private-key; Reality → reality-config.
@@ -331,24 +298,8 @@ func fillVMessListener(m map[string]any, inb *MihomoInbound) error {
 
 	// Transport: mihomo VMess has no explicit network field; exactly
 	// one of ws-path / grpc-service-name is written. TCP emits nothing.
-	if t := inb.ProtocolParams.Transport; t != nil {
-		switch t.Kind {
-		case contracts.TransportTCP, "":
-			// default; emit nothing
-		case contracts.TransportWS:
-			if t.WSPath != "" {
-				m["ws-path"] = t.WSPath
-			}
-		case contracts.TransportGRPC:
-			if t.GRPCServiceName != "" {
-				m["grpc-service-name"] = t.GRPCServiceName
-			}
-		default:
-			// parseVMess pre-rejects httpupgrade/xhttp/splithttp/h2,
-			// so this only fires on newly-added transport constants.
-			return fmt.Errorf("%w: vmess transport %q not wired in mihomo profilegen",
-				ErrProtocolNotSupported, t.Kind)
-		}
+	if err := fillMihomoTransport(m, contracts.ProtocolVMess, inb.ProtocolParams.Transport, false); err != nil {
+		return err
 	}
 
 	// Security: TLS → certificate/private-key; Reality → reality-config.
@@ -597,4 +548,49 @@ func buildRealityConfig(rc *protocolparams.RealitySpec) map[string]any {
 		}
 	}
 	return out
+}
+
+// fillMihomoTransport maps TransportSpec onto mihomo listener fields. Empty
+// ws/xhttp paths default to "/" to prevent mihomo from falling back to plain TCP,
+// while gRPC rejects an empty service name explicitly.
+func fillMihomoTransport(m map[string]any, proto contracts.Protocol, t *protocolparams.TransportSpec, allowXHTTP bool) error {
+	if t == nil {
+		return nil
+	}
+	switch t.Kind {
+	case contracts.TransportTCP, "":
+		return nil
+	case contracts.TransportWS:
+		wsPath := t.WSPath
+		if wsPath == "" {
+			wsPath = "/"
+		}
+		m["ws-path"] = wsPath
+		return nil
+	case contracts.TransportGRPC:
+		if strings.TrimSpace(t.GRPCServiceName) == "" {
+			return fmt.Errorf("%w: %s grpc requires grpc_service_name", ErrMissingCredential, proto)
+		}
+		m["grpc-service-name"] = t.GRPCServiceName
+		return nil
+	case contracts.TransportXHTTP, contracts.TransportSplitHTTP:
+		if !allowXHTTP {
+			return fmt.Errorf("%w: %s transport %q not wired in mihomo profilegen", ErrProtocolNotSupported, proto, t.Kind)
+		}
+		xhPath := t.XHTTPPath
+		if xhPath == "" {
+			xhPath = "/"
+		}
+		xh := map[string]any{"path": xhPath}
+		if t.XHTTPHost != "" {
+			xh["host"] = t.XHTTPHost
+		}
+		if t.XHTTPMode != "" {
+			xh["mode"] = t.XHTTPMode
+		}
+		m["xhttp-config"] = xh
+		return nil
+	default:
+		return fmt.Errorf("%w: %s transport %q not wired in mihomo profilegen", ErrProtocolNotSupported, proto, t.Kind)
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/params/protocolparams"
 )
 
 func TestBuildListener_Vmess(t *testing.T) {
@@ -51,7 +52,7 @@ func TestBuildListener_Trojan(t *testing.T) {
 func TestBuildListener_Shadowsocks(t *testing.T) {
 	// shadowsocks carries password/cipher on the listener root, NOT in a
 	// users[] array — critical distinction from vmess/trojan.
-	inb := NewMihomoInbound("ss-a", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "pw-a", Cipher: "aes-128-gcm"})
+	inb := NewMihomoInbound("ss-a", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"})
 	got, err := BuildListener(inb)
 	if err != nil {
 		t.Fatalf("BuildListener: %v", err)
@@ -61,8 +62,8 @@ func TestBuildListener_Shadowsocks(t *testing.T) {
 		"type":     "shadowsocks",
 		"listen":   "127.0.0.1",
 		"port":     "10003",
-		"password": "pw-a",
-		"cipher":   "aes-128-gcm",
+		"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+		"cipher":   "2022-blake3-aes-128-gcm",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("shadowsocks listener map mismatch:\n got: %#v\nwant: %#v", got, want)
@@ -150,7 +151,7 @@ func TestBuildListener_TagLiteralKeysForMihomoDecoder(t *testing.T) {
 	})
 
 	t.Run("shadowsocks root fields (no users array)", func(t *testing.T) {
-		m, _ := BuildListener(NewMihomoInbound("t", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Password: "p", Cipher: "aes-128-gcm"}))
+		m, _ := BuildListener(NewMihomoInbound("t", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"}))
 		for _, k := range []string{"password", "cipher"} {
 			if _, ok := m[k]; !ok {
 				t.Errorf("ss field %q missing at listener root: %#v", k, m)
@@ -184,4 +185,121 @@ func TestBuildListener_RejectsInvalid(t *testing.T) {
 	if !errors.Is(err, ErrProtocolNotSupported) {
 		t.Errorf("expected ErrProtocolNotSupported, got %v", err)
 	}
+}
+
+func TestBuildListener_D49_WSXHTTPDefaultPathAndEmptyGRPCRejected(t *testing.T) {
+	t.Run("ws_empty_path_defaults_to_slash", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			pp   *protocolparams.ProtocolParams
+		}{
+			{
+				name: "vless",
+				pp: &protocolparams.ProtocolParams{
+					Tag: "vless-ws-empty", Protocol: contracts.ProtocolVLess, Port: 11001,
+					VLESS:     &protocolparams.VLESSParams{UUID: "11111111-1111-1111-1111-111111111111"},
+					Transport: &protocolparams.TransportSpec{Kind: contracts.TransportWS, WSPath: ""},
+				},
+			},
+			{
+				name: "vmess",
+				pp: &protocolparams.ProtocolParams{
+					Tag: "vmess-ws-empty", Protocol: contracts.ProtocolVMess, Port: 11002,
+					VMess:     &protocolparams.VMessParams{UUID: "22222222-2222-2222-2222-222222222222"},
+					Transport: &protocolparams.TransportSpec{Kind: contracts.TransportWS, WSPath: ""},
+				},
+			},
+			{
+				name: "trojan",
+				pp: &protocolparams.ProtocolParams{
+					Tag: "trojan-ws-empty", Protocol: contracts.ProtocolTrojan, Port: 11003,
+					Trojan:    &protocolparams.TrojanParams{Password: "pw"},
+					Transport: &protocolparams.TransportSpec{Kind: contracts.TransportWS, WSPath: ""},
+					Security: &protocolparams.SecuritySpec{
+						Kind: contracts.SecurityTLS,
+						TLS:  &protocolparams.TLSSpec{CertFile: "/tmp/c.pem", KeyFile: "/tmp/k.pem"},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				inb, err := FromProtocolParams(tc.pp)
+				if err != nil {
+					t.Fatalf("FromProtocolParams: %v", err)
+				}
+				m, err := BuildListener(inb)
+				if err != nil {
+					t.Fatalf("BuildListener: %v", err)
+				}
+				if m["ws-path"] != "/" {
+					t.Fatalf("ws-path = %v, want \"/\"", m["ws-path"])
+				}
+			})
+		}
+	})
+
+	t.Run("vless_xhttp_empty_path_defaults_to_slash", func(t *testing.T) {
+		inb, err := FromProtocolParams(&protocolparams.ProtocolParams{
+			Tag: "vless-xhttp-empty", Protocol: contracts.ProtocolVLess, Port: 11004,
+			VLESS:     &protocolparams.VLESSParams{UUID: "11111111-1111-1111-1111-111111111111"},
+			Transport: &protocolparams.TransportSpec{Kind: contracts.TransportXHTTP, XHTTPPath: ""},
+		})
+		if err != nil {
+			t.Fatalf("FromProtocolParams: %v", err)
+		}
+		m, err := BuildListener(inb)
+		if err != nil {
+			t.Fatalf("BuildListener: %v", err)
+		}
+		xh, ok := m["xhttp-config"].(map[string]any)
+		if !ok || xh["path"] != "/" {
+			t.Fatalf("xhttp-config = %#v, want path=\"/\"", m["xhttp-config"])
+		}
+	})
+
+	t.Run("grpc_empty_service_name_rejected", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			pp   *protocolparams.ProtocolParams
+		}{
+			{
+				name: "vless",
+				pp: &protocolparams.ProtocolParams{
+					Tag: "vless-grpc-empty", Protocol: contracts.ProtocolVLess, Port: 11005,
+					VLESS:     &protocolparams.VLESSParams{UUID: "11111111-1111-1111-1111-111111111111"},
+					Transport: &protocolparams.TransportSpec{Kind: contracts.TransportGRPC, GRPCServiceName: ""},
+				},
+			},
+			{
+				name: "vmess",
+				pp: &protocolparams.ProtocolParams{
+					Tag: "vmess-grpc-empty", Protocol: contracts.ProtocolVMess, Port: 11006,
+					VMess:     &protocolparams.VMessParams{UUID: "22222222-2222-2222-2222-222222222222"},
+					Transport: &protocolparams.TransportSpec{Kind: contracts.TransportGRPC, GRPCServiceName: "  "},
+				},
+			},
+			{
+				name: "trojan",
+				pp: &protocolparams.ProtocolParams{
+					Tag: "trojan-grpc-empty", Protocol: contracts.ProtocolTrojan, Port: 11007,
+					Trojan:    &protocolparams.TrojanParams{Password: "pw"},
+					Transport: &protocolparams.TransportSpec{Kind: contracts.TransportGRPC, GRPCServiceName: ""},
+					Security: &protocolparams.SecuritySpec{
+						Kind: contracts.SecurityTLS,
+						TLS:  &protocolparams.TLSSpec{CertFile: "/tmp/c.pem", KeyFile: "/tmp/k.pem"},
+					},
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if _, err := FromProtocolParams(tc.pp); !errors.Is(err, ErrMissingCredential) {
+					t.Fatalf("FromProtocolParams err = %v, want ErrMissingCredential", err)
+				}
+				inb := NewMihomoInboundFromProtocolParams(tc.pp)
+				if _, err := BuildListener(inb); !errors.Is(err, ErrMissingCredential) {
+					t.Fatalf("BuildListener err = %v, want ErrMissingCredential", err)
+				}
+			})
+		}
+	})
 }

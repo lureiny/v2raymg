@@ -61,11 +61,27 @@ func parseSecurity(raw map[string]any) (*SecuritySpec, error) {
 // An empty CertFile/KeyFile pair is allowed at the parser layer (the
 // protocol-specific validator enforces whether TLS is required).
 func parseTLS(raw map[string]any) (*TLSSpec, error) {
+	sni := strings.TrimSpace(optionalString(raw, KeySNI))
+	if sni == "" {
+		sni = strings.TrimSpace(optionalString(raw, KeyServerName))
+	}
+	if sni == "" {
+		sni = strings.TrimSpace(optionalString(raw, KeyDomain))
+	}
+	certFile, err := optionalAliasString(raw, KeyCertFile, KeyCertificateFile)
+	if err != nil {
+		return nil, err
+	}
+	keyFile, err := optionalAliasString(raw, KeyKeyFile, KeyKeyFileAlias)
+	if err != nil {
+		return nil, err
+	}
+
 	tls := &TLSSpec{
-		SNI:             optionalString(raw, KeySNI),
+		SNI:             sni,
 		ALPN:            optionalStringSlice(raw, KeyALPN),
-		CertFile:        optionalString(raw, KeyCertFile),
-		KeyFile:         optionalString(raw, KeyKeyFile),
+		CertFile:        certFile,
+		KeyFile:         keyFile,
 		CertSource:      optionalString(raw, KeyCertSource),
 		MinVersion:      optionalString(raw, KeyTLSMinVersion),
 		UTLSFingerprint: optionalString(raw, KeyUTLSFingerprint),
@@ -85,6 +101,20 @@ func parseTLS(raw map[string]any) (*TLSSpec, error) {
 	}
 
 	return tls, nil
+}
+
+// optionalAliasString reads two alias keys from raw without mutating raw.
+// Returns an error if both are present with conflicting non-empty values.
+func optionalAliasString(raw map[string]any, primaryKey, aliasKey string) (string, error) {
+	primary := optionalString(raw, primaryKey)
+	alias := optionalString(raw, aliasKey)
+	if primary != "" && alias != "" && primary != alias {
+		return "", fmt.Errorf("%w: conflicting %q (%q) and %q (%q)", ErrInvalidCombination, primaryKey, primary, aliasKey, alias)
+	}
+	if primary != "" {
+		return primary, nil
+	}
+	return alias, nil
 }
 
 // parseReality reads the Reality handshake configuration.

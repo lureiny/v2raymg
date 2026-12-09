@@ -111,8 +111,8 @@ func TestSingboxInboundProtocolsRoundTripAndExtraRedaction(t *testing.T) {
 			params: map[string]any{
 				"protocol":        "shadowsocks",
 				"port":            uint32(10004),
-				"cipher":          "aes-128-gcm",
-				"password":        "ss-secret-pass",
+				"cipher":          "2022-blake3-aes-128-gcm",
+				"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"udp":             true,
 				"plugin":          "shadow-tls",
 				"plugin_host":     "cloud.example.com:443",
@@ -122,7 +122,7 @@ func TestSingboxInboundProtocolsRoundTripAndExtraRedaction(t *testing.T) {
 			wantProto:       contracts.ProtocolShadowsocks,
 			wantTransport:   contracts.TransportTCP,
 			wantSecurity:    contracts.SecurityNone,
-			forbiddenSecret: []string{"ss-secret-pass", "shadowtls-secret-password"},
+			forbiddenSecret: []string{"MTIzNDU2Nzg5MDEyMzQ1Ng==", "shadowtls-secret-password"},
 			wantExtraKeys:   []string{"cipher", "udp", "plugin", "plugin_opts"},
 		},
 		{
@@ -454,18 +454,71 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 				"protocol": "shadowsocks",
 				"port":     uint32(12010),
 				"cipher":   "rc4-md5",
-				"password": "secret",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 			},
 			wantErr: ErrProtocolNotSupported,
-			wantSub: "cipher",
+			wantSub: "SS-2022-only",
+		},
+		{
+			name: "ss_rejects_classic_aes_128_gcm",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(12110),
+				"cipher":   "aes-128-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+			},
+			wantErr: ErrProtocolNotSupported,
+			wantSub: "SS-2022-only",
+		},
+		{
+			name: "ss_rejects_classic_aes_256_gcm",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(12111),
+				"cipher":   "aes-256-gcm",
+				"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+			},
+			wantErr: ErrProtocolNotSupported,
+			wantSub: "SS-2022-only",
+		},
+		{
+			name: "ss_rejects_classic_chacha20",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(12112),
+				"cipher":   "chacha20-ietf-poly1305",
+				"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+			},
+			wantErr: ErrProtocolNotSupported,
+			wantSub: "SS-2022-only",
+		},
+		{
+			name: "ss_rejects_bad_2022_key_length",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(12113),
+				"cipher":   "2022-blake3-aes-256-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+			},
+			wantSub: "32-byte base64 key",
+		},
+		{
+			name: "ss_rejects_non_base64_2022_key",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(12114),
+				"cipher":   "2022-blake3-aes-128-gcm",
+				"password": "not!valid!base64!key!!",
+			},
+			wantSub: "standard base64",
 		},
 		{
 			name: "ss_rejects_obfs_local",
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(12011),
-				"cipher":   "aes-128-gcm",
-				"password": "secret",
+				"cipher":   "2022-blake3-aes-128-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":   "obfs-local",
 			},
 			wantErr: ErrProtocolNotSupported,
@@ -476,8 +529,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(12012),
-				"cipher":   "aes-128-gcm",
-				"password": "secret",
+				"cipher":   "2022-blake3-aes-128-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":   "simple-obfs",
 			},
 			wantErr: ErrProtocolNotSupported,
@@ -488,8 +541,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(12013),
-				"cipher":   "aes-128-gcm",
-				"password": "secret",
+				"cipher":   "2022-blake3-aes-128-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":   "v2ray-plugin",
 			},
 			wantErr: ErrProtocolNotSupported,
@@ -500,8 +553,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol": "shadowsocks",
 				"port":     uint32(12014),
-				"cipher":   "aes-128-gcm",
-				"password": "secret",
+				"cipher":   "2022-blake3-aes-128-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":   "kcptun",
 			},
 			wantErr: ErrProtocolNotSupported,
@@ -512,8 +565,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol":        "shadowsocks",
 				"port":            uint32(12015),
-				"cipher":          "aes-128-gcm",
-				"password":        "secret",
+				"cipher":          "2022-blake3-aes-128-gcm",
+				"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":          "shadow-tls",
 				"plugin_version":  "3",
 				"plugin_password": "stpwd",
@@ -526,8 +579,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol":        "shadowsocks",
 				"port":            uint32(12016),
-				"cipher":          "aes-128-gcm",
-				"password":        "secret",
+				"cipher":          "2022-blake3-aes-128-gcm",
+				"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":          "shadow-tls",
 				"plugin_host":     "example.com",
 				"plugin_version":  "4",
@@ -541,8 +594,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol":       "shadowsocks",
 				"port":           uint32(12017),
-				"cipher":         "aes-128-gcm",
-				"password":       "secret",
+				"cipher":         "2022-blake3-aes-128-gcm",
+				"password":       "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":         "shadow-tls",
 				"plugin_host":    "example.com",
 				"plugin_version": "3",
@@ -555,8 +608,8 @@ func TestSingboxInboundValidationRejections(t *testing.T) {
 			params: map[string]any{
 				"protocol":       "shadowsocks",
 				"port":           uint32(12018),
-				"cipher":         "aes-128-gcm",
-				"password":       "secret",
+				"cipher":         "2022-blake3-aes-128-gcm",
+				"password":       "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 				"plugin":         "shadow-tls",
 				"plugin_host":    "example.com",
 				"plugin_version": "2",
@@ -686,8 +739,8 @@ func TestSingboxInboundShadowTLSv1AllowsEmptyPassword(t *testing.T) {
 	inb, err := fastAddBuildInbound("stls-v1", map[string]any{
 		"protocol":       "shadowsocks",
 		"port":           uint32(12050),
-		"cipher":         "aes-128-gcm",
-		"password":       "sspass",
+		"cipher":         "2022-blake3-aes-128-gcm",
+		"password":       "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 		"plugin":         "shadow-tls",
 		"plugin_host":    "example.com",
 		"plugin_version": "1",
@@ -734,5 +787,41 @@ func TestSingboxInboundListenAddrAndCertCleanup(t *testing.T) {
 	pp.Security.TLS.CertSource = "acme"
 	if got := inb.cleanupCertFiles(); len(got) != 0 {
 		t.Fatalf("cleanupCertFiles for acme = %v, want empty", got)
+	}
+}
+
+func TestSingboxInboundValidateAndBuildConfigRejectClassicSS(t *testing.T) {
+	classic := NewSingboxInboundFromProtocolParams(&protocolparams.ProtocolParams{
+		Tag:      "legacy-ss",
+		Protocol: contracts.ProtocolShadowsocks,
+		Port:     12101,
+		SS: &protocolparams.SSParams{
+			Cipher:   "aes-256-gcm",
+			Password: "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+			UDP:      true,
+		},
+	})
+	if err := classic.Validate(); !errors.Is(err, ErrProtocolNotSupported) {
+		t.Fatalf("Validate classic SS err = %v, want ErrProtocolNotSupported", err)
+	}
+	if _, err := BuildConfig(SingboxConfig{}, []*SingboxInbound{classic}); !errors.Is(err, ErrProtocolNotSupported) {
+		t.Fatalf("BuildConfig classic SS err = %v, want ErrProtocolNotSupported", err)
+	}
+
+	shortKey := NewSingboxInboundFromProtocolParams(&protocolparams.ProtocolParams{
+		Tag:      "short-ss2022",
+		Protocol: contracts.ProtocolShadowsocks,
+		Port:     12102,
+		SS: &protocolparams.SSParams{
+			Cipher:   "2022-blake3-aes-256-gcm",
+			Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", // 16B key for 32B cipher
+			UDP:      true,
+		},
+	})
+	if err := shortKey.Validate(); !errors.Is(err, protocolparams.ErrInvalidCombination) {
+		t.Fatalf("Validate short 2022 key err = %v, want ErrInvalidCombination", err)
+	}
+	if _, err := BuildConfig(SingboxConfig{}, []*SingboxInbound{shortKey}); !errors.Is(err, protocolparams.ErrInvalidCombination) {
+		t.Fatalf("BuildConfig short 2022 key err = %v, want ErrInvalidCombination", err)
 	}
 }

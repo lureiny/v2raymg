@@ -185,7 +185,7 @@ func TestClusterE2E_DynamicContainerLifecycle(t *testing.T) {
 		"tag":          mihomoTag,
 		"container":    "mihomo",
 		"protocol":     "ss",
-		"method":       "aes-256-gcm",
+		"method":       "2022-blake3-aes-256-gcm",
 		"inbound_type": "direct",
 		"remark":       "DynMihomoB",
 	})
@@ -196,7 +196,7 @@ func TestClusterE2E_DynamicContainerLifecycle(t *testing.T) {
 		"tag":          xrayTag,
 		"container":    "xray",
 		"protocol":     "ss",
-		"method":       "aes-256-gcm",
+		"method":       "2022-blake3-aes-256-gcm",
 		"inbound_type": "direct",
 		"remark":       "DynXrayB",
 	})

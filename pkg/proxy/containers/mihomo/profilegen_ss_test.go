@@ -25,17 +25,17 @@ func TestFillSSListener_PlainAES(t *testing.T) {
 	inb := makeSSTCInbound(t, "ss-plain", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     uint32(8388),
-		"password": "secret",
-		"cipher":   "aes-256-gcm",
+		"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"cipher":   "2022-blake3-aes-256-gcm",
 	})
 	m := map[string]any{}
 	if err := fillSSListener(m, inb); err != nil {
 		t.Fatalf("fillSSListener: %v", err)
 	}
-	if m["password"] != "secret" {
+	if m["password"] != "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=" {
 		t.Errorf("password = %q", m["password"])
 	}
-	if m["cipher"] != "aes-256-gcm" {
+	if m["cipher"] != "2022-blake3-aes-256-gcm" {
 		t.Errorf("cipher = %q", m["cipher"])
 	}
 	if udp, ok := m["udp"].(bool); !ok || !udp {
@@ -50,7 +50,7 @@ func TestFillSSListener_AEAD2022(t *testing.T) {
 	inb := makeSSTCInbound(t, "ss-2022", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     uint32(8388),
-		"password": "secret32byteslong00000000000000",
+		"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
 		"cipher":   "2022-blake3-aes-256-gcm",
 	})
 	m := map[string]any{}
@@ -66,8 +66,8 @@ func TestFillSSListener_UDPFalse(t *testing.T) {
 	inb := makeSSTCInbound(t, "ss-noUDP", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     uint32(8388),
-		"password": "secret",
-		"cipher":   "aes-256-gcm",
+		"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"cipher":   "2022-blake3-aes-256-gcm",
 		"udp":      false,
 	})
 	m := map[string]any{}
@@ -83,8 +83,8 @@ func TestFillSSListener_ObfsPlugin(t *testing.T) {
 	inb := makeSSTCInbound(t, "ss-obfs", map[string]any{
 		"protocol":    "shadowsocks",
 		"port":        uint32(8388),
-		"password":    "secret",
-		"cipher":      "aes-256-gcm",
+		"password":    "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"cipher":      "2022-blake3-aes-256-gcm",
 		"plugin":      "obfs",
 		"plugin_mode": "http",
 		"plugin_host": "cdn.example.com",
@@ -114,8 +114,8 @@ func TestFillSSListener_ShadowTLS_SkipsPlugin(t *testing.T) {
 	inb := makeSSTCInbound(t, "ss-stls", map[string]any{
 		"protocol":        "shadowsocks",
 		"port":            uint32(8388),
-		"password":        "secret",
-		"cipher":          "aes-256-gcm",
+		"password":        "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+		"cipher":          "2022-blake3-aes-256-gcm",
 		"plugin":          "shadow-tls",
 		"plugin_host":     "www.microsoft.com",
 		"plugin_password": "shadow-pw",
@@ -132,15 +132,15 @@ func TestFillSSListener_ShadowTLS_SkipsPlugin(t *testing.T) {
 
 func TestFillSSListener_Legacy_SharedCred(t *testing.T) {
 	inb := NewMihomoInbound("ss-legacy", contracts.ProtocolShadowsocks, 8388,
-		MihomoSharedCred{Password: "pw", Cipher: "aes-128-gcm"})
+		MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"})
 	m := map[string]any{}
 	if err := fillSSListener(m, inb); err != nil {
 		t.Fatalf("fillSSListener legacy: %v", err)
 	}
-	if m["password"] != "pw" {
+	if m["password"] != "MTIzNDU2Nzg5MDEyMzQ1Ng==" {
 		t.Errorf("legacy password = %q", m["password"])
 	}
-	if m["cipher"] != "aes-128-gcm" {
+	if m["cipher"] != "2022-blake3-aes-128-gcm" {
 		t.Errorf("legacy cipher = %q", m["cipher"])
 	}
 	if _, ok := m["udp"]; ok {

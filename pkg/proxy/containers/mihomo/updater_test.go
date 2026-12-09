@@ -13,8 +13,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools"
@@ -638,10 +641,11 @@ func TestUpdater_Update_StartSucceededButNotReady_Rollback(t *testing.T) {
 	assert.True(t, errors.Is(err, readyErr), "original readiness cause must remain reachable via errors.Is")
 
 	// Full call ordering: Stop (pre-swap) → Start → WaitReady (fail) → Stop
-	// (post-failure cleanup) → Rollback.
-	assert.Equal(t, int32(1), pc.startN.Load(), "Start must have been invoked once")
-	assert.Equal(t, int32(1), pc.readyN.Load(), "WaitReady must have been invoked once")
-	assert.Equal(t, int32(2), pc.stopN.Load(), "Stop runs both pre-swap and post-readiness-failure")
+	// (post-failure cleanup) → Rollback → Start (retry rolled-back binary) →
+	// WaitReady → Stop (cleanup after retry also not ready).
+	assert.Equal(t, int32(2), pc.startN.Load(), "Start must try new binary once and rolled-back binary once")
+	assert.Equal(t, int32(2), pc.readyN.Load(), "WaitReady must run for new binary and rolled-back binary")
+	assert.Equal(t, int32(3), pc.stopN.Load(), "Stop runs pre-swap, post-readiness-failure, and post-rollback-readiness-failure")
 	assert.Equal(t, int32(1), sw.rollbackCount.Load(), "rollback must be invoked")
 	assert.False(t, result.Restarted, "Restarted must remain false when readiness fails")
 }
@@ -1113,4 +1117,284 @@ func TestGunzipToTemp_BadGzip(t *testing.T) {
 	dst, err := gunzipToTemp(src, dir)
 	require.Error(t, err)
 	assert.Empty(t, dst)
+}
+
+func TestUpdater_Update_Arm64Assets(t *testing.T) {
+	t.Cleanup(func() {
+		updaterRuntimeGOOS = runtime.GOOS
+		updaterRuntimeGOARCH = runtime.GOARCH
+	})
+	updaterRuntimeGOOS = "linux"
+	updaterRuntimeGOARCH = "arm64"
+
+	t.Run("stable_arm64", func(t *testing.T) {
+		rel := &tools.GitHubRelease{
+			TagName: "v1.19.24",
+			Assets: []tools.GitHubAsset{
+				{Name: "mihomo-linux-amd64-v1-v1.19.24.gz", URL: "https://gh/amd64.gz"},
+				{Name: "mihomo-linux-arm64-v1.19.24.gz", URL: "https://gh/arm64.gz"},
+			},
+		}
+		dl := newFakeDownloader()
+		dl.bytes["https://gh/arm64.gz"] = gzipBytes(t, []byte("arm64-bin"))
+		sw := &fakeSwapper{}
+		u := newUpdaterForTest(t, &fakeReleaseClient{release: rel}, dl, sw, &fakeProcessCtrl{isRunning: true})
+
+		res, err := u.Update(context.Background(), container.UpdateRequest{TargetTag: "v1.19.24"})
+		require.NoError(t, err)
+		assert.True(t, res.Restarted)
+		assert.Equal(t, 1, dl.calls["https://gh/arm64.gz"])
+		assert.Equal(t, 0, dl.calls["https://gh/amd64.gz"])
+	})
+
+	t.Run("alpha_arm64", func(t *testing.T) {
+		rel := &tools.GitHubRelease{
+			TagName: "Prerelease-Alpha",
+			Assets: []tools.GitHubAsset{
+				{Name: "mihomo-linux-arm64-go120-alpha-1fea551.gz", URL: "https://gh/arm64-go120.gz"},
+				{Name: "mihomo-linux-arm64-alpha-1fea551.gz", URL: "https://gh/arm64-alpha.gz"},
+			},
+		}
+		dl := newFakeDownloader()
+		dl.bytes["https://gh/arm64-alpha.gz"] = gzipBytes(t, []byte("arm64-alpha-bin"))
+		u := newUpdaterForTest(t, &fakeReleaseClient{release: rel}, dl, &fakeSwapper{}, nil)
+
+		_, err := u.Update(context.Background(), container.UpdateRequest{
+			TargetTag:     "Prerelease-Alpha",
+			RestartPolicy: container.RestartPolicyNever,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, dl.calls["https://gh/arm64-alpha.gz"])
+		assert.Equal(t, 0, dl.calls["https://gh/arm64-go120.gz"])
+	})
+}
+
+type diskBinaryAwareProcessCtrl struct {
+	binPath  string
+	failBody string
+	failMode string // "start" or "ready"
+	running  atomic.Bool
+	starts   atomic.Int32
+	stops    atomic.Int32
+	readies  atomic.Int32
+}
+
+func (p *diskBinaryAwareProcessCtrl) Start() error {
+	p.starts.Add(1)
+	if p.failMode == "start" {
+		data, _ := os.ReadFile(p.binPath)
+		if string(data) == p.failBody {
+			return errors.New("new binary start boom")
+		}
+	}
+	p.running.Store(true)
+	return nil
+}
+
+func (p *diskBinaryAwareProcessCtrl) Stop() error {
+	p.stops.Add(1)
+	p.running.Store(false)
+	return nil
+}
+
+func (p *diskBinaryAwareProcessCtrl) IsRunning() bool { return p.running.Load() }
+
+func (p *diskBinaryAwareProcessCtrl) WaitReady(_ context.Context) error {
+	p.readies.Add(1)
+	if p.failMode == "ready" {
+		data, _ := os.ReadFile(p.binPath)
+		if string(data) == p.failBody {
+			return errors.New("new binary never ready")
+		}
+	}
+	return nil
+}
+
+func TestUpdater_Update_RollbackRestartsPreviousBinary(t *testing.T) {
+	t.Cleanup(func() {
+		updaterRuntimeGOOS = runtime.GOOS
+		updaterRuntimeGOARCH = runtime.GOARCH
+	})
+	updaterRuntimeGOOS = "linux"
+	updaterRuntimeGOARCH = "amd64"
+
+	for _, failMode := range []string{"start", "ready"} {
+		t.Run("restart_old_after_"+failMode+"_failure", func(t *testing.T) {
+			dir := t.TempDir()
+			binPath := filepath.Join(dir, "mihomo")
+			require.NoError(t, os.WriteFile(binPath, []byte("old-bin"), 0755))
+
+			u, err := NewUpdater(UpdaterConfig{BinaryPath: binPath, DownloadDir: dir, ReadinessTimeout: 200 * time.Millisecond})
+			require.NoError(t, err)
+			dl := newFakeDownloader()
+			dl.bytes["https://gh/stable-v1.gz"] = gzipBytes(t, []byte("new-bin"))
+			u.releaseClient = &fakeReleaseClient{release: stableRelease()}
+			u.downloader = dl
+
+			pc := &diskBinaryAwareProcessCtrl{
+				binPath:  binPath,
+				failBody: "new-bin",
+				failMode: failMode,
+			}
+			pc.running.Store(true)
+			u.SetProcessController(pc)
+
+			_, err = u.Update(context.Background(), container.UpdateRequest{TargetTag: "v1.19.24"})
+			require.Error(t, err)
+			assert.True(t, errors.Is(err, ErrRestartFailed))
+
+			got, readErr := os.ReadFile(binPath)
+			require.NoError(t, readErr)
+			assert.Equal(t, "old-bin", string(got))
+			assert.True(t, pc.IsRunning(), "previously running process must be restarted with rolled-back binary")
+			assert.Equal(t, int32(2), pc.starts.Load())
+		})
+	}
+}
+
+func TestContainer_Update_HonorsReleaseTagAndStartNoDeadlock(t *testing.T) {
+	t.Cleanup(func() {
+		updaterRuntimeGOOS = runtime.GOOS
+		updaterRuntimeGOARCH = runtime.GOARCH
+	})
+	updaterRuntimeGOOS = "linux"
+	updaterRuntimeGOARCH = "amd64"
+
+	t.Run("empty_TargetTag_honors_ReleaseTag", func(t *testing.T) {
+		rel := &tools.GitHubRelease{
+			TagName: "v1.19.20",
+			Assets:  []tools.GitHubAsset{{Name: "mihomo-linux-amd64-v1-v1.19.20.gz", URL: "https://gh/v1.19.20.gz"}},
+		}
+		var requestedTag string
+		rc := &capturingReleaseClient{
+			fn: func(tag string) (*tools.GitHubRelease, error) {
+				requestedTag = tag
+				return rel, nil
+			},
+		}
+		dl := newFakeDownloader()
+		dl.bytes["https://gh/v1.19.20.gz"] = gzipBytes(t, []byte("bin"))
+		cfg := makeBaseContainerCfg(t, false)
+		cfg.ReleaseTag = "v1.19.20"
+		u, err := NewUpdater(UpdaterConfig{BinaryPath: cfg.BinaryPath, DownloadDir: t.TempDir()})
+		require.NoError(t, err)
+		u.releaseClient = rc
+		u.downloader = dl
+		u.swapper = &fakeSwapper{}
+
+		c, err := NewMihomoContainer(cfg, WithUpdater(u))
+		require.NoError(t, err)
+		defer c.Close()
+
+		res, err := c.Update(context.Background(), container.UpdateRequest{RestartPolicy: container.RestartPolicyNever})
+		require.NoError(t, err)
+		assert.Equal(t, "v1.19.20", requestedTag)
+		assert.Equal(t, "v1.19.20", res.ToVersion)
+	})
+
+	t.Run("start_auto_download_and_update_do_not_deadlock", func(t *testing.T) {
+		dir := t.TempDir()
+		binPath := filepath.Join(dir, "mihomo")
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/version":
+				_, _ = w.Write([]byte(`{"version":"1.19.24","meta":true}`))
+			case r.Method == http.MethodPut && r.URL.Path == "/configs":
+				w.WriteHeader(http.StatusNoContent)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		dlStarted := make(chan struct{})
+		releaseDL := make(chan struct{})
+		var startOnce sync.Once
+		dl := &blockingAssetDownloader{
+			bytes: map[string][]byte{
+				"https://gh/stable-v1.gz": gzipBytes(t, []byte("#!/bin/sh\nexec sleep 60\n")),
+			},
+			onDownload: func() {
+				startOnce.Do(func() { close(dlStarted) })
+				<-releaseDL
+			},
+		}
+
+		cfg := MihomoConfig{
+			BinaryPath:         binPath,
+			ConfigFilePath:     filepath.Join(dir, "mihomo.yaml"),
+			DataDir:            dir,
+			ExternalController: strings.TrimPrefix(srv.URL, "http://"),
+			ReleaseTag:         "v1.19.24",
+			AutoDownload:       true,
+		}
+		u, err := NewUpdater(UpdaterConfig{BinaryPath: binPath, DownloadDir: dir, ReadinessTimeout: 2 * time.Second})
+		require.NoError(t, err)
+		u.releaseClient = &fakeReleaseClient{release: stableRelease()}
+		u.downloader = dl
+
+		c, err := NewMihomoContainer(cfg, WithUpdater(u))
+		require.NoError(t, err)
+		u.SetProcessController(&mihomoProcessController{c: c})
+		defer func() {
+			_ = c.Stop()
+			c.Close()
+		}()
+
+		startErrCh := make(chan error, 1)
+		go func() { startErrCh <- c.Start() }()
+
+		select {
+		case <-dlStarted:
+		case <-time.After(3 * time.Second):
+			close(releaseDL)
+			t.Fatal("timed out waiting for Start auto-download")
+		}
+
+		// Launch concurrent Update while Start holds BaseContainer.opMu inside EnsureInstalled (downloadMu).
+		updateErrCh := make(chan error, 1)
+		go func() {
+			_, err := c.Update(context.Background(), container.UpdateRequest{TargetTag: "v1.19.24"})
+			updateErrCh <- err
+		}()
+		time.Sleep(50 * time.Millisecond)
+		close(releaseDL)
+
+		select {
+		case err := <-startErrCh:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Start deadlocked against concurrent Update")
+		}
+		select {
+		case err := <-updateErrCh:
+			require.NoError(t, err)
+		case <-time.After(5 * time.Second):
+			t.Fatal("Update deadlocked against concurrent Start")
+		}
+	})
+}
+
+type capturingReleaseClient struct {
+	fn func(tag string) (*tools.GitHubRelease, error)
+}
+
+func (c *capturingReleaseClient) FetchRelease(_ context.Context, _, _, tag string) (*tools.GitHubRelease, error) {
+	return c.fn(tag)
+}
+
+type blockingAssetDownloader struct {
+	bytes      map[string][]byte
+	onDownload func()
+}
+
+func (d *blockingAssetDownloader) DownloadToFile(_ context.Context, url, output string) error {
+	if d.onDownload != nil {
+		d.onDownload()
+	}
+	data, ok := d.bytes[url]
+	if !ok {
+		return fmt.Errorf("unexpected url %s", url)
+	}
+	return os.WriteFile(output, data, 0600)
 }

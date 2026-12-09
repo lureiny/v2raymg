@@ -80,11 +80,11 @@ func TestMihomoInbound_Validate(t *testing.T) {
 		},
 		{
 			name:    "shadowsocks ok",
-			inbound: NewMihomoInbound("t", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Password: "pw", Cipher: "aes-128-gcm"}),
+			inbound: NewMihomoInbound("t", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"}),
 		},
 		{
 			name:    "shadowsocks missing password",
-			inbound: NewMihomoInbound("t", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Cipher: "aes-128-gcm"}),
+			inbound: NewMihomoInbound("t", contracts.ProtocolShadowsocks, 10001, MihomoSharedCred{Cipher: "2022-blake3-aes-128-gcm"}),
 			wantErr: ErrMissingCredential,
 		},
 		{
@@ -241,7 +241,7 @@ func TestMihomoInbound_ToNative_FromNative_RoundTrip(t *testing.T) {
 	tests := []*MihomoInbound{
 		NewMihomoInbound("vmess-a", contracts.ProtocolVMess, 10001, MihomoSharedCred{UUID: "uuid-a"}),
 		NewMihomoInbound("trojan-b", contracts.ProtocolTrojan, 10002, MihomoSharedCred{Password: "pw-b"}),
-		NewMihomoInbound("ss-c", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "pw-c", Cipher: "aes-128-gcm"}),
+		NewMihomoInbound("ss-c", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"}),
 	}
 	for _, orig := range tests {
 		t.Run(string(orig.Protocol()), func(t *testing.T) {
@@ -689,4 +689,115 @@ func TestMihomo_RejectsUnsupportedTransportsBeforePersisting(t *testing.T) {
 			t.Fatalf("expected 0 persisted records after rejected FastAddInbound calls, got %d", len(records))
 		}
 	})
+}
+
+func TestMihomoInbound_SS2022ValidationAndExtraRedaction(t *testing.T) {
+	c, fm := newClaimingContainer(t, 26200, 26299)
+
+	for _, tc := range []struct {
+		tag    string
+		params map[string]any
+		wantIs error
+	}{
+		{
+			tag: "ss-classic-128",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(26201),
+				"cipher":   "aes-128-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+			},
+			wantIs: ErrProtocolNotSupported,
+		},
+		{
+			tag: "ss-classic-256",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(26202),
+				"cipher":   "aes-256-gcm",
+				"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+			},
+			wantIs: ErrProtocolNotSupported,
+		},
+		{
+			tag: "ss-classic-chacha",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(26203),
+				"cipher":   "chacha20-ietf-poly1305",
+				"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+			},
+			wantIs: ErrProtocolNotSupported,
+		},
+		{
+			tag: "ss-bad-2022-keylen",
+			params: map[string]any{
+				"protocol": "shadowsocks",
+				"port":     uint32(26204),
+				"cipher":   "2022-blake3-aes-256-gcm",
+				"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==", // 16B for 32B cipher
+			},
+			wantIs: protocolparams.ErrInvalidCombination,
+		},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			err := c.FastAddInbound(tc.tag, tc.params)
+			if !errors.Is(err, tc.wantIs) {
+				t.Fatalf("FastAddInbound(%s) err = %v, want %v", tc.tag, err, tc.wantIs)
+			}
+			port := tc.params["port"].(uint32)
+			if allocErr := fm.AllocateSpecificPort(port); allocErr != nil {
+				t.Fatalf("port %d leaked on rejected SS add: %v", port, allocErr)
+			}
+			fm.ReleasePort(port)
+		})
+	}
+
+	// Direct Validate() rejects classic SS on both SharedCred and ProtocolParams paths.
+	if err := NewMihomoInbound("legacy-classic", contracts.ProtocolShadowsocks, 26210, MihomoSharedCred{
+		Cipher: "aes-256-gcm", Password: "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
+	}).Validate(); !errors.Is(err, ErrProtocolNotSupported) {
+		t.Fatalf("Validate legacy classic SS err = %v, want ErrProtocolNotSupported", err)
+	}
+
+	// D4-13: Extra() / Config().Extensions must redact password/passwd in plugin_opts.
+	inb, err := FromProtocolParams(&protocolparams.ProtocolParams{
+		Tag:      "stls-redact",
+		Protocol: contracts.ProtocolShadowsocks,
+		Port:     26211,
+		SS: &protocolparams.SSParams{
+			Cipher:   "2022-blake3-aes-128-gcm",
+			Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+			UDP:      true,
+			Plugin:   "shadow-tls",
+			PluginOpts: map[string]string{
+				"host":     "edge.example.com",
+				"version":  "3",
+				"password": "shadowtls-top-secret",
+				"passwd":   "shadowtls-alt-secret",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("FromProtocolParams: %v", err)
+	}
+	extra := inb.Extra()
+	opts, ok := extra["plugin_opts"].(map[string]string)
+	if !ok {
+		t.Fatalf("Extra plugin_opts missing or wrong type: %T (%v)", extra["plugin_opts"], extra)
+	}
+	if opts["host"] != "edge.example.com" || opts["version"] != "3" {
+		t.Fatalf("non-secret plugin_opts lost: %+v", opts)
+	}
+	for _, secretKey := range []string{"password", "passwd"} {
+		if _, leaked := opts[secretKey]; leaked {
+			t.Fatalf("Extra plugin_opts leaked %q: %+v", secretKey, opts)
+		}
+	}
+	cfgOpts, _ := inb.Config().Extensions["plugin_opts"].(map[string]string)
+	for _, secretKey := range []string{"password", "passwd"} {
+		if _, leaked := cfgOpts[secretKey]; leaked {
+			t.Fatalf("Config().Extensions plugin_opts leaked %q: %+v", secretKey, cfgOpts)
+		}
+	}
 }

@@ -820,8 +820,8 @@ func TestSingboxTCPPostStopRollback(t *testing.T) {
 	if err := c.FastAddInbound("base-tcp", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     basePort,
-		"cipher":   "aes-128-gcm",
-		"password": "safe-ss-password",
+		"cipher":   "2022-blake3-aes-128-gcm",
+		"password": "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 	}); err != nil {
 		t.Fatalf("FastAddInbound(base-tcp): %v", err)
 	}
@@ -843,10 +843,14 @@ func TestSingboxTCPPostStopRollback(t *testing.T) {
 	// Rollback MUST use prevSnapshot (without bad-tcp!) so base-tcp recovers and c.IsRunning() == true!
 	failPort := reserveFreeTCPPort(t)
 	err = c.FastAddInbound("bad-tcp", map[string]any{
-		"protocol": "shadowsocks",
-		"port":     failPort,
-		"cipher":   "aes-128-gcm",
-		"password": "FAIL_RUN_MARKER",
+		"protocol":        "shadowsocks",
+		"port":            failPort,
+		"cipher":          "2022-blake3-aes-128-gcm",
+		"password":        "MDEyMzQ1Njc4OTAxMjM0NQ==",
+		"plugin":          "shadow-tls",
+		"plugin_host":     "example.com",
+		"plugin_version":  "3",
+		"plugin_password": "FAIL_RUN_MARKER",
 	})
 	if err == nil || !strings.Contains(err.Error(), "readiness") {
 		t.Fatalf("expected readiness rollback error, got: %v", err)
@@ -1139,18 +1143,22 @@ func TestSingboxRemoveInboundRollbackRestoresUserPorts(t *testing.T) {
 		keepPort := reserveFreeTCPPort(t)
 		rmPort := reserveFreeTCPPort(t)
 		if err := c.FastAddInbound("keep-inb", map[string]any{
-			"protocol": "shadowsocks",
-			"port":     keepPort,
-			"cipher":   "aes-128-gcm",
-			"password": marker,
+			"protocol":        "shadowsocks",
+			"port":            keepPort,
+			"cipher":          "2022-blake3-aes-128-gcm",
+			"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+			"plugin":          "shadow-tls",
+			"plugin_host":     "example.com",
+			"plugin_version":  "3",
+			"plugin_password": marker,
 		}); err != nil {
 			t.Fatalf("FastAddInbound(keep-inb): %v", err)
 		}
 		if err := c.FastAddInbound("removable-inb", map[string]any{
 			"protocol": "shadowsocks",
 			"port":     rmPort,
-			"cipher":   "aes-128-gcm",
-			"password": "rm-safe-password",
+			"cipher":   "2022-blake3-aes-128-gcm",
+			"password": "MDEyMzQ1Njc4OTAxMjM0NQ==",
 		}); err != nil {
 			t.Fatalf("FastAddInbound(removable-inb): %v", err)
 		}
@@ -1185,4 +1193,124 @@ func TestSingboxRemoveInboundRollbackRestoresUserPorts(t *testing.T) {
 	t.Run("post_check_run_rollback_reconciles_user_ports", func(t *testing.T) {
 		runCase(t, "FAIL_REMOVE_RUN_MARKER", "readiness")
 	})
+}
+
+func TestSingboxFastAddRollbackCleansScratchCertsAndPreservesPreSupplied(t *testing.T) {
+	dir := t.TempDir()
+	fakeBin := writeTCPFakeSingboxScript(t, dir)
+	sm, fm, um := newContainerTestDeps(t, 47000, 47050)
+
+	var sc SingboxConfig
+	if err := sc.Decode(map[string]any{
+		"binary_path":      fakeBin,
+		"config_file_path": filepath.Join(dir, "sing-box.json"),
+		"data_dir":         dir,
+		"auto_download":    false,
+	}); err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	c, err := NewSingboxContainer(sc, WithStoreMgr(sm), WithPortClaimer(fm), WithUserManager(um))
+	if err != nil {
+		t.Fatalf("NewSingboxContainer: %v", err)
+	}
+	defer c.Close()
+
+	// Seed an inbound using a generated scratch PEM so rollback of a duplicate tag or
+	// failing add checks sibling preservation too.
+	sharedCert := filepath.Join(c.CertScratchDir(), "shared-pem.crt")
+	sharedKey := filepath.Join(c.CertScratchDir(), "shared-pem.key")
+	if err := os.WriteFile(sharedCert, []byte("cert"), 0600); err != nil {
+		t.Fatalf("write shared cert: %v", err)
+	}
+	if err := os.WriteFile(sharedKey, []byte("key"), 0600); err != nil {
+		t.Fatalf("write shared key: %v", err)
+	}
+	p0 := reserveFreeTCPPort(t)
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        p0,
+		"password":    "pw0",
+		"security":    "tls",
+		"cert_source": "pem",
+		"cert_file":   sharedCert,
+		"key_file":    sharedKey,
+	}); err != nil {
+		t.Fatalf("FastAddInbound(existing-tls): %v", err)
+	}
+
+	// 1. Newly generated self_signed cert inside CertScratchDir must be deleted when FastAddInbound fails.
+	newCert := filepath.Join(c.CertScratchDir(), "rollback-self.crt")
+	newKey := filepath.Join(c.CertScratchDir(), "rollback-self.key")
+	if err := os.WriteFile(newCert, []byte("new-cert"), 0600); err != nil {
+		t.Fatalf("write newCert: %v", err)
+	}
+	if err := os.WriteFile(newKey, []byte("new-key"), 0600); err != nil {
+		t.Fatalf("write newKey: %v", err)
+	}
+	err = c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        reserveFreeTCPPort(t),
+		"password":    "pw-dup",
+		"security":    "tls",
+		"cert_source": "self_signed",
+		"cert_file":   newCert,
+		"key_file":    newKey,
+	})
+	if err == nil {
+		t.Fatal("expected duplicate tag FastAddInbound error")
+	}
+	if _, statErr := os.Stat(newCert); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rolled-back scratch cert deleted, stat err = %v", statErr)
+	}
+	if _, statErr := os.Stat(newKey); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rolled-back scratch key deleted, stat err = %v", statErr)
+	}
+
+	// 2. Shared PEM still used by existing-tls must NOT be deleted on rollback.
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        reserveFreeTCPPort(t),
+		"password":    "pw-dup2",
+		"security":    "tls",
+		"cert_source": "pem",
+		"cert_file":   sharedCert,
+		"key_file":    sharedKey,
+	}); err == nil {
+		t.Fatal("expected duplicate tag FastAddInbound error")
+	}
+	if _, statErr := os.Stat(sharedCert); statErr != nil {
+		t.Fatalf("shared scratch cert must survive rollback: %v", statErr)
+	}
+	if _, statErr := os.Stat(sharedKey); statErr != nil {
+		t.Fatalf("shared scratch key must survive rollback: %v", statErr)
+	}
+
+	// 3. Caller-pre-supplied cert files ("file") must NEVER be deleted on rollback,
+	// even if located under DataDir or outside CertScratchDir.
+	callerDir := t.TempDir()
+	callerCert := filepath.Join(callerDir, "caller.crt")
+	callerKey := filepath.Join(c.CertScratchDir(), "caller-in-datadir.key")
+	if err := os.WriteFile(callerCert, []byte("caller-cert"), 0600); err != nil {
+		t.Fatalf("write callerCert: %v", err)
+	}
+	if err := os.WriteFile(callerKey, []byte("caller-key"), 0600); err != nil {
+		t.Fatalf("write callerKey: %v", err)
+	}
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        reserveFreeTCPPort(t),
+		"password":    "pw-caller",
+		"security":    "tls",
+		"cert_source": "file",
+		"cert_file":   callerCert,
+		"key_file":    callerKey,
+	}); err == nil {
+		t.Fatal("expected duplicate tag FastAddInbound error")
+	}
+	if _, statErr := os.Stat(callerCert); statErr != nil {
+		t.Fatalf("caller cert must survive rollback: %v", statErr)
+	}
+	if _, statErr := os.Stat(callerKey); statErr != nil {
+		t.Fatalf("caller key must survive rollback: %v", statErr)
+	}
 }

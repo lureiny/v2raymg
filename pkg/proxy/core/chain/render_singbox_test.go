@@ -364,6 +364,31 @@ func TestRenderSingboxOutbounds_AllSupportedProtocols(t *testing.T) {
 		if _, hasServer := prim["server"]; hasServer {
 			t.Errorf("detoured shadowsocks should omit server: %+v", prim)
 		}
+
+		// ShadowTLS host with :port strips :port cleanly so sing-box doesn't NXDOMAIN at dial time.
+		for _, tc := range []struct {
+			rawHost string
+			wantSNI string
+		}{
+			{"www.microsoft.com:443", "www.microsoft.com"},
+			{"127.0.0.1:443", "127.0.0.1"},
+			{"[::1]:443", "::1"},
+			{"bare.example.com", "bare.example.com"},
+		} {
+			stPortVal := url.QueryEscape("shadow-tls;host=" + tc.rawHost + ";passwd=stls-pw;version=3")
+			specPort, err := ParseURI("ss://" + ui + "@1.2.3.4:443?plugin=" + stPortVal)
+			if err != nil {
+				t.Fatalf("ParseURI(%s): %v", tc.rawHost, err)
+			}
+			obsPort, err := RenderSingboxOutbounds("__chain_out__:ss-st-port", specPort)
+			if err != nil {
+				t.Fatalf("RenderSingboxOutbounds(%s): %v", tc.rawHost, err)
+			}
+			gotSNI := obsPort[0]["tls"].(map[string]any)["server_name"]
+			if gotSNI != tc.wantSNI {
+				t.Errorf("shadowtls server_name(%q) = %q, want %q", tc.rawHost, gotSNI, tc.wantSNI)
+			}
+		}
 	})
 
 	t.Run("hysteria2 mport conversion obfs and spki pin", func(t *testing.T) {
@@ -431,7 +456,8 @@ func TestRenderSingboxOutbounds_AllSupportedProtocols(t *testing.T) {
 	})
 
 	t.Run("anytls", func(t *testing.T) {
-		spec, err := ParseURI("anytls://apw@[2001:db8::1]:443?sni=any.example.com&insecure=1&hpkp=chrome&alpn=h2,http/1.1")
+		pin := testSingboxSPKIPin()
+		spec, err := ParseURI("anytls://apw@[2001:db8::1]:443?sni=any.example.com&insecure=1&fp=chrome&hpkp=" + url.QueryEscape("sha256/"+pin) + "&alpn=h2,http/1.1")
 		if err != nil {
 			t.Fatalf("ParseURI: %v", err)
 		}
@@ -445,11 +471,41 @@ func TestRenderSingboxOutbounds_AllSupportedProtocols(t *testing.T) {
 		}
 		tlsMap := m["tls"].(map[string]any)
 		if tlsMap["enabled"] != true || tlsMap["insecure"] != true || tlsMap["server_name"] != "any.example.com" ||
+			tlsMap["certificate_public_key_sha256"] != pin ||
 			!reflect.DeepEqual(tlsMap["alpn"], []string{"h2", "http/1.1"}) {
 			t.Errorf("unexpected anytls tls: %+v", tlsMap)
 		}
 		if tlsMap["utls"].(map[string]any)["fingerprint"] != "chrome" {
 			t.Errorf("unexpected anytls utls: %+v", tlsMap["utls"])
+		}
+
+		// ?fingerprint= also populates uTLS without hpkp.
+		specFP2, err := ParseURI("anytls://apw@any.example.com:443?fingerprint=firefox")
+		if err != nil {
+			t.Fatalf("ParseURI fingerprint=firefox: %v", err)
+		}
+		obsFP2, err := RenderSingboxOutbounds("any-fp2", specFP2)
+		if err != nil {
+			t.Fatalf("RenderSingboxOutbounds fingerprint=firefox: %v", err)
+		}
+		tlsFP2 := obsFP2[0]["tls"].(map[string]any)
+		if tlsFP2["utls"].(map[string]any)["fingerprint"] != "firefox" {
+			t.Errorf("expected utls fingerprint=firefox, got %+v", tlsFP2)
+		}
+		if _, hasPin := tlsFP2["certificate_public_key_sha256"]; hasPin {
+			t.Errorf("must not emit certificate_public_key_sha256 without hpkp: %+v", tlsFP2)
+		}
+
+		// Confirm ?hpkp=chrome is NOT treated as uTLS and is rejected as invalid 32B SPKI pin.
+		specHPKPChrome, err := ParseURI("anytls://apw@any.example.com:443?hpkp=chrome")
+		if err != nil {
+			t.Fatalf("ParseURI hpkp=chrome: %v", err)
+		}
+		if specHPKPChrome.Fingerprint != "" || specHPKPChrome.PinSHA256 != "chrome" {
+			t.Fatalf("hpkp=chrome must map to PinSHA256 only, got %+v", specHPKPChrome)
+		}
+		if _, err := RenderSingboxOutbounds("any-hpkp-chrome", specHPKPChrome); err == nil {
+			t.Fatal("expected hpkp=chrome rejected as invalid 32-byte SPKI SHA-256 pin")
 		}
 	})
 
@@ -607,6 +663,8 @@ func TestRenderSingboxOutbounds_RejectedCases(t *testing.T) {
 		// AnyTLS & HTTP rejections.
 		{"anytls missing password", "tag", &OutboundSpec{Protocol: contracts.ProtocolAnyTLS, Host: "a.com", Port: 443}, []string{"password"}},
 		{"anytls invalid utls fp", "tag", &OutboundSpec{Protocol: contracts.ProtocolAnyTLS, Host: "a.com", Port: 443, Password: "pw", Fingerprint: "PIN"}, []string{"utls"}},
+		{"anytls short base64 spki pin", "tag", &OutboundSpec{Protocol: contracts.ProtocolAnyTLS, Host: "a.com", Port: 443, Password: "pw", PinSHA256: "AAAA"}, []string{"32-byte", "spki"}},
+		{"hy2 short base64 spki pin", "tag", &OutboundSpec{Protocol: contracts.ProtocolHysteria2, Host: "a.com", Port: 443, Password: "pw", PinSHA256: "AAAA"}, []string{"32-byte", "spki"}},
 		{"http reality unsupported", "tag", &OutboundSpec{Protocol: contracts.ProtocolHTTP, Host: "a.com", Port: 443, Security: "reality"}, []string{"security"}},
 
 		// Snell rejections.
@@ -657,6 +715,7 @@ func TestRenderSingboxOutbounds_ErrorsNeverLeakSecrets(t *testing.T) {
 		{Protocol: contracts.ProtocolHysteria2, Host: "a.com", Port: 443, Password: secretPass, PinSHA256: "bad:" + secretPass},
 		{Protocol: contracts.ProtocolTUIC, Host: "a.com", Port: 443, UUID: "bad-" + secretPass, Password: secretPass},
 		{Protocol: contracts.ProtocolAnyTLS, Host: "a.com", Port: 443, Password: secretPass, Fingerprint: "invalid-fp"},
+		{Protocol: contracts.ProtocolAnyTLS, Host: "a.com", Port: 443, Password: secretPass, PinSHA256: "bad:" + secretPass},
 		{Protocol: contracts.ProtocolSnell, Host: "a.com", Port: 4005, Password: secretPSK, SnellVersion: 5},
 	}
 
@@ -771,6 +830,11 @@ func TestRenderSingboxOutbounds_SingboxCheckValidation(t *testing.T) {
 			wantCount: 2,
 		},
 		{
+			name:      "shadowsocks-shadowtls-detour-hostport",
+			uri:       "ss://" + uiAEAD + "@exit.example.com:443?plugin=" + url.QueryEscape("shadow-tls;host=www.microsoft.com:443;passwd=stlspw;version=3") + "#SS-STLSPort",
+			wantCount: 2,
+		},
+		{
 			name:      "hysteria2-single-port-salamander-spki",
 			uri:       "hy2://hy2pass@exit.example.com:443?sni=exit.example.com&alpn=h3&obfs=salamander&obfs-password=opw&pinSHA256=" + url.QueryEscape("sha256/"+spkiPin) + "#HY2-SPKI",
 			wantCount: 1,
@@ -792,7 +856,7 @@ func TestRenderSingboxOutbounds_SingboxCheckValidation(t *testing.T) {
 		},
 		{
 			name:      "anytls-full",
-			uri:       "anytls://anypass@exit.example.com:443?sni=exit.example.com&insecure=1&hpkp=chrome&alpn=h2#AnyTLS",
+			uri:       "anytls://anypass@exit.example.com:443?sni=exit.example.com&insecure=1&fp=chrome&hpkp=" + url.QueryEscape(spkiPin) + "&alpn=h2#AnyTLS",
 			wantCount: 1,
 		},
 		{

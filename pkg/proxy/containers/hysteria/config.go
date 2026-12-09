@@ -26,6 +26,28 @@ type HysteriaConfig struct {
 	TrafficStatsPort   int    `json:"traffic_stats_port"`
 	TrafficStatsSecret string `json:"traffic_stats_secret"`
 	Version            string `json:"version"`
+
+	fromDecode                 bool
+	explicitListen             bool
+	explicitPort               bool
+	explicitDomain             bool
+	explicitHost               bool
+	explicitCertFile           bool
+	explicitKeyFile            bool
+	explicitTrafficStatsSecret bool
+	explicitVersion            bool
+}
+
+func (c *HysteriaConfig) isExplicitListen() bool {
+	return c.explicitListen || (!c.fromDecode && c.Listen != "")
+}
+
+func (c *HysteriaConfig) isExplicitPort() bool {
+	return c.explicitPort || (!c.fromDecode && c.Port > 0)
+}
+
+func (c *HysteriaConfig) isExplicitVersion() bool {
+	return c.explicitVersion || (!c.fromDecode && c.Version != "")
 }
 
 // Decode implements container.ContainerConfig.
@@ -41,6 +63,15 @@ func (c *HysteriaConfig) Decode(cfg map[string]any) error {
 	c.Port = 9443
 	c.TrafficStatsPort = 9999
 	c.Version = "app/v2.7.1"
+	c.fromDecode = true
+	c.explicitListen = false
+	c.explicitPort = false
+	c.explicitDomain = false
+	c.explicitHost = false
+	c.explicitCertFile = false
+	c.explicitKeyFile = false
+	c.explicitTrafficStatsSecret = false
+	c.explicitVersion = false
 
 	if err := decodeOptionalPath(cfg, "binary_path", &c.BinaryPath); err != nil {
 		return err
@@ -48,32 +79,44 @@ func (c *HysteriaConfig) Decode(cfg map[string]any) error {
 	if err := decodeOptionalPath(cfg, "config_file_path", &c.ConfigFilePath); err != nil {
 		return err
 	}
-	if v, ok := cfg["listen"].(string); ok {
+	if v, ok := cfg["listen"].(string); ok && v != "" {
 		c.Listen = v
+		c.explicitListen = true
 	}
 	if err := decodeOptionalPort(cfg, "port", &c.Port); err != nil {
 		return err
 	}
-	if v, ok := cfg["host"].(string); ok {
-		c.Host = v
+	if rawPort, exists := cfg["port"]; exists && rawPort != nil {
+		if parsedPort, err := parseStrictIntPort("port", rawPort); err == nil && parsedPort != 0 {
+			c.explicitPort = true
+		}
 	}
-	if v, ok := cfg["domain"].(string); ok {
+	if v, ok := cfg["host"].(string); ok && v != "" {
+		c.Host = v
+		c.explicitHost = true
+	}
+	if v, ok := cfg["domain"].(string); ok && v != "" {
 		c.Domain = v
+		c.explicitDomain = true
 	}
 	if err := decodeOptionalPort(cfg, "traffic_stats_port", &c.TrafficStatsPort); err != nil {
 		return err
 	}
-	if v, ok := cfg["cert_file"].(string); ok {
+	if v, ok := cfg["cert_file"].(string); ok && v != "" {
 		c.CertFile = v
+		c.explicitCertFile = true
 	}
-	if v, ok := cfg["key_file"].(string); ok {
+	if v, ok := cfg["key_file"].(string); ok && v != "" {
 		c.KeyFile = v
+		c.explicitKeyFile = true
 	}
-	if v, ok := cfg["traffic_stats_secret"].(string); ok {
+	if v, ok := cfg["traffic_stats_secret"].(string); ok && v != "" {
 		c.TrafficStatsSecret = v
+		c.explicitTrafficStatsSecret = true
 	}
-	if v, ok := cfg["version"].(string); ok {
+	if v, ok := cfg["version"].(string); ok && v != "" {
 		c.Version = v
+		c.explicitVersion = true
 	}
 
 	if c.TrafficStatsSecret == "" {

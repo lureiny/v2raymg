@@ -66,6 +66,24 @@ func TestParseTransportKinds(t *testing.T) {
 			want: TransportSpec{Kind: contracts.TransportXHTTP, XHTTPPath: "/xh", XHTTPHost: "cdn.example.com", XHTTPMode: "packet-up"},
 		},
 		{
+			name: "xhttp_host_slice",
+			raw: map[string]any{
+				KeyTransport: "xhttp",
+				KeyXHTTPPath: "/xh-slice",
+				KeyXHTTPHost: []string{"cdn.example.com"},
+			},
+			want: TransportSpec{Kind: contracts.TransportXHTTP, XHTTPPath: "/xh-slice", XHTTPHost: "cdn.example.com"},
+		},
+		{
+			name: "splithttp_host_slice_with_whitespace",
+			raw: map[string]any{
+				KeyTransport: "splithttp",
+				KeyXHTTPPath: "/split-slice",
+				KeyXHTTPHost: []string{"", " split.example.com ", "second.example.com"},
+			},
+			want: TransportSpec{Kind: contracts.TransportSplitHTTP, XHTTPPath: "/split-slice", XHTTPHost: "split.example.com"},
+		},
+		{
 			name: "splithttp",
 			raw: map[string]any{
 				KeyTransport: "splithttp",
@@ -197,6 +215,72 @@ func TestParseSecurityTLSMismatchedCertPair(t *testing.T) {
 	if !errors.Is(err, ErrMissingRequired) {
 		t.Errorf("err = %v, want ErrMissingRequired", err)
 	}
+}
+
+func TestParseSecurityTLSSNIFallbackAndCertAliases(t *testing.T) {
+	t.Run("sni_wins_over_server_name_and_domain", func(t *testing.T) {
+		spec, err := parseSecurity(map[string]any{
+			KeySecurity:   "tls",
+			KeySNI:        "sni.example.com",
+			KeyServerName: "server.example.com",
+			KeyDomain:     "domain.example.com",
+		})
+		if err != nil {
+			t.Fatalf("parseSecurity: %v", err)
+		}
+		if spec.TLS.SNI != "sni.example.com" {
+			t.Errorf("SNI = %q, want sni.example.com", spec.TLS.SNI)
+		}
+	})
+
+	t.Run("falls_back_to_server_name_then_domain", func(t *testing.T) {
+		spec, err := parseSecurity(map[string]any{
+			KeySecurity:   "tls",
+			KeyServerName: "server.example.com",
+			KeyDomain:     "domain.example.com",
+		})
+		if err != nil {
+			t.Fatalf("parseSecurity: %v", err)
+		}
+		if spec.TLS.SNI != "server.example.com" {
+			t.Errorf("SNI = %q, want server.example.com", spec.TLS.SNI)
+		}
+
+		spec2, err := parseSecurity(map[string]any{
+			KeySecurity: "tls",
+			KeyDomain:   "domain.example.com",
+		})
+		if err != nil {
+			t.Fatalf("parseSecurity: %v", err)
+		}
+		if spec2.TLS.SNI != "domain.example.com" {
+			t.Errorf("SNI = %q, want domain.example.com", spec2.TLS.SNI)
+		}
+	})
+
+	t.Run("accepts_camelCase_cert_aliases_and_rejects_conflict", func(t *testing.T) {
+		spec, err := parseSecurity(map[string]any{
+			KeySecurity:        "tls",
+			KeyCertificateFile: "/etc/ssl/camel-cert.pem",
+			KeyKeyFileAlias:    "/etc/ssl/camel-key.pem",
+		})
+		if err != nil {
+			t.Fatalf("parseSecurity: %v", err)
+		}
+		if spec.TLS.CertFile != "/etc/ssl/camel-cert.pem" || spec.TLS.KeyFile != "/etc/ssl/camel-key.pem" {
+			t.Errorf("cert aliases mismatch: %+v", spec.TLS)
+		}
+
+		_, err = parseSecurity(map[string]any{
+			KeySecurity:        "tls",
+			KeyCertFile:        "/a.pem",
+			KeyCertificateFile: "/b.pem",
+			KeyKeyFile:         "/a.key",
+		})
+		if !errors.Is(err, ErrInvalidCombination) {
+			t.Errorf("expected ErrInvalidCombination on conflicting cert aliases, got %v", err)
+		}
+	})
 }
 
 func TestParseSecurityRealityFull(t *testing.T) {

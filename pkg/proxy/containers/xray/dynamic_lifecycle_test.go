@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -18,6 +20,10 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
 	"github.com/lureiny/v2raymg/pkg/store/migrations"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/app/proxyman/command"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func waitXrayGoroutinesSettled(t *testing.T, baseline int) {
@@ -463,5 +469,116 @@ func TestExecutor_Restore_CleansUpTempCertFilesOnFailure(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("expected temp cert files cleaned up after Restore failure, found %d leftover entries", len(entries))
+	}
+}
+
+func TestExecutor_Start_RecoversCrashedSubprocess(t *testing.T) {
+	dir := t.TempDir()
+	bin, cfgPath := writeFakeXrayBinaryAndConfig(t, dir)
+	um := usermanager.NewUserManager(nil, "test-node")
+
+	exec, err := NewExecutor(ExecutorConfig{
+		BinaryPath:     bin,
+		ConfigFilePath: cfgPath,
+		GRPCAPIAddress: freeLocalGRPCAddr(t),
+		AutoDownload:   false,
+		UserManager:    um,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutor: %v", err)
+	}
+	defer func() {
+		_ = exec.Stop()
+		exec.Close()
+	}()
+
+	if err := exec.Start(); err != nil {
+		t.Fatalf("initial Start: %v", err)
+	}
+	origPID := exec.Runner.PID()
+	if origPID <= 0 {
+		t.Fatalf("expected positive child PID, got %d", origPID)
+	}
+
+	// Simulate abrupt crash via SIGKILL while BaseContainer state stays Running.
+	if err := syscall.Kill(origPID, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL child: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for exec.IsRunning() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if exec.IsRunning() || exec.State() == container.ContainerStateRunning {
+		t.Fatalf("after crash: IsRunning=%v State=%v, expected not running", exec.IsRunning(), exec.State())
+	}
+
+	// Start() must reconcile crashed BaseContainer state and launch a new process.
+	if err := exec.Start(); err != nil {
+		t.Fatalf("Start recovery after crash: %v", err)
+	}
+	if !exec.IsRunning() || exec.State() != container.ContainerStateRunning {
+		t.Fatalf("after crash recovery Start: IsRunning=%v State=%v, want true/Running", exec.IsRunning(), exec.State())
+	}
+	if newPID := exec.Runner.PID(); newPID <= 0 || newPID == origPID {
+		t.Fatalf("expected fresh child PID after recovery, got %d (old %d)", newPID, origPID)
+	}
+}
+
+type unavailableOnceHandlerServer struct {
+	command.UnimplementedHandlerServiceServer
+	addCalls atomic.Int32
+}
+
+func (s *unavailableOnceHandlerServer) ListInbounds(ctx context.Context, req *command.ListInboundsRequest) (*command.ListInboundsResponse, error) {
+	return &command.ListInboundsResponse{}, nil
+}
+
+func (s *unavailableOnceHandlerServer) AddInbound(ctx context.Context, req *command.AddInboundRequest) (*command.AddInboundResponse, error) {
+	if s.addCalls.Add(1) == 1 {
+		return nil, status.Error(codes.Unavailable, "temporary unavailable")
+	}
+	return &command.AddInboundResponse{}, nil
+}
+
+func TestXrayAPI_WaitForReady_RealProbeAndAddInboundRetry(t *testing.T) {
+	// 1. Plain TCP listener (no gRPC) must fail WaitForReady.
+	rawLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen raw: %v", err)
+	}
+	defer rawLn.Close()
+	go func() {
+		for {
+			c, err := rawLn.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	if err := NewXrayAPI(rawLn.Addr().String()).WaitForReady(250 * time.Millisecond); err == nil {
+		t.Fatal("WaitForReady should fail against a non-gRPC TCP listener")
+	}
+
+	// 2. Real gRPC HandlerService succeeds WaitForReady and AddInbound retries on codes.Unavailable.
+	grpcLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen grpc: %v", err)
+	}
+	srv := grpc.NewServer()
+	handler := &unavailableOnceHandlerServer{}
+	command.RegisterHandlerServiceServer(srv, handler)
+	go func() { _ = srv.Serve(grpcLn) }()
+	defer srv.Stop()
+
+	api := NewXrayAPI(grpcLn.Addr().String())
+	if err := api.WaitForReady(2 * time.Second); err != nil {
+		t.Fatalf("WaitForReady against real gRPC server failed: %v", err)
+	}
+	if err := api.AddInbound([]byte(`{"tag":"retry-socks","protocol":"socks","listen":"127.0.0.1","port":25100,"settings":{"auth":"noauth"}}`)); err != nil {
+		t.Fatalf("AddInbound expected retry success after codes.Unavailable, got: %v", err)
+	}
+	if got := handler.addCalls.Load(); got != 2 {
+		t.Fatalf("AddInbound attempts = %d, want 2", got)
 	}
 }

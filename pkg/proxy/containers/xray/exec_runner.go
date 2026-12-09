@@ -6,13 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"github.com/lureiny/v2raymg/pkg/log"
 	"maps"
-	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -35,6 +35,22 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/app/proxyman"
+	netpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/common/net"
+	ss2022pb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/shadowsocks_2022"
+	trojanpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/trojan"
+	vlessaccount "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vless"
+	vlessinbound "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vless/inbound"
+	vmesspb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess"
+	vmessinbound "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess/inbound"
+	grpcpkg "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/grpc"
+	hupkg "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/httpupgrade"
+	realitypb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/reality"
+	splithttppb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/splithttp"
+	tlspb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/tls"
+	wspb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/websocket"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/types"
+	"google.golang.org/protobuf/proto"
 )
 
 // Executor runs Xray process.
@@ -212,7 +228,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 				DownloadDir: binaryDir,
 				Owner:       "XTLS",
 				Repo:        "Xray-core",
-				AssetName:   "Xray-linux-64.zip",
+				AssetName:   defaultXrayAssetName(),
 				BinaryName:  "xray",
 			}
 		}
@@ -241,9 +257,15 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 // - Binary not found and AutoDownload is false
 // - AutoDownload is true but updater is not available (should not happen after NewExecutor fix)
 func (e *Executor) EnsureBinary(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	// Check if binary exists
-	cmd := exec.Command(e.config.BinaryPath, "version")
-	if err := cmd.Run(); err == nil {
+	verCtx, verCancel := context.WithTimeout(ctx, 5*time.Second)
+	cmd := exec.CommandContext(verCtx, e.config.BinaryPath, "version")
+	err := cmd.Run()
+	verCancel()
+	if err == nil {
 		return nil // Binary exists
 	}
 
@@ -607,7 +629,18 @@ func (e *Executor) Start() error {
 		return errs.New(errs.ErrUserManagerRequired,
 			"usermanager is required to start container; call SetUserManager before Start")
 	}
-	return e.BaseContainer.Start()
+	// Reconcile crashed subprocess state: if BaseContainer thinks we are Running
+	// after the child process exited, stop BaseContainer cleanly so Start() restarts.
+	if e.BaseContainer.State() == container.ContainerStateRunning && !e.IsRunning() {
+		if err := e.BaseContainer.Stop(); err != nil {
+			return err
+		}
+	}
+	if err := e.BaseContainer.Start(); err != nil {
+		return err
+	}
+	e.waitForAPIReadyBeforeRestore()
+	return nil
 }
 
 func (e *Executor) startInternal() error {
@@ -752,30 +785,15 @@ func (e *Executor) Restart() error {
 	return e.Restore(context.Background())
 }
 
-// WaitForAPIReady blocks until xray's gRPC API is accepting connections when
-// persisted non-API xray inbounds need restoration. Used by Restart, Reload,
-// and Updater after restarting the xray subprocess.
+// WaitForAPIReady blocks until xray's gRPC API is accepting connections.
+// Used by Restart, Reload, and Updater after restarting the xray subprocess.
 func (e *Executor) WaitForAPIReady(ctx context.Context) error {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 	}
-	if e.storeMgr == nil || e.grpcAPIAddress == "" {
-		return nil
-	}
-	recs, err := e.storeMgr.InboundStore().Load()
-	if err != nil {
-		return fmt.Errorf("load inbounds for api readiness check: %w", err)
-	}
-	hasXray := false
-	for _, r := range recs {
-		if r.ContainerType == string(contracts.ContainerXray) && r.Tag != APIInboundTag {
-			hasXray = true
-			break
-		}
-	}
-	if !hasXray {
+	if e.grpcAPIAddress == "" {
 		return nil
 	}
 	timeout := 5 * time.Second
@@ -797,6 +815,9 @@ func (e *Executor) WaitForAPIReady(ctx context.Context) error {
 }
 
 func (e *Executor) waitForAPIReadyBeforeRestore() {
+	if e.storeMgr == nil {
+		return
+	}
 	if err := e.WaitForAPIReady(context.Background()); err != nil {
 		log.Warn("[Restart] xray gRPC API not ready before restore", "addr", e.grpcAPIAddress, "err", err)
 	}
@@ -863,21 +884,17 @@ func (e *Executor) RemoveInboundConfig(tag string) error {
 	xrayIn.removed.Store(true)
 	_ = xrayIn.ReleaseAllUserPorts()
 
-	// Phase 3: Delete persistent store first — ensures restart won't resurrect the inbound
-	if e.storeMgr != nil {
-		if err := e.storeMgr.InboundStore().Delete(tag); err != nil {
-			log.Warn("[RemoveInboundConfig] failed to delete inbound from store", "tag", tag, "err", err)
-		}
-	}
-
-	// Phase 4: Remove from xray runtime via gRPC (idempotent)
 	api := NewXrayAPI(e.grpcAPIAddress)
-	if err := api.RemoveInbound(tag); err != nil {
-		log.Warn("[RemoveInboundConfig] failed to remove inbound via gRPC, continuing with local cleanup", "tag", tag, "err", err)
-	}
-
-	// Phase 4b: Remove chain routing rule and outbound after inbound removal
 	if xrayIn.GetInboundType() == contracts.InboundTypeChain {
+		if !e.ensureInboundRemovedFailClosed(api, tag) {
+			log.Error("[RemoveInboundConfig] chain inbound remained live or liveness unconfirmed; aborting rule/outbound cleanup (fail-closed)", "tag", tag)
+			return fmt.Errorf("remove chain inbound %s via gRPC failed; keeping routing rule and outbound intact (fail-closed)", tag)
+		}
+		if e.storeMgr != nil {
+			if err := e.storeMgr.InboundStore().Delete(tag); err != nil {
+				log.Warn("[RemoveInboundConfig] failed to delete inbound from store", "tag", tag, "err", err)
+			}
+		}
 		ctx := context.Background()
 		cli := e.routingCLI()
 		if err := cli.RemoveRule(ctx, chainRuleTag(tag)); err != nil {
@@ -885,6 +902,18 @@ func (e *Executor) RemoveInboundConfig(tag string) error {
 		}
 		if err := cli.RemoveOutbound(ctx, chainOutboundTag(tag)); err != nil {
 			log.Warn("[RemoveInboundConfig] failed to remove chain outbound, continuing cleanup", "tag", tag, "outboundTag", chainOutboundTag(tag), "err", err)
+		}
+	} else {
+		// Phase 3: Delete persistent store first — ensures restart won't resurrect the inbound
+		if e.storeMgr != nil {
+			if err := e.storeMgr.InboundStore().Delete(tag); err != nil {
+				log.Warn("[RemoveInboundConfig] failed to delete inbound from store", "tag", tag, "err", err)
+			}
+		}
+
+		// Phase 4: Remove from xray runtime via gRPC (idempotent)
+		if err := api.RemoveInbound(tag); err != nil {
+			log.Warn("[RemoveInboundConfig] failed to remove inbound via gRPC, continuing with local cleanup", "tag", tag, "err", err)
 		}
 	}
 
@@ -1027,7 +1056,10 @@ func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inbou
 	if err := api.AddInbound(nativeInboundJSON); err != nil {
 		return err
 	}
+	return e.registerNativeInboundLocally(nativeInboundJSON, opts)
+}
 
+func (e *Executor) registerNativeInboundLocally(nativeInboundJSON []byte, opts inboundAddOptions) error {
 	// Parse native JSON to register inbound in the local map.
 	var raw map[string]interface{}
 	if err := json.Unmarshal(nativeInboundJSON, &raw); err != nil {
@@ -1422,6 +1454,12 @@ func extractNativeExtra(raw map[string]interface{}, transport contracts.Transpor
 		if rejectUnknown, ok := tlsSettings["rejectUnknownSni"].(bool); ok && rejectUnknown {
 			extra["tls_reject_unknown_sni"] = true
 		}
+		if skip, ok := tlsSettings["skip_cert_verify"].(bool); ok && skip {
+			extra["skip_cert_verify"] = true
+		}
+	}
+	if skip, ok := raw["skip_cert_verify"].(bool); ok && skip {
+		extra["skip_cert_verify"] = true
 	}
 
 	// Reality settings
@@ -1437,6 +1475,8 @@ func extractNativeExtra(raw map[string]interface{}, transport contracts.Transpor
 		}
 		if sids := toStringSlice(realitySettings["shortIds"]); len(sids) > 0 {
 			extra["reality_short_ids"] = sids
+		} else if sid, ok := realitySettings["shortId"].(string); ok && sid != "" {
+			extra["reality_short_ids"] = []string{sid}
 		}
 		// Save private key for persistence (internal use only, not for subscription)
 		if pk, ok := realitySettings["privateKey"].(string); ok && pk != "" {
@@ -2035,6 +2075,15 @@ func (in *XrayInbound) toInboundRecord() *InboundRecord {
 	nativeJSON := in.nativeJSON
 	if len(nativeJSON) == 0 {
 		nativeJSON, _ = in.ToNative()
+	}
+	if certSource == "pem" && len(in.tempCertFiles) == 2 {
+		if certBytes, err1 := os.ReadFile(in.tempCertFiles[0]); err1 == nil {
+			if keyBytes, err2 := os.ReadFile(in.tempCertFiles[1]); err2 == nil {
+				if updated, embErr := embedPEMIntoNativeJSON(nativeJSON, string(certBytes), string(keyBytes)); embErr == nil {
+					nativeJSON = updated
+				}
+			}
+		}
 	}
 	return &InboundRecord{
 		Tag:              in.tag,
@@ -2641,7 +2690,7 @@ func (e *Executor) Init(config any) error {
 				DownloadDir: binaryDir,
 				Owner:       "XTLS",
 				Repo:        "Xray-core",
-				AssetName:   "Xray-linux-64.zip",
+				AssetName:   defaultXrayAssetName(),
 				BinaryName:  "xray",
 			}
 		}
@@ -2846,6 +2895,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 				Transport:  fastGetString(params, "transport", "tcp"),
 				Port:       port,
 				Tag:        tag,
+				UUID:       fastGetString(params, "uuid", ""),
 				ListenAddr: listenAddr,
 				WSPath:     fastGetString(params, "ws_path", ""),
 				HTTPPath:   fastGetString(params, "http_path", ""),
@@ -2873,6 +2923,12 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 			if inboundType == contracts.InboundTypeChain && sniffEnabled {
 				sniffRouteOnly = true
 			}
+			realityShortIDs := fastGetStringSlice(params, "reality_short_ids")
+			if len(realityShortIDs) == 0 {
+				if sid := fastGetString(params, "reality_short_id", ""); sid != "" {
+					realityShortIDs = []string{sid}
+				}
+			}
 			p := profilegen.GenerateVLessParams{
 				Host:               fastGetString(params, "server_name", "localhost"),
 				Transport:          fastGetString(params, "transport", "tcp"),
@@ -2893,7 +2949,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 				RealityPublicKey:   fastGetString(params, "reality_public_key", ""),
 				RealityTarget:      fastGetString(params, "reality_target", ""),
 				RealityServerNames: fastGetStringSlice(params, "reality_server_names"),
-				RealityShortIDs:    fastGetStringSlice(params, "reality_short_ids"),
+				RealityShortIDs:    realityShortIDs,
 				CertFile:           certFile,
 				KeyFile:            keyFile,
 				// Sniffing
@@ -2940,27 +2996,35 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		}
 
 	case contracts.ProtocolShadowsocks:
-		method := fastGetString(params, "method", "2022-blake3-aes-256-gcm")
-		if !isValidShadowsocksMethod(method, true) {
-			return errs.Newf(errs.ErrFastAddInboundFailed, "invalid shadowsocks method: %s", method)
+		method := fastGetStringAlias(params, "2022-blake3-aes-256-gcm", "method", "cipher")
+		if !isValidShadowsocksMethod(method, false) {
+			return errs.Newf(errs.ErrFastAddInboundFailed,
+				"shadowsocks inbound only supports SS-2022 methods, got: %s", method)
 		}
 		password := fastGetString(params, "password", "")
 		if password == "" {
-			// Auto-generate password based on method
+			// Auto-generate password based on SS-2022 method
 			var genErr error
 			password, genErr = generateSSPassword(method)
 			if genErr != nil {
 				return errs.Wrap(errs.ErrFastAddInboundFailed, "failed to generate SS password", genErr)
 			}
+		} else if err := types.ValidateSS2022Params(method, password); err != nil {
+			return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid SS-2022 password", err)
 		}
 		p := profilegen.GenerateShadowsocksParams{
-			Host:       fastGetString(params, "server_name", "localhost"),
-			Transport:  fastGetString(params, "transport", "tcp"),
-			Port:       port,
-			Tag:        tag,
-			ListenAddr: listenAddr,
-			Method:     method,
-			Password:   password,
+			Host:            fastGetString(params, "server_name", "localhost"),
+			Transport:       fastGetString(params, "transport", "tcp"),
+			Security:        string(security),
+			Port:            port,
+			Tag:             tag,
+			ListenAddr:      listenAddr,
+			Method:          method,
+			Password:        password,
+			GRPCServiceName: fastGetString(params, "grpc_service_name", ""),
+			WSPath:          fastGetString(params, "ws_path", ""),
+			CertFile:        certFile,
+			KeyFile:         keyFile,
 		}
 		genSpec, genErr := profilegen.GenerateShadowsocksInboundSpec(p)
 		if genErr != nil {
@@ -3004,6 +3068,9 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		if enabled, _ := spec.Extensions["sniffing_enabled"].(bool); enabled {
 			spec.Extensions["sniffing_route_only"] = true
 		}
+	}
+	if fastGetBool(params, "skip_cert_verify") {
+		spec.Extensions["skip_cert_verify"] = true
 	}
 
 	// Step 3: Convert to native config using adapter
@@ -3130,11 +3197,15 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	api := NewXrayAPI(e.grpcAPIAddress, e.config.Debug)
 	if err := api.AddInbound(nativeInbound.JSON); err != nil {
 		if inboundType == contracts.InboundTypeChain {
-			if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
-				log.Warn("[FastAddInbound] rollback RemoveRule failed", "tag", tag, "ruleTag", rTag, "err", rbErr)
-			}
-			if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-				log.Warn("[FastAddInbound] rollback RemoveOutbound failed", "tag", tag, "outboundTag", outTag, "err", rbErr)
+			if e.ensureInboundRemovedFailClosed(api, tag) {
+				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
+					log.Warn("[FastAddInbound] rollback RemoveRule failed", "tag", tag, "ruleTag", rTag, "err", rbErr)
+				}
+				if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
+					log.Warn("[FastAddInbound] rollback RemoveOutbound failed", "tag", tag, "outboundTag", outTag, "err", rbErr)
+				}
+			} else {
+				log.Error("[FastAddInbound] live chain inbound could not be confirmed removed during AddInbound rollback; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
 			}
 		}
 		// Map xray's "existing tag" gRPC error to ErrInboundAlreadyExists
@@ -3149,16 +3220,19 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 
 	if _, exists := e.inbounds[tag]; exists {
 		e.inboundsMu.Unlock()
-		if rbErr := api.RemoveInbound(tag); rbErr != nil {
-			log.Warn("[FastAddInbound] rollback RemoveInbound failed after duplicate tag check", "tag", tag, "err", rbErr)
-		}
 		if inboundType == contracts.InboundTypeChain {
-			if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
-				log.Warn("[FastAddInbound] rollback RemoveRule failed after duplicate tag check", "tag", tag, "ruleTag", rTag, "err", rbErr)
+			if e.ensureInboundRemovedFailClosed(api, tag) {
+				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
+					log.Warn("[FastAddInbound] rollback RemoveRule failed after duplicate tag check", "tag", tag, "ruleTag", rTag, "err", rbErr)
+				}
+				if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
+					log.Warn("[FastAddInbound] rollback RemoveOutbound failed after duplicate tag check", "tag", tag, "outboundTag", outTag, "err", rbErr)
+				}
+			} else {
+				log.Error("[FastAddInbound] live chain inbound could not be confirmed removed after duplicate tag check; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
 			}
-			if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-				log.Warn("[FastAddInbound] rollback RemoveOutbound failed after duplicate tag check", "tag", tag, "outboundTag", outTag, "err", rbErr)
-			}
+		} else if rbErr := api.RemoveInbound(tag); rbErr != nil {
+			log.Warn("[FastAddInbound] rollback RemoveInbound failed after duplicate tag check", "tag", tag, "err", rbErr)
 		}
 		return errs.Newf(errs.ErrInboundAlreadyExists, "inbound %s already exists", tag)
 	}
@@ -3167,16 +3241,19 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		rec := xrayInbound.toInboundRecord()
 		if err := e.storeMgr.InboundStore().Save(rec); err != nil {
 			e.inboundsMu.Unlock()
-			if rbErr := api.RemoveInbound(tag); rbErr != nil {
-				log.Warn("[FastAddInbound] rollback RemoveInbound failed after store error", "tag", tag, "err", rbErr)
-			}
 			if inboundType == contracts.InboundTypeChain {
-				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
-					log.Warn("[FastAddInbound] rollback RemoveRule failed after store error", "tag", tag, "ruleTag", rTag, "err", rbErr)
+				if e.ensureInboundRemovedFailClosed(api, tag) {
+					if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
+						log.Warn("[FastAddInbound] rollback RemoveRule failed after store error", "tag", tag, "ruleTag", rTag, "err", rbErr)
+					}
+					if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
+						log.Warn("[FastAddInbound] rollback RemoveOutbound failed after store error", "tag", tag, "outboundTag", outTag, "err", rbErr)
+					}
+				} else {
+					log.Error("[FastAddInbound] live chain inbound could not be confirmed removed after store error; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
 				}
-				if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-					log.Warn("[FastAddInbound] rollback RemoveOutbound failed after store error", "tag", tag, "outboundTag", outTag, "err", rbErr)
-				}
+			} else if rbErr := api.RemoveInbound(tag); rbErr != nil {
+				log.Warn("[FastAddInbound] rollback RemoveInbound failed after store error", "tag", tag, "err", rbErr)
 			}
 			return errs.Wrap(errs.ErrFastAddInboundFailed, "failed to persist inbound", err)
 		}
@@ -3314,22 +3391,34 @@ func resolveSubscriptionNodeName(reqNodeName, tag string, meta contracts.Inbound
 }
 
 // resolveFastAddCert resolves TLS certificate paths from params.
-// Priority: certificateFile/keyFile > certificate/key (PEM) > domain lookup > self_signed.
+// Priority: certificateFile/keyFile (or cert_file/key_file aliases) > certificate/key (PEM) > domain lookup > self_signed.
+// Honors explicit params["cert_source"] when caller (e.g. params.FillDefaults) already materialized
+// temp files on disk, so self_signed/pem temp certs stay tracked for cleanup and Store/Restore.
 // Returns (certFile, keyFile, certSource, certDomain, shouldCleanup, error).
 // certSource is one of: "file", "pem", "domain", "self_signed".
-// shouldCleanup is true when the caller created temp files that must be deleted on inbound removal.
+// shouldCleanup is true when temp files were generated/materialized and must be deleted on removal/rollback.
 func (e *Executor) resolveFastAddCert(params map[string]any) (certFile, keyFile, certSource, certDomain string, shouldCleanup bool, err error) {
-	cf, _ := params["certificateFile"].(string)
-	kf, _ := params["keyFile"].(string)
-	cert, _ := params["certificate"].(string)
-	key, _ := params["key"].(string)
-	domain, _ := params["domain"].(string)
-	selfSigned, _ := params["self_signed"].(bool)
+	cf := fastGetStringAlias(params, "", "certificateFile", "cert_file")
+	kf := fastGetStringAlias(params, "", "keyFile", "key_file")
+	cert := fastGetString(params, "certificate", "")
+	key := fastGetString(params, "key", "")
+	domain := fastGetString(params, "domain", "")
+	selfSigned := fastGetBool(params, "self_signed")
+	explicitSource := fastGetString(params, "cert_source", "")
 
 	switch {
 	case cf != "" && kf != "":
-		// Case 1: explicit file paths — caller manages lifecycle
-		return cf, kf, "file", "", false, nil
+		switch explicitSource {
+		case "self_signed":
+			return cf, kf, "self_signed", "", true, nil
+		case "pem":
+			return cf, kf, "pem", "", true, nil
+		case "domain":
+			return cf, kf, "domain", domain, false, nil
+		default:
+			// Case 1: explicit file paths — caller manages lifecycle
+			return cf, kf, "file", "", false, nil
+		}
 
 	case cert != "" && key != "":
 		// Case 2: PEM content — write to temp files, must clean up on removal
@@ -3414,11 +3503,47 @@ func credentialLessInbound(protocol contracts.Protocol, defaultClientUUID, defau
 
 // buildFastAddSimpleSpec builds a minimal InboundSpec for security=none protocols.
 func buildFastAddSimpleSpec(tag string, port uint32, protocol contracts.Protocol, params map[string]any) (contracts.InboundSpec, error) {
+	transport := fastGetString(params, "transport", "tcp")
 	extensions := map[string]any{
 		"security":    "none",
-		"transport":   fastGetString(params, "transport", "tcp"),
+		"transport":   transport,
 		"listen_addr": fastGetString(params, "listen", "127.0.0.1"),
 	}
+
+	// Preserve transport-specific parameters under security=none (D3-12).
+	if p := fastGetString(params, "ws_path", ""); p != "" {
+		extensions["ws_path"] = p
+	}
+	if h := fastGetString(params, "ws_host", ""); h != "" {
+		extensions["ws_host"] = h
+	}
+	if sn := fastGetString(params, "grpc_service_name", ""); sn != "" {
+		extensions["grpc_service_name"] = sn
+	}
+	if p := fastGetString(params, "httpupgrade_path", ""); p != "" {
+		extensions["httpupgrade_path"] = p
+	}
+	if h := fastGetString(params, "httpupgrade_host", ""); h != "" {
+		extensions["httpupgrade_host"] = h
+	}
+	if p := fastGetString(params, "xhttp_path", ""); p != "" {
+		extensions["xhttp_path"] = p
+	}
+	if hosts := fastGetStringSlice(params, "xhttp_host"); len(hosts) > 0 {
+		extensions["xhttp_host"] = hosts
+	} else if h := fastGetString(params, "xhttp_host", ""); h != "" {
+		extensions["xhttp_host"] = []string{h}
+	}
+	if m := fastGetString(params, "xhttp_mode", ""); m != "" {
+		extensions["xhttp_mode"] = m
+	}
+	if p := fastGetString(params, "http_path", ""); p != "" {
+		extensions["http_path"] = p
+	}
+	if hosts := fastGetStringSlice(params, "http_host"); len(hosts) > 0 {
+		extensions["http_host"] = hosts
+	}
+
 	// Credentials must go into extensions["users"] — the only key Adapter.ToProvider
 	// reads to build settings.clients. The old extensions["uuid"]/["password"]
 	// keys were never read, so the adapter produced clients:[] and the inbound was
@@ -3461,8 +3586,8 @@ func buildFastAddSimpleSpec(tag string, port uint32, protocol contracts.Protocol
 			"password": password,
 		}}
 	case contracts.ProtocolShadowsocks:
-		method := fastGetString(params, "method", "")
-		// Simple path only supports 2022 methods
+		method := fastGetStringAlias(params, "", "method", "cipher")
+		// Only SS-2022 methods are supported on inbound creation.
 		if !isValidShadowsocksMethod(method, false) {
 			return contracts.InboundSpec{}, errs.Newf(errs.ErrFastAddInboundFailed,
 				"shadowsocks simple path only allows 2022 methods, got: %s", method)
@@ -3475,6 +3600,16 @@ func buildFastAddSimpleSpec(tag string, port uint32, protocol contracts.Protocol
 		Protocol:   protocol,
 		Extensions: extensions,
 	}, nil
+}
+
+// fastGetStringAlias extracts the first non-empty string value from params matching any key in keys.
+func fastGetStringAlias(params map[string]any, defaultVal string, keys ...string) string {
+	for _, k := range keys {
+		if v, ok := params[k].(string); ok && v != "" {
+			return v
+		}
+	}
+	return defaultVal
 }
 
 // fastGetString extracts a string value from params with a default.
@@ -3598,36 +3733,18 @@ func generateTrojanPassword() string {
 	return fmt.Sprintf("%x", b)
 }
 
-// generateSSPassword generates a base64-encoded password for Shadowsocks 2022 methods
-// or a random password for legacy methods.
+// generateSSPassword generates a standard base64-encoded key of exact length
+// required for the supported Shadowsocks 2022 method.
 func generateSSPassword(method string) (string, error) {
-	if strings.HasPrefix(method, "2022-") {
-		// 2022 methods need 32-byte key for AES-256 or 24-byte for AES-192
-		keySize := 32
-		if strings.Contains(method, "aes-128") {
-			keySize = 16
-		} else if strings.Contains(method, "aes-192") {
-			keySize = 24
-		} else if strings.Contains(method, "chacha20") {
-			keySize = 32
-		}
-		key := make([]byte, keySize)
-		if _, err := rand.Read(key); err != nil {
-			return "", err
-		}
-		return base64.StdEncoding.EncodeToString(key), nil
+	keySize, ok := types.SS2022CipherKeySize(method)
+	if !ok {
+		return "", fmt.Errorf("shadowsocks inbound only supports SS-2022 methods, got %q", method)
 	}
-	// Legacy methods: generate 16-char random password
-	const chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
-	b := make([]byte, 16)
-	for i := range b {
-		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(chars))))
-		if err != nil {
-			return "", err
-		}
-		b[i] = chars[n.Int64()]
+	key := make([]byte, keySize)
+	if _, err := rand.Read(key); err != nil {
+		return "", err
 	}
-	return string(b), nil
+	return base64.StdEncoding.EncodeToString(key), nil
 }
 
 // Restore reloads all persisted inbounds from the store after a restart.
@@ -3663,6 +3780,21 @@ func (e *Executor) Restore(ctx context.Context) error {
 	})
 
 	cli := e.routingCLI()
+	api := NewXrayAPI(e.grpcAPIAddress, e.config.Debug)
+	liveTags := make(map[string]struct{})
+	liveKnown := false
+	liveInbounds, listErr := api.ListInbounds()
+	if listErr == nil {
+		liveKnown = true
+		for _, inb := range liveInbounds {
+			if t := inb.GetTag(); t != "" {
+				liveTags[t] = struct{}{}
+			}
+		}
+	} else {
+		log.Warn("[Restore] ListInbounds failed; live inbound state unknown", "err", listErr)
+	}
+
 	restoredTags := make(map[string]struct{}, len(records))
 	dbXrayTags := make(map[string]struct{}, len(records))
 	var restoreErrs []error
@@ -3747,6 +3879,34 @@ func (e *Executor) Restore(ctx context.Context) error {
 			log.Warn("[Restore] cert_source set but inbound has no tlsSettings, restoring as-is",
 				"inbound", rec.Tag, "cert_source", certSource)
 			certSource = "none"
+		}
+
+		// Skip replaying tags already live in running Xray; ensure local memory registration
+		// stays synced without disrupting active routing/listeners (D3-1).
+		if liveKnown {
+			if _, alreadyLive := liveTags[rec.Tag]; alreadyLive {
+				e.inboundsMu.RLock()
+				_, registered := e.inbounds[rec.Tag]
+				e.inboundsMu.RUnlock()
+				if !registered {
+					if regErr := e.registerNativeInboundLocally(nativeJSON, inboundAddOptions{
+						meta:       meta,
+						certSource: certSource,
+						certDomain: rec.CertDomain,
+						persist:    false,
+						reconcile:  false,
+					}); regErr != nil {
+						log.Warn("[Restore] failed to register already-live inbound locally", "inbound", rec.Tag, "err", regErr)
+					}
+				}
+				restoredTags[rec.Tag] = struct{}{}
+				continue
+			}
+		} else if inboundType == contracts.InboundTypeChain && !e.ensureInboundRemovedFailClosed(api, rec.Tag) {
+			log.Error("[Restore] live state unknown for chain inbound; refusing to strip routing rule/outbound (fail-closed)",
+				"inbound", rec.Tag, "err", listErr)
+			restoreErrs = append(restoreErrs, fmt.Errorf("restore chain inbound %s: cannot verify live state (fail-closed): %w", rec.Tag, listErr))
+			continue
 		}
 
 		switch certSource {
@@ -3859,8 +4019,13 @@ func (e *Executor) Restore(ctx context.Context) error {
 		}); err != nil {
 			log.Error("[Restore] failed to restore inbound", "inbound", rec.Tag, "err", err)
 			if inboundType == contracts.InboundTypeChain {
-				_ = cli.RemoveRule(ctx, rTag)
-				_ = cli.RemoveOutbound(ctx, outTag)
+				if e.ensureInboundRemovedFailClosed(api, rec.Tag) {
+					_ = cli.RemoveRule(ctx, rTag)
+					_ = cli.RemoveOutbound(ctx, outTag)
+				} else {
+					log.Error("[Restore] live chain inbound could not be removed during rollback; keeping routing rule/outbound intact (fail-closed)",
+						"inbound", rec.Tag)
+				}
 			}
 			cleanupTempCertFiles(tempCertFiles)
 			restoreErrs = append(restoreErrs, fmt.Errorf("restore inbound %s: %w", rec.Tag, err))
@@ -3925,6 +4090,36 @@ func cleanupTempCertFiles(files []string) {
 	}
 }
 
+func (e *Executor) ensureInboundRemovedFailClosed(api *XrayAPI, tag string) bool {
+	hasLiveTag := func(list []*proxyman.InboundHandlerConfig, target string) bool {
+		for _, inb := range list {
+			if inb.GetTag() == target {
+				return true
+			}
+		}
+		return false
+	}
+
+	live, err := api.ListInbounds()
+	if err == nil && !hasLiveTag(live, tag) {
+		return true
+	}
+	if rmErr := api.RemoveInbound(tag); rmErr != nil {
+		log.Warn("[Restore] fail-closed RemoveInbound failed", "inbound", tag, "err", rmErr)
+		return false
+	}
+	liveAfter, errAfter := api.ListInbounds()
+	if errAfter != nil {
+		log.Warn("[FailClosed] ListInbounds failed after RemoveInbound; cannot confirm removal", "inbound", tag, "err", errAfter)
+		return false
+	}
+	if hasLiveTag(liveAfter, tag) {
+		log.Warn("[FailClosed] inbound remained live after RemoveInbound", "inbound", tag)
+		return false
+	}
+	return true
+}
+
 // syncInboundsFromXrayLocked queries the running xray process via gRPC to discover
 // all inbounds, registers any that are not yet in the in-memory map, and returns
 // the tags of all non-API inbounds live in xray. Caller must hold e.inboundOpMu.
@@ -3953,21 +4148,307 @@ func (e *Executor) syncInboundsFromXrayLocked() []string {
 			continue
 		}
 
-		// Convert InboundHandlerConfig back to JSON and register
-		nativeJSON, err := json.Marshal(inboundCfg)
+		// Decode protobuf InboundHandlerConfig into native-equivalent JSON and register
+		// directly into memory/store WITHOUT calling gRPC AddInbound again (D3-11).
+		nativeJSON, err := inboundProtoToNativeJSON(inboundCfg)
 		if err != nil {
-			log.Warn("[syncInboundsFromXray] marshal inbound failed", "tag", tag, "err", err)
+			log.Warn("[syncInboundsFromXray] decode proto inbound failed", "tag", tag, "err", err)
 			continue
 		}
 
-		if _, err := e.addInboundNativeLocked(nativeJSON, true); err != nil {
-			log.Warn("[syncInboundsFromXray] register inbound failed", "tag", tag, "err", err)
+		opts := inboundAddOptions{
+			meta:       contracts.InboundMeta{InboundType: contracts.InboundTypeDirect},
+			certSource: "none",
+			persist:    true,
+			reconcile:  false,
+		}
+		if e.storeMgr != nil {
+			if existingRec, getErr := e.storeMgr.InboundStore().Get(tag); getErr == nil && existingRec != nil {
+				if it, normErr := contracts.NormalizeInboundType(existingRec.InboundType); normErr == nil {
+					opts.meta.InboundType = it
+				}
+				opts.meta.Groups = slices.Clone(existingRec.Groups)
+				opts.meta.ChainOutboundURI = existingRec.ChainOutboundURI
+				opts.meta.Remark = existingRec.Remark
+				if existingRec.CertSource != "" {
+					opts.certSource = existingRec.CertSource
+				}
+				opts.certDomain = existingRec.CertDomain
+			}
+		}
+
+		if err := e.registerNativeInboundLocally(nativeJSON, opts); err != nil {
+			log.Warn("[syncInboundsFromXray] register inbound locally failed", "tag", tag, "err", err)
 			continue
 		}
 
 		log.Info("[syncInboundsFromXray] registered inbound from xray config", "tag", tag)
 	}
 	return liveTags
+}
+
+func inboundProtoToNativeJSON(inboundCfg *proxyman.InboundHandlerConfig) ([]byte, error) {
+	if inboundCfg == nil || inboundCfg.GetTag() == "" {
+		return nil, fmt.Errorf("nil or untagged InboundHandlerConfig")
+	}
+
+	raw := map[string]interface{}{
+		"tag":      inboundCfg.GetTag(),
+		"listen":   "0.0.0.0",
+		"port":     uint32(0),
+		"protocol": "",
+	}
+
+	if recvTM := inboundCfg.GetReceiverSettings(); recvTM != nil && len(recvTM.GetValue()) > 0 {
+		rc := &proxyman.ReceiverConfig{}
+		if err := proto.Unmarshal(recvTM.GetValue(), rc); err == nil {
+			if pl := rc.GetPortList(); pl != nil && len(pl.GetRange()) > 0 {
+				raw["port"] = pl.GetRange()[0].GetFrom()
+			}
+			if listen := rc.GetListen(); listen != nil {
+				switch addr := listen.Address.(type) {
+				case *netpb.IPOrDomain_Ip:
+					if len(addr.Ip) > 0 {
+						raw["listen"] = net.IP(addr.Ip).String()
+					}
+				case *netpb.IPOrDomain_Domain:
+					if addr.Domain != "" {
+						raw["listen"] = addr.Domain
+					}
+				}
+			}
+			if sc := rc.GetStreamSettings(); sc != nil {
+				netName := strings.ToLower(strings.TrimSpace(sc.GetProtocolName()))
+				switch netName {
+				case "websocket":
+					netName = "ws"
+				case "splithttp":
+					netName = "xhttp"
+				case "":
+					netName = "tcp"
+				}
+				ss := map[string]interface{}{
+					"network":  netName,
+					"security": "none",
+				}
+				secType := strings.ToLower(sc.GetSecurityType())
+				switch {
+				case strings.Contains(secType, "reality"):
+					ss["security"] = "reality"
+					for _, secMsg := range sc.GetSecuritySettings() {
+						rcCfg := &realitypb.Config{}
+						if err := proto.Unmarshal(secMsg.GetValue(), rcCfg); err == nil {
+							rs := map[string]interface{}{
+								"target":      rcCfg.GetDest(),
+								"serverNames": rcCfg.GetServerNames(),
+							}
+							if len(rcCfg.GetPrivateKey()) > 0 {
+								rs["privateKey"] = base64.RawURLEncoding.EncodeToString(rcCfg.GetPrivateKey())
+							}
+							var sids []string
+							for _, sid := range rcCfg.GetShortIds() {
+								sids = append(sids, hex.EncodeToString(sid))
+							}
+							if len(sids) == 0 && len(rcCfg.GetShortId()) > 0 {
+								sids = []string{hex.EncodeToString(rcCfg.GetShortId())}
+							}
+							if len(sids) > 0 {
+								rs["shortIds"] = sids
+							}
+							ss["realitySettings"] = rs
+							break
+						}
+					}
+				case strings.Contains(secType, "tls"):
+					ss["security"] = "tls"
+					for _, secMsg := range sc.GetSecuritySettings() {
+						tlsCfg := &tlspb.Config{}
+						if err := proto.Unmarshal(secMsg.GetValue(), tlsCfg); err == nil {
+							ts := map[string]interface{}{}
+							if tlsCfg.GetServerName() != "" {
+								ts["serverName"] = tlsCfg.GetServerName()
+							}
+							if len(tlsCfg.GetNextProtocol()) > 0 {
+								ts["alpn"] = tlsCfg.GetNextProtocol()
+							}
+							if tlsCfg.GetMinVersion() != "" {
+								ts["minVersion"] = tlsCfg.GetMinVersion()
+							}
+							if tlsCfg.GetFingerprint() != "" {
+								ts["fingerprint"] = tlsCfg.GetFingerprint()
+							}
+							if len(tlsCfg.GetCertificate()) > 0 {
+								c0 := tlsCfg.GetCertificate()[0]
+								certEntry := map[string]interface{}{}
+								if c0.GetCertificatePath() != "" {
+									certEntry["certificateFile"] = c0.GetCertificatePath()
+								}
+								if c0.GetKeyPath() != "" {
+									certEntry["keyFile"] = c0.GetKeyPath()
+								}
+								if len(certEntry) > 0 {
+									ts["certificates"] = []interface{}{certEntry}
+								}
+							}
+							ss["tlsSettings"] = ts
+							break
+						}
+					}
+				}
+
+				for _, ts := range sc.GetTransportSettings() {
+					if ts == nil || ts.GetSettings() == nil {
+						continue
+					}
+					switch strings.ToLower(ts.GetProtocolName()) {
+					case "websocket", "ws":
+						wsCfg := &wspb.Config{}
+						if err := proto.Unmarshal(ts.GetSettings().GetValue(), wsCfg); err == nil {
+							wsMap := map[string]interface{}{"path": wsCfg.GetPath()}
+							if len(wsCfg.GetHeader()) > 0 {
+								hdrs := make(map[string]interface{}, len(wsCfg.GetHeader()))
+								for k, v := range wsCfg.GetHeader() {
+									hdrs[k] = v
+								}
+								wsMap["headers"] = hdrs
+							} else if wsCfg.GetHost() != "" {
+								wsMap["headers"] = map[string]interface{}{"Host": wsCfg.GetHost()}
+							}
+							ss["wsSettings"] = wsMap
+						}
+					case "grpc":
+						grpcCfg := &grpcpkg.Config{}
+						if err := proto.Unmarshal(ts.GetSettings().GetValue(), grpcCfg); err == nil {
+							ss["grpcSettings"] = map[string]interface{}{
+								"serviceName": grpcCfg.GetServiceName(),
+								"multiMode":   grpcCfg.GetMultiMode(),
+							}
+						}
+					case "httpupgrade":
+						huCfg := &hupkg.Config{}
+						if err := proto.Unmarshal(ts.GetSettings().GetValue(), huCfg); err == nil {
+							ss["httpupgradeSettings"] = map[string]interface{}{
+								"path": huCfg.GetPath(),
+								"host": huCfg.GetHost(),
+							}
+						}
+					case "splithttp":
+						shCfg := &splithttppb.Config{}
+						if err := proto.Unmarshal(ts.GetSettings().GetValue(), shCfg); err == nil {
+							ss["splithttpSettings"] = map[string]interface{}{
+								"path": shCfg.GetPath(),
+								"host": shCfg.GetHost(),
+								"mode": shCfg.GetMode(),
+							}
+						}
+					}
+				}
+				raw["streamSettings"] = ss
+			}
+		}
+	}
+
+	if ps := inboundCfg.GetProxySettings(); ps != nil {
+		settings := map[string]interface{}{}
+		switch ps.GetType() {
+		case "xray.proxy.vless.inbound.Config":
+			raw["protocol"] = "vless"
+			cfg := &vlessinbound.Config{}
+			if err := proto.Unmarshal(ps.GetValue(), cfg); err == nil {
+				var clients []interface{}
+				for _, u := range cfg.GetClients() {
+					c := map[string]interface{}{"email": u.GetEmail()}
+					if u.GetAccount() != nil {
+						acc := &vlessaccount.Account{}
+						if err := proto.Unmarshal(u.GetAccount().GetValue(), acc); err == nil {
+							c["id"] = acc.GetId()
+							if acc.GetFlow() != "" {
+								c["flow"] = acc.GetFlow()
+							}
+						}
+					}
+					clients = append(clients, c)
+				}
+				if len(clients) > 0 {
+					settings["clients"] = clients
+				}
+			}
+		case "xray.proxy.vmess.inbound.Config":
+			raw["protocol"] = "vmess"
+			cfg := &vmessinbound.Config{}
+			if err := proto.Unmarshal(ps.GetValue(), cfg); err == nil {
+				var clients []interface{}
+				for _, u := range cfg.GetUser() {
+					c := map[string]interface{}{"email": u.GetEmail()}
+					if u.GetAccount() != nil {
+						acc := &vmesspb.Account{}
+						if err := proto.Unmarshal(u.GetAccount().GetValue(), acc); err == nil {
+							c["id"] = acc.GetId()
+						}
+					}
+					clients = append(clients, c)
+				}
+				if len(clients) > 0 {
+					settings["clients"] = clients
+				}
+			}
+		case "xray.proxy.trojan.ServerConfig":
+			raw["protocol"] = "trojan"
+			cfg := &trojanpb.ServerConfig{}
+			if err := proto.Unmarshal(ps.GetValue(), cfg); err == nil {
+				var clients []interface{}
+				for _, u := range cfg.GetUsers() {
+					c := map[string]interface{}{"email": u.GetEmail()}
+					if u.GetAccount() != nil {
+						acc := &trojanpb.Account{}
+						if err := proto.Unmarshal(u.GetAccount().GetValue(), acc); err == nil {
+							c["password"] = acc.GetPassword()
+						}
+					}
+					clients = append(clients, c)
+				}
+				if len(clients) > 0 {
+					settings["clients"] = clients
+				}
+			}
+		case "xray.proxy.shadowsocks_2022.ServerConfig":
+			raw["protocol"] = "shadowsocks"
+			cfg := &ss2022pb.ServerConfig{}
+			if err := proto.Unmarshal(ps.GetValue(), cfg); err == nil {
+				if cfg.GetMethod() != "" {
+					settings["method"] = cfg.GetMethod()
+				}
+				if cfg.GetKey() != "" {
+					settings["password"] = cfg.GetKey()
+				}
+			}
+		case "xray.proxy.socks.ServerConfig":
+			raw["protocol"] = "socks"
+		case "xray.proxy.http.ServerConfig":
+			raw["protocol"] = "http"
+		default:
+			lower := strings.ToLower(ps.GetType())
+			switch {
+			case strings.Contains(lower, "vless"):
+				raw["protocol"] = "vless"
+			case strings.Contains(lower, "vmess"):
+				raw["protocol"] = "vmess"
+			case strings.Contains(lower, "trojan"):
+				raw["protocol"] = "trojan"
+			case strings.Contains(lower, "shadowsocks"):
+				raw["protocol"] = "shadowsocks"
+			case strings.Contains(lower, "socks"):
+				raw["protocol"] = "socks"
+			case strings.Contains(lower, "http"):
+				raw["protocol"] = "http"
+			}
+		}
+		if len(settings) > 0 {
+			raw["settings"] = settings
+		}
+	}
+
+	return json.Marshal(raw)
 }
 
 func ensureNativeJSONListenLoopback(nativeJSON []byte) ([]byte, error) {
@@ -4018,8 +4499,7 @@ func extractTLSServerName(nativeJSON []byte) string {
 }
 
 // extractPEMFromNativeJSON extracts certificate and key PEM strings from xray native inbound JSON.
-// It reads streamSettings.tlsSettings.certificates[0].certificate and key (string arrays) and
-// joins them into complete PEM strings.
+// Supports inline string arrays (certificate/key), plain PEM strings, and certificateFile/keyFile paths.
 func extractPEMFromNativeJSON(nativeJSON []byte) (certPEM, keyPEM string, err error) {
 	var raw map[string]interface{}
 	if err := json.Unmarshal(nativeJSON, &raw); err != nil {
@@ -4043,31 +4523,81 @@ func extractPEMFromNativeJSON(nativeJSON []byte) (certPEM, keyPEM string, err er
 		return "", "", fmt.Errorf("extractPEMFromNativeJSON: certificates[0] invalid")
 	}
 
-	joinLines := func(field string) (string, error) {
-		arr, ok := cert0[field].([]interface{})
-		if !ok || len(arr) == 0 {
-			return "", fmt.Errorf("extractPEMFromNativeJSON: %s not found or empty", field)
-		}
-		lines := make([]string, 0, len(arr))
-		for _, v := range arr {
-			s, ok := v.(string)
-			if !ok {
-				return "", fmt.Errorf("extractPEMFromNativeJSON: %s contains non-string element", field)
+	readField := func(inlineField, fileField string) (string, error) {
+		switch val := cert0[inlineField].(type) {
+		case string:
+			if strings.TrimSpace(val) != "" {
+				return val, nil
 			}
-			lines = append(lines, s)
+		case []string:
+			if len(val) > 0 {
+				return strings.Join(val, "\n"), nil
+			}
+		case []interface{}:
+			if len(val) > 0 {
+				lines := make([]string, 0, len(val))
+				for _, v := range val {
+					s, ok := v.(string)
+					if !ok {
+						return "", fmt.Errorf("extractPEMFromNativeJSON: %s contains non-string element", inlineField)
+					}
+					lines = append(lines, s)
+				}
+				return strings.Join(lines, "\n"), nil
+			}
 		}
-		return strings.Join(lines, "\n"), nil
+		if path, ok := cert0[fileField].(string); ok && path != "" {
+			data, readErr := os.ReadFile(path)
+			if readErr == nil && len(data) > 0 {
+				return string(data), nil
+			}
+		}
+		return "", fmt.Errorf("extractPEMFromNativeJSON: %s not found or empty", inlineField)
 	}
 
-	certPEM, err = joinLines("certificate")
+	certPEM, err = readField("certificate", "certificateFile")
 	if err != nil {
 		return "", "", err
 	}
-	keyPEM, err = joinLines("key")
+	keyPEM, err = readField("key", "keyFile")
 	if err != nil {
 		return "", "", err
 	}
 	return certPEM, keyPEM, nil
+}
+
+// embedPEMIntoNativeJSON persists inline PEM certificate/key line arrays into
+// streamSettings.tlsSettings.certificates[0] and clears temporary file paths.
+func embedPEMIntoNativeJSON(nativeJSON []byte, certPEM, keyPEM string) ([]byte, error) {
+	var raw map[string]interface{}
+	if err := json.Unmarshal(nativeJSON, &raw); err != nil {
+		return nil, fmt.Errorf("embedPEMIntoNativeJSON: unmarshal: %w", err)
+	}
+	ss, ok := raw["streamSettings"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("embedPEMIntoNativeJSON: streamSettings not found")
+	}
+	tls, ok := ss["tlsSettings"].(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("embedPEMIntoNativeJSON: tlsSettings not found")
+	}
+	certEntry := map[string]interface{}{
+		"certificate": strings.Split(strings.TrimRight(certPEM, "\r\n"), "\n"),
+		"key":         strings.Split(strings.TrimRight(keyPEM, "\r\n"), "\n"),
+	}
+	if certs, _ := tls["certificates"].([]interface{}); len(certs) > 0 {
+		if existing, ok := certs[0].(map[string]interface{}); ok {
+			if ocsp, exists := existing["ocspStapling"]; exists {
+				certEntry["ocspStapling"] = ocsp
+			}
+			certs[0] = certEntry
+		} else {
+			tls["certificates"] = []interface{}{certEntry}
+		}
+	} else {
+		tls["certificates"] = []interface{}{certEntry}
+	}
+	return json.MarshalIndent(raw, "", "  ")
 }
 
 // isCertExpired parses a PEM-encoded certificate and returns true if it has expired.
@@ -4118,6 +4648,8 @@ func updateTLSCertPaths(nativeJSON []byte, certFile, keyFile string) ([]byte, er
 		}
 		cert0["certificateFile"] = certFile
 		cert0["keyFile"] = keyFile
+		delete(cert0, "certificate")
+		delete(cert0, "key")
 	}
 
 	return json.MarshalIndent(raw, "", "  ")

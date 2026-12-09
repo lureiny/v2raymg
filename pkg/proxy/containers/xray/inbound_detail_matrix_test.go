@@ -51,7 +51,6 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 	const (
 		vlessUUID  = "11111111-1111-4111-8111-111111111111"
 		trojanPass = "trojan-secret-password"
-		ssPass     = "ss-legacy-secret-pass"
 	)
 
 	cases := []xrayMatrixCase{
@@ -396,24 +395,24 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 			expectNativeCred: true,
 		},
 		{
-			name: "vmess/h2+tls",
-			tag:  "vmess-h2-tls",
+			name: "vmess/tcp+tls+custom-uuid",
+			tag:  "vmess-tcp-tls-uuid",
 			params: map[string]any{
 				"protocol":        "vmess",
-				"transport":       "h2",
+				"transport":       "tcp",
 				"security":        "tls",
-				"http_path":       "/h2path",
-				"http_host":       []string{"h2.example.com"},
-				"server_name":     "h2.example.com",
+				"uuid":            vlessUUID,
+				"server_name":     "vmess.example.com",
 				"certificateFile": certFile,
 				"keyFile":         keyFile,
 			},
 			wantProtocol:     contracts.ProtocolVMess,
 			wantListenAddr:   "127.0.0.1",
-			wantTransport:    contracts.Transport("h2"),
+			wantTransport:    contracts.TransportTCP,
 			wantSecurity:     contracts.SecurityTLS,
 			wantInboundType:  contracts.InboundTypeDirect,
-			wantExtKeys:      map[string]any{"http_path": "/h2path", "http_host": []string{"h2.example.com"}},
+			wantExtKeys:      map[string]any{"server_name": "vmess.example.com"},
+			secretStrings:    []string{vlessUUID},
 			expectNativeCred: true,
 		},
 		{
@@ -596,57 +595,6 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 			expectNativeCred: true,
 		},
 		{
-			name: "ss/aes-256-gcm",
-			tag:  "ss-aes256",
-			params: map[string]any{
-				"protocol": "shadowsocks",
-				"method":   "aes-256-gcm",
-				"password": ssPass,
-			},
-			wantProtocol:     contracts.ProtocolShadowsocks,
-			wantListenAddr:   "127.0.0.1",
-			wantTransport:    contracts.TransportTCP,
-			wantSecurity:     contracts.SecurityNone,
-			wantInboundType:  contracts.InboundTypeDirect,
-			wantExtKeys:      map[string]any{"method": "aes-256-gcm"},
-			secretStrings:    []string{ssPass},
-			expectNativeCred: true,
-		},
-		{
-			name: "ss/aes-128-gcm",
-			tag:  "ss-aes128",
-			params: map[string]any{
-				"protocol": "shadowsocks",
-				"method":   "aes-128-gcm",
-				"password": ssPass,
-			},
-			wantProtocol:     contracts.ProtocolShadowsocks,
-			wantListenAddr:   "127.0.0.1",
-			wantTransport:    contracts.TransportTCP,
-			wantSecurity:     contracts.SecurityNone,
-			wantInboundType:  contracts.InboundTypeDirect,
-			wantExtKeys:      map[string]any{"method": "aes-128-gcm"},
-			secretStrings:    []string{ssPass},
-			expectNativeCred: true,
-		},
-		{
-			name: "ss/chacha20-ietf-poly1305",
-			tag:  "ss-chacha20",
-			params: map[string]any{
-				"protocol": "shadowsocks",
-				"method":   "chacha20-ietf-poly1305",
-				"password": ssPass,
-			},
-			wantProtocol:     contracts.ProtocolShadowsocks,
-			wantListenAddr:   "127.0.0.1",
-			wantTransport:    contracts.TransportTCP,
-			wantSecurity:     contracts.SecurityNone,
-			wantInboundType:  contracts.InboundTypeDirect,
-			wantExtKeys:      map[string]any{"method": "chacha20-ietf-poly1305"},
-			secretStrings:    []string{ssPass},
-			expectNativeCred: true,
-		},
-		{
 			name: "ss/ws+none",
 			tag:  "ss-ws-none",
 			params: map[string]any{
@@ -687,8 +635,8 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 			tag:  "ss-chain",
 			params: map[string]any{
 				"protocol":     "shadowsocks",
-				"method":       "aes-256-gcm",
-				"password":     ssPass,
+				"method":       "2022-blake3-aes-256-gcm",
+				"password":     ss2022Key32,
 				"inbound_type": "chain",
 				"chain_uri":    chainURI,
 			},
@@ -700,8 +648,8 @@ func TestXrayInboundDetail_FastAddMatrix(t *testing.T) {
 			wantRemark:        "XrayChain",
 			wantChainProtocol: "socks5",
 			wantChainTarget:   "127.0.0.1:1080",
-			wantExtKeys:       map[string]any{"method": "aes-256-gcm"},
-			secretStrings:     []string{ssPass},
+			wantExtKeys:       map[string]any{"method": "2022-blake3-aes-256-gcm"},
+			secretStrings:     []string{ss2022Key32},
 			chainSecrets:      []string{chainURI, chainUser, chainPass},
 			expectNativeCred:  true,
 		},

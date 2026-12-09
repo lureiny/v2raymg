@@ -79,7 +79,7 @@ func TestSingbox_ProtocolMatrix_AllSevenFamilies(t *testing.T) {
 	trojanTLSPass := "trojan-tls-pass"
 	trojanRealityPass := "trojan-reality-pass"
 	ss2022Key := mustRandomBase64Key(t, 32)
-	ssBasePass := "ss-base-pass-1234"
+	ssShadowTLSPass := mustRandomBase64Key(t, 32)
 	stlsPass := "shadowtls-v3-secret"
 	hy2Pass := "hy2-pass-1234"
 	hy2ObfsPass := "salamander-secret-1234"
@@ -330,8 +330,8 @@ func TestSingbox_ProtocolMatrix_AllSevenFamilies(t *testing.T) {
 			name:  "ss_shadowtls_v3",
 			proto: "ss",
 			params: map[string]any{
-				protocolparams.KeyCipher:         "aes-256-gcm",
-				protocolparams.KeyPassword:       ssBasePass,
+				protocolparams.KeyCipher:         "2022-blake3-aes-256-gcm",
+				protocolparams.KeyPassword:       ssShadowTLSPass,
 				protocolparams.KeyPlugin:         "shadow-tls",
 				protocolparams.KeyPluginHost:     fmt.Sprintf("127.0.0.1:%d", tlsSrv.Port()),
 				protocolparams.KeyPluginVersion:  "3",
@@ -343,8 +343,8 @@ func TestSingbox_ProtocolMatrix_AllSevenFamilies(t *testing.T) {
 						"type":     "shadowsocks",
 						"tag":      "proxy",
 						"detour":   "stls-detour",
-						"method":   "aes-256-gcm",
-						"password": ssBasePass,
+						"method":   "2022-blake3-aes-256-gcm",
+						"password": ssShadowTLSPass,
 					},
 					{
 						"type":        "shadowtls",
@@ -785,12 +785,12 @@ func TestSingbox_SetInboundGroups_ZeroRestart_And_StrictClusterVisibility(t *tes
 	require.NoError(t, rig.userMgr.SetNodeGroups([]string{"other"}))
 	port2, err := freeTCPPort()
 	require.NoError(t, err)
-	ssPass := "override-ss-pass"
+	ssPass := mustRandomBase64Key(t, 32)
 	require.NoError(t, rig.container.FastAddInbound("inherit-vs-override", map[string]any{
 		protocolparams.KeyProtocol:   "ss",
 		protocolparams.KeyPort:       port2,
 		protocolparams.KeyListenAddr: "127.0.0.1",
-		protocolparams.KeyCipher:     "aes-256-gcm",
+		protocolparams.KeyCipher:     "2022-blake3-aes-256-gcm",
 		protocolparams.KeyPassword:   ssPass,
 	}))
 	_, aliceOnOther := getSingboxInboundForwardPort(rig, "inherit-vs-override", "vip-alice")
@@ -1023,8 +1023,8 @@ func TestSingbox_GetUserSubscriptions_And_ClashConverter(t *testing.T) {
 			expectClash:  true,
 			expectScheme: "ss://",
 			params: map[string]any{
-				protocolparams.KeyCipher:         "aes-256-gcm",
-				protocolparams.KeyPassword:       "sub-ss-pass",
+				protocolparams.KeyCipher:         "2022-blake3-aes-256-gcm",
+				protocolparams.KeyPassword:       mustRandomBase64Key(t, 32),
 				protocolparams.KeyPlugin:         "shadow-tls",
 				protocolparams.KeyPluginHost:     "example.com",
 				protocolparams.KeyPluginVersion:  "3",

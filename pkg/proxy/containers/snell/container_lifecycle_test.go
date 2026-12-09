@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
 	"github.com/lureiny/v2raymg/pkg/store/migrations"
@@ -592,5 +593,130 @@ func TestSnellContainer_ReenableExplicitOverrideBeatsPersistedWhilePreservingSta
 	}
 	if sc3.inbound.PSK() != "psk-new" {
 		t.Fatalf("sc3 restarted psk = %q, want persisted psk-new", sc3.inbound.PSK())
+	}
+}
+
+func TestSnellContainer_StateAndIsRunningReflectProcessCrash_AndRecovery(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeSnellBinary(t, dir)
+	cfgPath := filepath.Join(dir, "snell.conf")
+
+	var cfg SnellConfig
+	if err := cfg.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": cfgPath,
+		"port":             16162,
+		"psk":              "secret-psk-value",
+	}); err != nil {
+		t.Fatalf("cfg.Decode: %v", err)
+	}
+
+	sc, err := NewSnellContainer(cfg)
+	if err != nil {
+		t.Fatalf("NewSnellContainer: %v", err)
+	}
+	if err := sc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = sc.Stop(); sc.Close() }()
+
+	pid := waitPidAlive(t, pidFile, 5*time.Second)
+
+	// Verify config file permissions are 0600 (D3-13).
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("Stat(%s): %v", cfgPath, err)
+	}
+	if perm := info.Mode().Perm(); perm != 0600 {
+		t.Fatalf("snell.conf perm = %#o, want 0600", perm)
+	}
+
+	if !sc.IsRunning() || sc.State() != container.ContainerStateRunning {
+		t.Fatalf("before crash: IsRunning=%v State=%v, want true/Running", sc.IsRunning(), sc.State())
+	}
+
+	// Simulate child crash with SIGKILL.
+	_ = syscall.Kill(pid, syscall.SIGKILL)
+	deadline := time.Now().Add(5 * time.Second)
+	for sc.IsRunning() && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if sc.IsRunning() {
+		t.Fatal("IsRunning() must become false after subprocess crash")
+	}
+	if st := sc.State(); st == container.ContainerStateRunning {
+		t.Fatalf("State() must not remain Running after subprocess crash, got %v", st)
+	}
+
+	// Calling Start() after crash must recover cleanly and launch a new process.
+	_ = os.Remove(pidFile)
+	if err := sc.Start(); err != nil {
+		t.Fatalf("Start recovery after crash: %v", err)
+	}
+	newPid := waitPidAlive(t, pidFile, 5*time.Second)
+	if newPid == pid {
+		t.Fatalf("expected new child PID after crash recovery, still got %d", pid)
+	}
+	if !sc.IsRunning() || sc.State() != container.ContainerStateRunning {
+		t.Fatalf("after recovery: IsRunning=%v State=%v, want true/Running", sc.IsRunning(), sc.State())
+	}
+}
+
+func TestSnellContainer_UpdateHonorsRestartPolicyNever(t *testing.T) {
+	dir := t.TempDir()
+	bin, pidFile := writeFakeSnellBinary(t, dir)
+	cfgPath := filepath.Join(dir, "snell.conf")
+
+	var cfg SnellConfig
+	if err := cfg.Decode(map[string]any{
+		"binary_path":      bin,
+		"config_file_path": cfgPath,
+		"port":             16163,
+		"version":          "v5.0.0",
+	}); err != nil {
+		t.Fatalf("cfg.Decode: %v", err)
+	}
+
+	sc, err := NewSnellContainer(cfg)
+	if err != nil {
+		t.Fatalf("NewSnellContainer: %v", err)
+	}
+	if err := sc.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = sc.Stop(); sc.Close() }()
+
+	origPid := waitPidAlive(t, pidFile, 5*time.Second)
+
+	origDownload := downloadSnellForUpdate
+	t.Cleanup(func() { downloadSnellForUpdate = origDownload })
+	downloadSnellForUpdate = func(_ context.Context, version, dest string) error {
+		return os.WriteFile(dest, []byte("#!/bin/sh\necho upgraded-"+version+"\nexec sleep 60\n"), 0755)
+	}
+
+	res, err := sc.Update(context.Background(), container.UpdateRequest{
+		TargetTag:     "v5.0.1",
+		RestartPolicy: container.RestartPolicyNever,
+	})
+	if err != nil {
+		t.Fatalf("Update RestartPolicyNever: %v", err)
+	}
+	if res.Restarted {
+		t.Fatalf("expected Restarted=false with RestartPolicyNever, got true")
+	}
+	if res.FromVersion != "v5.0.0" || res.ToVersion != "v5.0.1" {
+		t.Fatalf("unexpected UpdateResult: %+v", res)
+	}
+	if sc.Version() != "v5.0.1" {
+		t.Fatalf("Version() = %q, want v5.0.1", sc.Version())
+	}
+	// Original process must still be running (not restarted).
+	curPid, ok := readPidFile(pidFile)
+	if !ok || curPid != origPid || !processAlive(origPid) {
+		t.Fatalf("process should not have restarted: curPid=%d origPid=%d alive=%v", curPid, origPid, processAlive(origPid))
+	}
+	data, err := os.ReadFile(bin)
+	if err != nil || !strings.Contains(string(data), "upgraded-v5.0.1") {
+		t.Fatalf("expected swapped binary on disk, err=%v content=%q", err, string(data))
 	}
 }

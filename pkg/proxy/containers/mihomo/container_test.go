@@ -6,9 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1383,5 +1386,171 @@ func TestMihomoContainer_WaitReady_CtxCancelled(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("WaitReady error must chain context.Canceled, got %v", err)
+	}
+}
+
+func TestMihomoContainer_StateDetectsCrashedSubprocess(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakeMihomoBinary(t, dir)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/version":
+			_, _ = w.Write([]byte(`{"version":"1.19.24","meta":true}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/configs":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := testMihomoConfig(dir)
+	cfg.BinaryPath = bin
+	cfg.ExternalController = strings.TrimPrefix(srv.URL, "http://")
+
+	c, err := NewMihomoContainer(cfg)
+	if err != nil {
+		t.Fatalf("NewMihomoContainer: %v", err)
+	}
+	defer c.Close()
+
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = c.Stop() }()
+
+	if !c.IsRunning() || c.State() != container.ContainerStateRunning {
+		t.Fatalf("expected Running state right after Start, IsRunning=%v State=%v", c.IsRunning(), c.State())
+	}
+
+	c.mu.RLock()
+	pid := c.runner.PID()
+	c.mu.RUnlock()
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatalf("SIGKILL mihomo pid %d: %v", pid, err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if !c.IsRunning() && c.State() == container.ContainerStateStopped {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("crashed mihomo still reported running: IsRunning=%v State=%v", c.IsRunning(), c.State())
+}
+
+func TestMihomoContainer_FastAddRollbackCleansScratchCertsAndPreservesPreSupplied(t *testing.T) {
+	dir := t.TempDir()
+	sm, err := store.NewStoreManager(filepath.Join(dir, "test.db"), migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	defer sm.Close()
+
+	cfg := MihomoConfig{
+		BinaryPath:         filepath.Join(dir, "mihomo"),
+		ConfigFilePath:     filepath.Join(dir, "mihomo.yaml"),
+		DataDir:            dir,
+		ExternalController: "127.0.0.1:19090",
+	}
+	c, err := NewMihomoContainer(cfg, WithStoreMgr(sm))
+	if err != nil {
+		t.Fatalf("NewMihomoContainer: %v", err)
+	}
+	defer c.Close()
+
+	sharedCert := filepath.Join(c.CertScratchDir(), "shared-pem.crt")
+	sharedKey := filepath.Join(c.CertScratchDir(), "shared-pem.key")
+	if err := os.WriteFile(sharedCert, []byte("cert"), 0600); err != nil {
+		t.Fatalf("write sharedCert: %v", err)
+	}
+	if err := os.WriteFile(sharedKey, []byte("key"), 0600); err != nil {
+		t.Fatalf("write sharedKey: %v", err)
+	}
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        uint32(25801),
+		"password":    "pw0",
+		"security":    "tls",
+		"cert_source": "pem",
+		"cert_file":   sharedCert,
+		"key_file":    sharedKey,
+	}); err != nil {
+		t.Fatalf("FastAddInbound(existing-tls): %v", err)
+	}
+
+	// 1. Newly generated self_signed cert inside CertScratchDir is removed on FastAddInbound failure.
+	newCert := filepath.Join(c.CertScratchDir(), "rollback-self.crt")
+	newKey := filepath.Join(c.CertScratchDir(), "rollback-self.key")
+	if err := os.WriteFile(newCert, []byte("new-cert"), 0600); err != nil {
+		t.Fatalf("write newCert: %v", err)
+	}
+	if err := os.WriteFile(newKey, []byte("new-key"), 0600); err != nil {
+		t.Fatalf("write newKey: %v", err)
+	}
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        uint32(25802),
+		"password":    "pw-dup",
+		"security":    "tls",
+		"cert_source": "self_signed",
+		"cert_file":   newCert,
+		"key_file":    newKey,
+	}); err == nil {
+		t.Fatal("expected duplicate tag FastAddInbound error")
+	}
+	if _, statErr := os.Stat(newCert); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rolled-back scratch cert deleted, stat err = %v", statErr)
+	}
+	if _, statErr := os.Stat(newKey); !os.IsNotExist(statErr) {
+		t.Fatalf("expected rolled-back scratch key deleted, stat err = %v", statErr)
+	}
+
+	// 2. Shared PEM still used by existing-tls is preserved on rollback.
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        uint32(25803),
+		"password":    "pw-dup2",
+		"security":    "tls",
+		"cert_source": "pem",
+		"cert_file":   sharedCert,
+		"key_file":    sharedKey,
+	}); err == nil {
+		t.Fatal("expected duplicate tag FastAddInbound error")
+	}
+	if _, statErr := os.Stat(sharedCert); statErr != nil {
+		t.Fatalf("shared scratch cert must survive rollback: %v", statErr)
+	}
+	if _, statErr := os.Stat(sharedKey); statErr != nil {
+		t.Fatalf("shared scratch key must survive rollback: %v", statErr)
+	}
+
+	// 3. Caller-pre-supplied cert files ("file") must NEVER be deleted on rollback.
+	callerDir := t.TempDir()
+	callerCert := filepath.Join(callerDir, "caller.crt")
+	callerKey := filepath.Join(c.CertScratchDir(), "caller-in-datadir.key")
+	if err := os.WriteFile(callerCert, []byte("caller-cert"), 0600); err != nil {
+		t.Fatalf("write callerCert: %v", err)
+	}
+	if err := os.WriteFile(callerKey, []byte("caller-key"), 0600); err != nil {
+		t.Fatalf("write callerKey: %v", err)
+	}
+	if err := c.FastAddInbound("existing-tls", map[string]any{
+		"protocol":    "trojan",
+		"port":        uint32(25804),
+		"password":    "pw-caller",
+		"security":    "tls",
+		"cert_source": "file",
+		"cert_file":   callerCert,
+		"key_file":    callerKey,
+	}); err == nil {
+		t.Fatal("expected duplicate tag FastAddInbound error")
+	}
+	if _, statErr := os.Stat(callerCert); statErr != nil {
+		t.Fatalf("caller cert must survive rollback: %v", statErr)
+	}
+	if _, statErr := os.Stat(callerKey); statErr != nil {
+		t.Fatalf("caller key must survive rollback: %v", statErr)
 	}
 }

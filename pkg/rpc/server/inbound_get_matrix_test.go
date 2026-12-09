@@ -356,7 +356,7 @@ func TestGetInbound_AllFiveContainersMatrix(t *testing.T) {
 			ChainUri:           "hy2://mchain:" + mihomoChainSecret + "@198.51.100.22:28443?sni=bing.com#Mihomo-Chain",
 			Groups:             []string{"hk", "vip"},
 			Remark:             "Mihomo Chain",
-			ExtraParams:        map[string]string{"method": "aes-256-gcm"},
+			ExtraParams:        map[string]string{"method": "2022-blake3-aes-256-gcm"},
 		},
 	}
 	for _, req := range fastAddReqs {

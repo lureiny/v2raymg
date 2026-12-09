@@ -2,6 +2,7 @@ package xray
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"testing"
 
@@ -26,7 +27,7 @@ func TestExecutor_ChainRelayEndpointProvider_ResolveAndBuildURI(t *testing.T) {
 		vlessUUID  = "11111111-1111-4111-8111-111111111111"
 		vmessUUID  = "22222222-2222-4222-8222-222222222222"
 		trojanPass = "trojan-relay-secret"
-		ssPass     = "ss-relay-secret"
+		ssPass     = "dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="
 	)
 
 	require.NoError(t, exec.FastAddInbound("direct-vless", map[string]any{
@@ -59,7 +60,7 @@ func TestExecutor_ChainRelayEndpointProvider_ResolveAndBuildURI(t *testing.T) {
 	}))
 	require.NoError(t, exec.FastAddInbound("direct-ss", map[string]any{
 		"protocol": "shadowsocks",
-		"method":   "aes-256-gcm",
+		"method":   "2022-blake3-aes-256-gcm",
 		"password": ssPass,
 		"port":     36604,
 	}))
@@ -168,8 +169,9 @@ func TestExecutor_ChainRelayEndpointProvider_ResolveAndBuildURI(t *testing.T) {
 		assert.Equal(t, "203.0.113.13", parsed.Host)
 		assert.Equal(t, uint32(40104), parsed.Port)
 		assert.Equal(t, ssPass, parsed.Password)
-		assert.Equal(t, "aes-256-gcm", parsed.Method)
+		assert.Equal(t, "2022-blake3-aes-256-gcm", parsed.Method)
 		assert.Equal(t, "exit-ss", parsed.Remark)
+		_ = base64.StdEncoding // keep base64 if needed
 	})
 
 	t.Run("ipv6 host", func(t *testing.T) {

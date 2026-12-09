@@ -269,6 +269,12 @@ func buildTrojanInbound(inb *SingboxInbound) (map[string]any, error) {
 
 func buildSSInbounds(inb *SingboxInbound) ([]map[string]any, []string, error) {
 	ss := inb.ProtocolParams.SS
+	if err := protocolparams.ValidateSS2022Cipher(ss.Cipher); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+	}
+	if err := protocolparams.ValidateSS2022Password(ss.Cipher, ss.Password); err != nil {
+		return nil, nil, fmt.Errorf("singbox: %w", err)
+	}
 	plugin := strings.TrimSpace(ss.Plugin)
 	if plugin == "" {
 		m := baseInboundObject(inb, "shadowsocks")

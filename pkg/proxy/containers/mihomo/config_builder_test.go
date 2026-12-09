@@ -60,7 +60,7 @@ func TestBuildConfig_MultipleInbounds_DeterministicOrder(t *testing.T) {
 	in := []*MihomoInbound{
 		NewMihomoInbound("zebra", contracts.ProtocolTrojan, 10003, MihomoSharedCred{Password: "pw-z"}),
 		NewMihomoInbound("apple", contracts.ProtocolVMess, 10001, MihomoSharedCred{UUID: "uuid-a"}),
-		NewMihomoInbound("mango", contracts.ProtocolShadowsocks, 10002, MihomoSharedCred{Password: "pw-m", Cipher: "aes-128-gcm"}),
+		NewMihomoInbound("mango", contracts.ProtocolShadowsocks, 10002, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"}),
 	}
 	data, err := BuildConfig(baseConfigForTest(), in)
 	if err != nil {
@@ -94,7 +94,7 @@ func TestBuildConfig_ListenerFieldsMatchProfilegen(t *testing.T) {
 	in := []*MihomoInbound{
 		NewMihomoInbound("vmess-a", contracts.ProtocolVMess, 10001, MihomoSharedCred{UUID: "uuid-a"}),
 		NewMihomoInbound("trojan-b", contracts.ProtocolTrojan, 10002, MihomoSharedCred{Password: "pw-b"}),
-		NewMihomoInbound("ss-c", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "pw-c", Cipher: "aes-128-gcm"}),
+		NewMihomoInbound("ss-c", contracts.ProtocolShadowsocks, 10003, MihomoSharedCred{Password: "MTIzNDU2Nzg5MDEyMzQ1Ng==", Cipher: "2022-blake3-aes-128-gcm"}),
 	}
 	data, err := BuildConfig(baseConfigForTest(), in)
 	if err != nil {
@@ -116,7 +116,7 @@ func TestBuildConfig_ListenerFieldsMatchProfilegen(t *testing.T) {
 	if got := byName["trojan-b"]; got["type"] != "trojan" {
 		t.Errorf("trojan listener type wrong: %#v", got)
 	}
-	if got := byName["ss-c"]; got["type"] != "shadowsocks" || got["password"] != "pw-c" || got["cipher"] != "aes-128-gcm" {
+	if got := byName["ss-c"]; got["type"] != "shadowsocks" || got["password"] != "MTIzNDU2Nzg5MDEyMzQ1Ng==" || got["cipher"] != "2022-blake3-aes-128-gcm" {
 		t.Errorf("ss listener wire fields wrong: %#v", got)
 	}
 }

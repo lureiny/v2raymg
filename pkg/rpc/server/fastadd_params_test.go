@@ -335,3 +335,76 @@ type failingCertMgr struct{ noopCertMgr }
 func (f *failingCertMgr) ObtainNewCert(domain string) error {
 	return fmt.Errorf("UNEXPECTED cert acquisition for domain %q", domain)
 }
+
+// TestFastAddInbound_DefaultSecurityByProtocol verifies that omitted Security
+// defaults to "none" (without injecting self_signed) for non-TLS protocols
+// such as shadowsocks/socks5/http/snell, while preserving explicit Security="tls"
+// for shadowsocks and defaulting TLS-capable protocols to "tls".
+func TestFastAddInbound_DefaultSecurityByProtocol(t *testing.T) {
+	t.Run("resolveFastAddSecurity matrix", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			protocol string
+			explicit string
+			isXtls   bool
+			want     string
+		}{
+			{name: "shadowsocks omitted", protocol: "shadowsocks", want: "none"},
+			{name: "ss alias omitted", protocol: "ss", want: "none"},
+			{name: "socks5 omitted", protocol: "socks5", want: "none"},
+			{name: "http omitted", protocol: "http", want: "none"},
+			{name: "snell omitted", protocol: "snell", want: "none"},
+			{name: "shadowsocks explicit tls", protocol: "shadowsocks", explicit: "tls", want: "tls"},
+			{name: "socks5 explicit tls", protocol: "socks5", explicit: "tls", want: "tls"},
+			{name: "http explicit tls", protocol: "http", explicit: "tls", want: "tls"},
+			{name: "vless omitted", protocol: "vless", want: "tls"},
+			{name: "vless xtls", protocol: "vless", isXtls: true, want: "xtls"},
+			{name: "vmess omitted", protocol: "vmess", want: "tls"},
+			{name: "trojan omitted", protocol: "trojan", want: "tls"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := resolveFastAddSecurity(tc.protocol, tc.explicit, tc.isXtls)
+				assert.Equal(t, tc.want, got)
+			})
+		}
+	})
+
+	t.Run("FastAddInbound shadowsocks omitted security defaults to none without self_signed", func(t *testing.T) {
+		cc := &captureContainer{}
+		srv := newFastAddTestServer(cc)
+		srv.certManager = &failingCertMgr{}
+
+		rsp, err := srv.FastAddInbound(context.Background(), &proto.FastAddInboundReq{
+			InboundBuilderType: proto.BuilderType_SSSettingBuilderType,
+			Tag:                "ss-omitted-sec",
+			Port:               10020,
+			Domain:             "ss.example.com",
+			ExtraParams:        map[string]string{"method": "2022-blake3-aes-256-gcm"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, int32(0), rsp.Code, "RPC error: %s", rsp.Msg)
+		require.NotNil(t, cc.lastParams)
+		assert.Equal(t, "none", cc.lastParams["security"])
+		_, hasSelfSigned := cc.lastParams["self_signed"]
+		assert.False(t, hasSelfSigned, "omitted-security shadowsocks must not set self_signed")
+	})
+
+	t.Run("FastAddInbound shadowsocks explicit tls preserved", func(t *testing.T) {
+		cc := &captureContainer{}
+		srv := newFastAddTestServer(cc)
+
+		rsp, err := srv.FastAddInbound(context.Background(), &proto.FastAddInboundReq{
+			InboundBuilderType: proto.BuilderType_SSSettingBuilderType,
+			Tag:                "ss-explicit-tls",
+			Port:               10021,
+			Security:           "tls",
+			ExtraParams:        map[string]string{"method": "2022-blake3-aes-256-gcm"},
+		})
+		require.NoError(t, err)
+		require.Equal(t, int32(0), rsp.Code, "RPC error: %s", rsp.Msg)
+		require.NotNil(t, cc.lastParams)
+		assert.Equal(t, "tls", cc.lastParams["security"])
+		assert.Equal(t, true, cc.lastParams["self_signed"])
+	})
+}

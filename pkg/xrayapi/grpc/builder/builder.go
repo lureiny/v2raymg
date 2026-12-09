@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"os"
 
-	protocol "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/common/net"
 	proxymanpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/app/proxyman"
+	protocol "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/common/net"
 	protocolpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/common/protocol"
 	serialpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/common/serial"
-	vmessinboundpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess/inbound"
-	vlessinboundpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vless/inbound"
-	trojanpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/trojan"
 	ss2022pb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/shadowsocks_2022"
+	trojanpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/trojan"
+	vlessinboundpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vless/inbound"
+	vmessinboundpb "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess/inbound"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/types"
 	"google.golang.org/protobuf/proto"
 )
@@ -219,8 +219,8 @@ func (b *InboundBuilder) BuildTrojanTCPWithTLS(tag string, port uint16, listen, 
 
 	// Create User with Account
 	user := &protocolpb.User{
-		Email:  email,
-		Level:  0,
+		Email:   email,
+		Level:   0,
 		Account: accountTypedMsg,
 	}
 
@@ -247,8 +247,8 @@ func (b *InboundBuilder) BuildTrojanTCPWithTLS(tag string, port uint16, listen, 
 
 // BuildShadowsocks builds Shadowsocks inbound config.
 func (b *InboundBuilder) BuildShadowsocks(tag string, port uint16, listen, email, password, method string) (*types.InboundHandlerConfig, error) {
-	if password == "" {
-		return nil, fmt.Errorf("no password provided")
+	if err := types.ValidateSS2022Params(method, password); err != nil {
+		return nil, err
 	}
 
 	// Use SS2022 ServerConfig
@@ -333,7 +333,7 @@ func (b *InboundBuilder) buildTLSSettings(serverName string, alpn []string) map[
 	}
 
 	settings := map[string]interface{}{
-		"security":     "tls",
+		"security":    "tls",
 		"tlsSettings": tlsSettings,
 	}
 	return settings
@@ -377,8 +377,8 @@ kL8hJ0kL9hJ1kM0hJ2kN1hJ3kO2hJ4kP3hJ5kQ4hJ6kR5hJ7kS6hJ8kT7hJ9kU8
 // buildWebSocketTLSSettings builds WebSocket + TLS stream settings.
 func (b *InboundBuilder) buildWebSocketTLSSettings(wsPath, tlsServerName string, alpn []string) map[string]interface{} {
 	settings := map[string]interface{}{
-		"security":  "tls",
-		"network":   "tcp",
+		"security": "tls",
+		"network":  "tcp",
 		"tlsSettings": map[string]interface{}{
 			"serverName": tlsServerName,
 			"alpn":       alpn,
@@ -393,8 +393,8 @@ func (b *InboundBuilder) buildWebSocketTLSSettings(wsPath, tlsServerName string,
 // buildRealitySettings builds Reality stream settings.
 func (b *InboundBuilder) buildRealitySettings(publicKey, shortID string) map[string]interface{} {
 	settings := map[string]interface{}{
-		"security":   "reality",
-		"network":    "tcp",
+		"security": "reality",
+		"network":  "tcp",
 		"realitySettings": map[string]interface{}{
 			"publicKey": publicKey,
 			"shortId":   shortID,

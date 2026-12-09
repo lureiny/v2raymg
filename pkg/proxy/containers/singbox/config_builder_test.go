@@ -142,8 +142,8 @@ func TestBuildConfigDeterministicOrderAndStructure(t *testing.T) {
 	aInb, err := fastAddBuildInbound("a-stls", map[string]any{
 		"protocol":        "shadowsocks",
 		"port":            uint32(14002),
-		"cipher":          "aes-128-gcm",
-		"password":        "ss-pass",
+		"cipher":          "2022-blake3-aes-128-gcm",
+		"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 		"plugin":          "shadow-tls",
 		"plugin_host":     "cdn.example.com:443",
 		"plugin_version":  "3",
@@ -437,12 +437,12 @@ func TestBuildConfigSingboxBinarySchemaCheck(t *testing.T) {
 		"key_file":          keyFile,
 	}, nil)
 
-	// Shadowsocks plain + 2022 + shadow-tls v1/v2/v3
+	// Shadowsocks SS-2022 (all 3 ciphers) + shadow-tls v1/v2/v3
 	add("ss-plain", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     uint32(15009),
-		"cipher":   "aes-128-gcm",
-		"password": "ss-password",
+		"cipher":   "2022-blake3-chacha20-poly1305",
+		"password": "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
 		"udp":      false,
 	}, nil)
 	// 2022-blake3-aes-128-gcm requires 16-byte base64 key.
@@ -456,8 +456,8 @@ func TestBuildConfigSingboxBinarySchemaCheck(t *testing.T) {
 	add("ss-stls-v1", map[string]any{
 		"protocol":       "shadowsocks",
 		"port":           uint32(15011),
-		"cipher":         "aes-128-gcm",
-		"password":       "ss-password",
+		"cipher":         "2022-blake3-aes-128-gcm",
+		"password":       "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 		"plugin":         "shadow-tls",
 		"plugin_host":    "www.apple.com:443",
 		"plugin_version": "1",
@@ -465,8 +465,8 @@ func TestBuildConfigSingboxBinarySchemaCheck(t *testing.T) {
 	add("ss-stls-v2", map[string]any{
 		"protocol":        "shadowsocks",
 		"port":            uint32(15012),
-		"cipher":          "aes-128-gcm",
-		"password":        "ss-password",
+		"cipher":          "2022-blake3-aes-256-gcm",
+		"password":        "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=",
 		"plugin":          "shadow-tls",
 		"plugin_host":     "www.apple.com:443",
 		"plugin_version":  "2",
@@ -475,8 +475,8 @@ func TestBuildConfigSingboxBinarySchemaCheck(t *testing.T) {
 	add("ss-stls-v3-chain", map[string]any{
 		"protocol":        "shadowsocks",
 		"port":            uint32(15013),
-		"cipher":          "aes-128-gcm",
-		"password":        "ss-password",
+		"cipher":          "2022-blake3-aes-128-gcm",
+		"password":        "MTIzNDU2Nzg5MDEyMzQ1Ng==",
 		"plugin":          "shadow-tls",
 		"plugin_host":     "www.apple.com:443",
 		"plugin_version":  "3",

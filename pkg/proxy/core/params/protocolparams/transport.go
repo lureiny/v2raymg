@@ -64,7 +64,12 @@ func parseTransport(raw map[string]any) (*TransportSpec, error) {
 
 	case contracts.TransportXHTTP, contracts.TransportSplitHTTP:
 		spec.XHTTPPath = optionalString(raw, KeyXHTTPPath)
-		spec.XHTTPHost = optionalString(raw, KeyXHTTPHost)
+		for _, h := range optionalStringSlice(raw, KeyXHTTPHost) {
+			if trimmed := strings.TrimSpace(h); trimmed != "" {
+				spec.XHTTPHost = trimmed
+				break
+			}
+		}
 		spec.XHTTPMode = optionalString(raw, KeyXHTTPMode)
 
 	case "h2":

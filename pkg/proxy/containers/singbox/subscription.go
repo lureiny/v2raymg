@@ -3,6 +3,7 @@ package singbox
 import (
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -440,8 +441,14 @@ func fillSSSubscriptionSpec(spec *contracts.SubscriptionSpec, inb *SingboxInboun
 		for k, v := range ss.PluginOpts {
 			opts[k] = v
 		}
-		if ss.Plugin == "shadow-tls" && strings.TrimSpace(opts["version"]) == "" {
-			opts["version"] = "3"
+		if ss.Plugin == "shadow-tls" {
+			if strings.TrimSpace(opts["version"]) == "" {
+				opts["version"] = "3"
+			}
+			// Runtime shadow-tls dials fail on NXDOMAIN if plugin_host retains ":port".
+			if host := strings.TrimSpace(opts["host"]); host != "" {
+				opts["host"] = stripHostPort(host)
+			}
 		}
 		if len(opts) > 0 {
 			node.PluginOpts = opts
@@ -632,7 +639,6 @@ func fillAnyTLSSubscriptionSpec(spec *contracts.SubscriptionSpec, inb *SingboxIn
 			spec.Extensions["skip_cert_verify"] = true
 		}
 		if sec.TLS.UTLSFingerprint != "" {
-			node.Fingerprint = sec.TLS.UTLSFingerprint
 			spec.Extensions["utls_fingerprint"] = sec.TLS.UTLSFingerprint
 		}
 	}
@@ -649,4 +655,20 @@ func fillAnyTLSSubscriptionSpec(spec *contracts.SubscriptionSpec, inb *SingboxIn
 
 	spec.URI = node.Encode()
 	return nil
+}
+
+// stripHostPort extracts a bare hostname or unbracketed IP address when s carries
+// a host:port or [ipv6]:port value, leaving bare hostnames and bare IPv6 intact.
+func stripHostPort(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		return strings.TrimSpace(host)
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		return strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	}
+	return s
 }

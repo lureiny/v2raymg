@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lureiny/v2raymg/pkg/log"
-	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 )
@@ -63,10 +62,7 @@ func (c *MihomoContainer) startProcess() error {
 		}
 		log.Infof("mihomo: binary not found at %s, auto-downloading release %q", c.cfg.BinaryPath, c.cfg.ReleaseTag)
 		dlCtx, cancel := context.WithTimeout(context.Background(), downloadTimeout)
-		_, dlErr := c.updater.Update(dlCtx, container.UpdateRequest{
-			TargetTag:     c.cfg.ReleaseTag,
-			RestartPolicy: container.RestartPolicyNever,
-		})
+		dlErr := c.updater.EnsureInstalled(dlCtx, c.cfg.ReleaseTag)
 		cancel()
 		if dlErr != nil {
 			return fmt.Errorf("mihomo: auto-download failed: %w", dlErr)
@@ -93,8 +89,12 @@ func (c *MihomoContainer) startProcess() error {
 		return fmt.Errorf("mihomo: create runner: %w", err)
 	}
 
-	if err := runner.Start(); err != nil {
-		return fmt.Errorf("mihomo: start process: %w", err)
+	var startErr error
+	c.updater.withBinaryRLock(func() {
+		startErr = runner.Start()
+	})
+	if startErr != nil {
+		return fmt.Errorf("mihomo: start process: %w", startErr)
 	}
 	restClient := NewRESTClient("http://"+c.cfg.ExternalController, c.cfg.Secret)
 

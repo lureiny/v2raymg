@@ -29,6 +29,7 @@ package params
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -42,6 +43,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/params/protocolparams"
 )
 
 // CertManager is the minimum surface FillDefaults needs to resolve the
@@ -70,7 +72,15 @@ func FillDefaults(params map[string]any, protocol string, certMgr CertManager, s
 	if params == nil {
 		return fmt.Errorf("params: nil params map")
 	}
-	fillCredentials(params, protocol)
+	if err := syncAliasPair(params, protocolparams.KeyCertFile, protocolparams.KeyCertificateFile); err != nil {
+		return err
+	}
+	if err := syncAliasPair(params, protocolparams.KeyKeyFile, protocolparams.KeyKeyFileAlias); err != nil {
+		return err
+	}
+	if err := fillCredentials(params, protocol); err != nil {
+		return err
+	}
 	if needsTLS(protocol, params) {
 		if err := resolveCertSource(params, certMgr, scratchDir); err != nil {
 			return err
@@ -79,60 +89,74 @@ func FillDefaults(params map[string]any, protocol string, certMgr CertManager, s
 	return nil
 }
 
-// needsTLS reports whether the protocol is one that requires ordinary TLS
-// certificate material to be present after FillDefaults.
+// needsTLS reports whether the protocol/params combination actually uses TLS
+// and therefore requires TLS certificate resolution.
 //
-//   - trojan: mihomo's trojan listener refuses to start without
-//     cert/reality/ss (observed in mihomo stage 11+ E2E). Trojan+Reality
-//     carries its server auth in reality-config, so it must not be forced
-//     through cert_file/key_file normalisation.
-//   - hysteria2 / tuic / anytls: QUIC-over-TLS protocols that can't
-//     bootstrap a session without a server certificate. mihomo's Alpha
-//     struct tags for these listeners mark `certificate`/`private-key` as
-//     required (non-omitempty) — see
-//     pkg/proxy/core/params/protocolparams notes.
+//   - trojan: TLS-mandatory unless security is explicitly "reality" or "none".
+//   - hysteria2 / tuic / anytls: TLS-mandatory unless security is explicitly "reality" or "none".
+//   - vless / vmess: TLS when security == "tls", OR when security is omitted and
+//     self_signed == true (xray FastAdd compatibility). Non-TLS modes
+//     ("none", "reality") never trigger self-signed generation.
+//   - non-TLS protocols (shadowsocks/ss, socks5, http, snell): always false,
+//     even if self_signed=true or security=tls was passed, preventing stray
+//     self-signed files.
 func needsTLS(protocol string, params map[string]any) bool {
-	switch strings.ToLower(protocol) {
+	security := strings.ToLower(strings.TrimSpace(stringVal(params, protocolparams.KeySecurity)))
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "vless", "vmess":
-		security, _ := params["security"].(string)
-		return strings.EqualFold(strings.TrimSpace(security), "tls")
-	case "trojan":
-		if security, _ := params["security"].(string); strings.EqualFold(strings.TrimSpace(security), "reality") {
+		if security == "tls" {
+			return true
+		}
+		if security == "none" || security == "reality" {
 			return false
 		}
-		return true
-	case "hysteria2", "tuic", "anytls":
-		return true
+		return isBoolTrue(params, protocolparams.KeySelfSigned)
+	case "trojan", "hysteria2", "tuic", "anytls":
+		return security != "reality" && security != "none"
+	default:
+		return false
 	}
-	return false
 }
 
-func fillCredentials(params map[string]any, protocol string) {
-	switch strings.ToLower(protocol) {
+func fillCredentials(params map[string]any, protocol string) error {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
 	case "vmess", "vless":
 		// Both vmess and vless are uuid-based. xray's inbound_adapter
 		// and mihomo's adapter both expect a UUID string; generating one
 		// when the caller omits it matches the existing vmess UX.
-		if isEmpty(params, "uuid") {
-			params["uuid"] = uuid.NewString()
+		if isEmpty(params, protocolparams.KeyUUID) {
+			params[protocolparams.KeyUUID] = uuid.NewString()
 		}
 	case "trojan":
-		if isEmpty(params, "password") {
-			params["password"] = randomHex(16)
+		if isEmpty(params, protocolparams.KeyPassword) {
+			params[protocolparams.KeyPassword] = randomHex(16)
 		}
 	case "shadowsocks", "ss":
-		// Cipher must be set before password so randomSSPassword can pick
-		// the right key length (SIP022 requires base64-encoded 16 or 32 bytes).
-		if isEmpty(params, "cipher") {
-			// AEAD-2022 default. Matches the subscription converter's
-			// fallback in pkg/proxy/core/subscription/converter/clash.go
-			// convertShadowsocks, so listener and client-side subscription
-			// agree on the same cipher when the caller didn't pick one.
-			params["cipher"] = "2022-blake3-aes-256-gcm"
+		// Sync cipher <-> method aliases before checking/filling defaults so
+		// neither caller-supplied field is silently overwritten.
+		if err := syncAliasPair(params, protocolparams.KeyCipher, protocolparams.KeyMethod); err != nil {
+			return err
 		}
-		if isEmpty(params, "password") {
-			cipher, _ := params["cipher"].(string)
-			params["password"] = randomSSPassword(cipher)
+		if isEmpty(params, protocolparams.KeyCipher) {
+			const defaultCipher = "2022-blake3-aes-256-gcm"
+			params[protocolparams.KeyCipher] = defaultCipher
+			params[protocolparams.KeyMethod] = defaultCipher
+		}
+		cipher, _ := params[protocolparams.KeyCipher].(string)
+		if err := protocolparams.ValidateSS2022Cipher(cipher); err != nil {
+			return err
+		}
+		if isEmpty(params, protocolparams.KeyPassword) {
+			pw, err := randomSSPassword(cipher)
+			if err != nil {
+				return err
+			}
+			params[protocolparams.KeyPassword] = pw
+		} else {
+			pw, _ := params[protocolparams.KeyPassword].(string)
+			if err := protocolparams.ValidateSS2022Password(cipher, pw); err != nil {
+				return err
+			}
 		}
 	case "hysteria2":
 		// Hysteria2 auth is a single password (mihomo Alpha
@@ -140,55 +164,57 @@ func fillCredentials(params map[string]any, protocol string) {
 		// shared-credential model — one inbound carries one listener
 		// password and all users are distinguished at the forward layer,
 		// mirroring the trojan / ss model).
-		if isEmpty(params, "password") {
-			params["password"] = randomHex(16)
+		if isEmpty(params, protocolparams.KeyPassword) {
+			params[protocolparams.KeyPassword] = randomHex(16)
 		}
 	case "tuic":
 		// TUIC v5 identifies a client by (uuid, password); v4 uses token
 		// only. FillDefaults seeds both so the caller's choice of v5 vs
 		// v4 doesn't need to gate the default path. Adapters that speak
 		// v4 ignore the password.
-		if isEmpty(params, "uuid") {
-			params["uuid"] = uuid.NewString()
+		if isEmpty(params, protocolparams.KeyUUID) {
+			params[protocolparams.KeyUUID] = uuid.NewString()
 		}
-		if isEmpty(params, "password") {
-			params["password"] = randomHex(16)
+		if isEmpty(params, protocolparams.KeyPassword) {
+			params[protocolparams.KeyPassword] = randomHex(16)
 		}
 	case "anytls":
-		if isEmpty(params, "password") {
-			params["password"] = randomHex(16)
+		if isEmpty(params, protocolparams.KeyPassword) {
+			params[protocolparams.KeyPassword] = randomHex(16)
 		}
 	}
+	return nil
 }
 
 // resolveCertSource reads the cert-source fields in priority order and
-// writes cert_file/key_file into params. Callers that already provided
-// cert_file + key_file pass through untouched. Any other form is
+// writes cert_file/key_file (and their certificateFile/keyFile aliases) into
+// params. Callers that already provided cert_file+key_file (or
+// certificateFile+keyFile) pass through untouched. Any other form is
 // materialised to two files on disk under scratchDir and the paths written
-// back into params. Returns an error if no cert source was provided (the
-// trojan gate).
+// back into params. Returns an error if no cert source was provided.
 func resolveCertSource(params map[string]any, certMgr CertManager, scratchDir string) error {
 	// Every case below writes params["cert_source"] alongside
-	// cert_file/key_file. Downstream containers (mihomo) use it to decide
-	// whether the files are v2raymg-managed ("pem"/"self_signed", safe to
-	// delete on inbound removal) or externally-managed ("file"/"domain",
+	// cert_file/key_file. Downstream containers (mihomo/singbox/xray) use it
+	// to decide whether the files are v2raymg-managed ("pem"/"self_signed",
+	// safe to delete on inbound removal) or externally-managed ("file"/"domain",
 	// must not be touched).
 
 	// 1. Explicit paths — trust caller, do nothing beyond tagging source.
-	if cf, _ := params["cert_file"].(string); cf != "" {
-		if kf, _ := params["key_file"].(string); kf != "" {
-			params["cert_source"] = "file"
+	if cf, _ := params[protocolparams.KeyCertFile].(string); cf != "" {
+		if kf, _ := params[protocolparams.KeyKeyFile].(string); kf != "" {
+			setCertFileAliases(params, cf, kf)
+			params[protocolparams.KeyCertSource] = "file"
 			return nil
 		}
 		return fmt.Errorf("params: cert_file provided without key_file")
 	}
-	if kf, _ := params["key_file"].(string); kf != "" {
+	if kf, _ := params[protocolparams.KeyKeyFile].(string); kf != "" {
 		return fmt.Errorf("params: key_file provided without cert_file")
 	}
 
 	// 2. PEM content — write to scratchDir, return paths.
-	certPEM, _ := params["certificate"].(string)
-	keyPEM, _ := params["key"].(string)
+	certPEM, _ := params[protocolparams.KeyCertificatePEM].(string)
+	keyPEM, _ := params[protocolparams.KeyKeyPEM].(string)
 	if certPEM != "" || keyPEM != "" {
 		if certPEM == "" || keyPEM == "" {
 			return fmt.Errorf("params: certificate and key PEM must both be provided")
@@ -197,14 +223,13 @@ func resolveCertSource(params map[string]any, certMgr CertManager, scratchDir st
 		if err != nil {
 			return fmt.Errorf("params: materialise PEM content: %w", err)
 		}
-		params["cert_file"] = cp
-		params["key_file"] = kp
-		params["cert_source"] = "pem"
+		setCertFileAliases(params, cp, kp)
+		params[protocolparams.KeyCertSource] = "pem"
 		return nil
 	}
 
 	// 3. Domain lookup via certmgr.
-	if d, ok := params["domain"].(string); ok && d != "" {
+	if d, ok := params[protocolparams.KeyDomain].(string); ok && d != "" {
 		if certMgr == nil {
 			return fmt.Errorf("params: domain %q provided but no CertManager configured", d)
 		}
@@ -215,15 +240,17 @@ func resolveCertSource(params map[string]any, certMgr CertManager, scratchDir st
 		if rec.CertFile == "" || rec.KeyFile == "" {
 			return fmt.Errorf("params: CertManager returned an incomplete record for domain %q", d)
 		}
-		params["cert_file"] = rec.CertFile
-		params["key_file"] = rec.KeyFile
-		params["cert_source"] = "domain"
+		setCertFileAliases(params, rec.CertFile, rec.KeyFile)
+		params[protocolparams.KeyCertSource] = "domain"
 		return nil
 	}
 
 	// 4. Self-signed on demand.
-	if ss, _ := params["self_signed"].(bool); ss {
-		serverName, _ := params["server_name"].(string)
+	if isBoolTrue(params, protocolparams.KeySelfSigned) {
+		serverName := strings.TrimSpace(stringVal(params, protocolparams.KeyServerName))
+		if serverName == "" {
+			serverName = strings.TrimSpace(stringVal(params, protocolparams.KeySNI))
+		}
 		if serverName == "" {
 			serverName = "localhost"
 		}
@@ -231,9 +258,8 @@ func resolveCertSource(params map[string]any, certMgr CertManager, scratchDir st
 		if err != nil {
 			return fmt.Errorf("params: self-signed cert generation: %w", err)
 		}
-		params["cert_file"] = cp
-		params["key_file"] = kp
-		params["cert_source"] = "self_signed"
+		setCertFileAliases(params, cp, kp)
+		params[protocolparams.KeyCertSource] = "self_signed"
 		return nil
 	}
 
@@ -246,16 +272,23 @@ func resolveCertSource(params map[string]any, certMgr CertManager, scratchDir st
 // hash of the cert content so repeated calls with the same PEM reuse the
 // same files (idempotent, saves disk churn across reconciles).
 func writePEMToScratch(scratchDir, certPEM, keyPEM string) (certFile, keyFile string, err error) {
-	if err := os.MkdirAll(scratchDir, 0700); err != nil {
-		return "", "", fmt.Errorf("mkdir scratch %q: %w", scratchDir, err)
+	cleanScratch, err := prepareScratchDir(scratchDir)
+	if err != nil {
+		return "", "", err
 	}
 	// Use the first 16 hex chars of the cert PEM as a stable, collision-
 	// resistant enough (for this use case) identifier. Two inbounds with
 	// the same PEM share the same pair of files — safe because the content
 	// is identical.
 	digest := hashShort(certPEM)
-	certFile = filepath.Join(scratchDir, "pem-"+digest+"-cert.pem")
-	keyFile = filepath.Join(scratchDir, "pem-"+digest+"-key.pem")
+	certFile = filepath.Join(cleanScratch, "pem-"+digest+"-cert.pem")
+	keyFile = filepath.Join(cleanScratch, "pem-"+digest+"-key.pem")
+	if err := ensurePathWithinDir(cleanScratch, certFile); err != nil {
+		return "", "", err
+	}
+	if err := ensurePathWithinDir(cleanScratch, keyFile); err != nil {
+		return "", "", err
+	}
 	if err := writeFileIfChanged(certFile, []byte(certPEM), 0600); err != nil {
 		return "", "", fmt.Errorf("write cert: %w", err)
 	}
@@ -267,20 +300,31 @@ func writePEMToScratch(scratchDir, certPEM, keyPEM string) (certFile, keyFile st
 
 // generateSelfSigned creates a fresh self-signed RSA cert for commonName
 // and materialises it under scratchDir. Each call produces a new key; the
-// file name is randomised so concurrent FastAdds don't collide.
+// file name is sanitised and randomised so malicious CNs cannot traverse out
+// of scratchDir and concurrent FastAdds don't collide.
 func generateSelfSigned(scratchDir, commonName string) (certFile, keyFile string, err error) {
-	if err := os.MkdirAll(scratchDir, 0700); err != nil {
-		return "", "", fmt.Errorf("mkdir scratch %q: %w", scratchDir, err)
+	cleanScratch, err := prepareScratchDir(scratchDir)
+	if err != nil {
+		return "", "", err
 	}
 	certPEM, keyPEM, err := generateSelfSignedPEM(commonName)
 	if err != nil {
 		return "", "", err
 	}
+	// Sanitize commonName only for the on-disk filename while keeping the
+	// original commonName in the generated X.509 certificate metadata.
+	label := sanitizeCertLabel(commonName)
 	// Include a random suffix so two concurrent FastAdds for the same CN
 	// produce distinct files instead of racing each other.
 	suffix := randomHex(4)
-	certFile = filepath.Join(scratchDir, "ss-"+commonName+"-"+suffix+"-cert.pem")
-	keyFile = filepath.Join(scratchDir, "ss-"+commonName+"-"+suffix+"-key.pem")
+	certFile = filepath.Join(cleanScratch, "ss-"+label+"-"+suffix+"-cert.pem")
+	keyFile = filepath.Join(cleanScratch, "ss-"+label+"-"+suffix+"-key.pem")
+	if err := ensurePathWithinDir(cleanScratch, certFile); err != nil {
+		return "", "", err
+	}
+	if err := ensurePathWithinDir(cleanScratch, keyFile); err != nil {
+		return "", "", err
+	}
 	if err := os.WriteFile(certFile, []byte(certPEM), 0600); err != nil {
 		return "", "", fmt.Errorf("write cert: %w", err)
 	}
@@ -288,6 +332,82 @@ func generateSelfSigned(scratchDir, commonName string) (certFile, keyFile string
 		return "", "", fmt.Errorf("write key: %w", err)
 	}
 	return certFile, keyFile, nil
+}
+
+func prepareScratchDir(scratchDir string) (string, error) {
+	if strings.TrimSpace(scratchDir) == "" {
+		return "", fmt.Errorf("params: scratchDir is empty")
+	}
+	cleanScratch := filepath.Clean(scratchDir)
+	if absScratch, err := filepath.Abs(cleanScratch); err == nil {
+		cleanScratch = absScratch
+	}
+	if err := os.MkdirAll(cleanScratch, 0700); err != nil {
+		return "", fmt.Errorf("mkdir scratch %q: %w", cleanScratch, err)
+	}
+	return cleanScratch, nil
+}
+
+func ensurePathWithinDir(scratchDir, targetPath string) error {
+	cleanScratch := filepath.Clean(scratchDir)
+	cleanTarget := filepath.Clean(targetPath)
+	rel, err := filepath.Rel(cleanScratch, cleanTarget)
+	if err != nil {
+		return fmt.Errorf("resolve scratch path relative to %q: %w", cleanScratch, err)
+	}
+	if rel == "." || strings.HasPrefix(rel, "..") || filepath.IsAbs(rel) {
+		return fmt.Errorf("params: cert path %q escapes scratchDir %q", cleanTarget, cleanScratch)
+	}
+	return nil
+}
+
+// sanitizeCertLabel maps an arbitrary commonName onto a safe filename segment
+// using [A-Za-z0-9._-] only, scrubbing "..", path separators, spaces, and NUL.
+// Whenever characters are scrubbed, a short sha256 suffix of the original CN is
+// appended so distinct malicious or wildcard CNs do not collide.
+func sanitizeCertLabel(commonName string) string {
+	if commonName == "" {
+		return "localhost"
+	}
+	var b strings.Builder
+	b.Grow(len(commonName))
+	scrubbed := false
+	for i := 0; i < len(commonName); i++ {
+		c := commonName[i]
+		isSafe := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if isSafe {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+			scrubbed = true
+		}
+	}
+	safe := b.String()
+	for strings.Contains(safe, "..") {
+		safe = strings.ReplaceAll(safe, "..", "_")
+		scrubbed = true
+	}
+	if len(safe) > 64 {
+		safe = safe[:64]
+		scrubbed = true
+	}
+	trimmed := strings.Trim(safe, "._-")
+	if trimmed != safe {
+		safe = trimmed
+		scrubbed = true
+	}
+	if safe == "" {
+		safe = "cert"
+		scrubbed = true
+	}
+	if scrubbed {
+		sum := sha256.Sum256([]byte(commonName))
+		safe = safe + "-" + hex.EncodeToString(sum[:4])
+	}
+	return safe
 }
 
 // generateSelfSignedPEM returns fresh self-signed RSA cert + key in PEM
@@ -338,6 +458,68 @@ func writeFileIfChanged(path string, data []byte, perm os.FileMode) error {
 
 // ---------- small utilities ----------
 
+func setCertFileAliases(params map[string]any, certFile, keyFile string) {
+	params[protocolparams.KeyCertFile] = certFile
+	params[protocolparams.KeyCertificateFile] = certFile
+	params[protocolparams.KeyKeyFile] = keyFile
+	params[protocolparams.KeyKeyFileAlias] = keyFile
+}
+
+func syncAliasPair(params map[string]any, keyA, keyB string) error {
+	valA, isStrA, presentA := readStringAlias(params, keyA)
+	if presentA && !isStrA {
+		return fmt.Errorf("params: %q must be a string, got %T", keyA, params[keyA])
+	}
+	valB, isStrB, presentB := readStringAlias(params, keyB)
+	if presentB && !isStrB {
+		return fmt.Errorf("params: %q must be a string, got %T", keyB, params[keyB])
+	}
+	if valA != "" && valB != "" {
+		if valA != valB {
+			return fmt.Errorf("params: conflicting %s (%q) and %s (%q)", keyA, valA, keyB, valB)
+		}
+		return nil
+	}
+	if valA != "" {
+		params[keyB] = valA
+	} else if valB != "" {
+		params[keyA] = valB
+	}
+	return nil
+}
+
+func readStringAlias(params map[string]any, key string) (val string, isString bool, present bool) {
+	v, ok := params[key]
+	if !ok || v == nil {
+		return "", true, false
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", false, true
+	}
+	return s, true, true
+}
+
+func stringVal(params map[string]any, key string) string {
+	s, _ := params[key].(string)
+	return s
+}
+
+func isBoolTrue(params map[string]any, key string) bool {
+	v, ok := params[key]
+	if !ok {
+		return false
+	}
+	switch x := v.(type) {
+	case bool:
+		return x
+	case string:
+		return strings.EqualFold(strings.TrimSpace(x), "true")
+	default:
+		return false
+	}
+}
+
 func isEmpty(params map[string]any, key string) bool {
 	v, ok := params[key]
 	if !ok {
@@ -350,28 +532,21 @@ func isEmpty(params map[string]any, key string) bool {
 	return s == ""
 }
 
-// randomSSPassword generates a valid password for the given Shadowsocks cipher.
-//
-// SIP022 (2022-blake3-* family) requires a raw-key-material password encoded as
-// standard base64:
-//   - 2022-blake3-aes-256-gcm: 32-byte key → 44-char base64 string
+// randomSSPassword generates a valid base64-encoded raw key for the given
+// SS-2022 cipher:
 //   - 2022-blake3-aes-128-gcm: 16-byte key → 24-char base64 string
-//
-// Classic AEAD ciphers (aes-256-gcm, chacha20-ietf-poly1305, …) accept any
-// opaque string, so we continue to use a hex string for those.
-func randomSSPassword(cipher string) string {
-	if strings.HasPrefix(cipher, "2022-") {
-		keyLen := 32
-		if strings.Contains(cipher, "128") {
-			keyLen = 16
-		}
-		key := make([]byte, keyLen)
-		if _, err := rand.Read(key); err != nil {
-			return fmt.Sprintf("fallback-%x", time.Now().UnixNano())
-		}
-		return base64.StdEncoding.EncodeToString(key)
+//   - 2022-blake3-aes-256-gcm: 32-byte key → 44-char base64 string
+//   - 2022-blake3-chacha20-poly1305: 32-byte key → 44-char base64 string
+func randomSSPassword(cipher string) (string, error) {
+	keyLen, ok := protocolparams.SS2022CipherKeySize(cipher)
+	if !ok {
+		return "", protocolparams.ValidateSS2022Cipher(cipher)
 	}
-	return randomHex(16)
+	key := make([]byte, keyLen)
+	if _, err := rand.Read(key); err != nil {
+		return "", fmt.Errorf("params: generate shadowsocks key: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(key), nil
 }
 
 // randomHex returns 2n hex characters sourced from crypto/rand. Used for

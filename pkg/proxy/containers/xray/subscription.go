@@ -272,7 +272,10 @@ func generateVLESSURI(spec contracts.SubscriptionSpec) (string, error) {
 			params = append(params, "serverNames="+names)
 		}
 		if shortIDs := extStringOrJoinSlice(spec.Extensions, "reality_short_ids"); shortIDs != "" {
-			params = append(params, "sid="+shortIDs)
+			firstSID := strings.TrimSpace(strings.SplitN(shortIDs, ",", 2)[0])
+			if firstSID != "" {
+				params = append(params, "sid="+firstSID)
+			}
 		}
 	}
 

@@ -199,7 +199,8 @@ func ParseURI(rawURI string) (*OutboundSpec, error) {
 			TLS:            true,
 			SNI:            n.SNI,
 			SkipCertVerify: n.SkipCertVerify,
-			Fingerprint:    n.Fingerprint,
+			Fingerprint:    parseQueryAnyTLSFingerprint(trimmed),
+			PinSHA256:      n.Fingerprint, // codec.DecodeAnyTLS stores ?hpkp= in n.Fingerprint
 			ALPN:           alpn,
 		}
 	case *codec.SOCKS5Node:
@@ -247,6 +248,52 @@ func ParseURI(rawURI string) (*OutboundSpec, error) {
 	}
 
 	return spec, nil
+}
+
+func parseQueryAnyTLSFingerprint(rawURI string) string {
+	u, err := url.Parse(rawURI)
+	if err != nil {
+		return ""
+	}
+	q := u.Query()
+	if fp := strings.TrimSpace(q.Get("fp")); fp != "" {
+		return fp
+	}
+	return strings.TrimSpace(q.Get("fingerprint"))
+}
+
+// stripHostPort extracts the bare hostname or unbracketed IP literal from
+// values like "host:port", "[ipv6]:port", "[ipv6]", or bare "host".
+func stripHostPort(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if host, port, err := net.SplitHostPort(s); err == nil {
+		if port == "" || isAllDigits(port) {
+			return strings.TrimSpace(host)
+		}
+		return s
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		inner := strings.TrimSpace(s[1 : len(s)-1])
+		if net.ParseIP(inner) != nil {
+			return inner
+		}
+	}
+	return s
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func parseQueryALPN(rawURI string) []string {

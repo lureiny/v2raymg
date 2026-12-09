@@ -9,6 +9,8 @@ import (
 	"fmt"
 	stdnet "net"
 	"os"
+	"strconv"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/app/proxyman"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/common/net"
@@ -23,80 +25,398 @@ import (
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess"
 	vmessinbound "github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess/inbound"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet"
-	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/tls"
-	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/reality"
-	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/websocket"
-	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/tcp"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/grpc"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/httpupgrade"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/reality"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/splithttp"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/tcp"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/tls"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/websocket"
 	"google.golang.org/protobuf/proto"
 )
 
-// encodeSplitHTTPAsProto manually encodes SplitHTTP config as protobuf wire format.
-// This avoids importing the generated splithttp package which has xray-core dependency conflicts.
-// Field numbers: 1=host, 2=path, 3=mode, 4=headers
-func encodeSplitHTTPAsProto(host, path, mode string, headers map[string]string) []byte {
-	var buf []byte
-
-	// Field 1: host (string, wire type 2 = length-delimited)
-	if host != "" {
-		buf = append(buf, encodeTagWire(1, 2)...)
-		buf = append(buf, encodeVarint(uint64(len(host)))...)
-		buf = append(buf, host...)
+// SS2022CipherKeySize returns the required raw PSK byte length for supported
+// SS-2022 inbound ciphers and whether the cipher is a supported SS-2022 method.
+func SS2022CipherKeySize(method string) (int, bool) {
+	switch method {
+	case "2022-blake3-aes-128-gcm":
+		return 16, true
+	case "2022-blake3-aes-256-gcm", "2022-blake3-chacha20-poly1305":
+		return 32, true
+	default:
+		return 0, false
 	}
+}
 
-	// Field 2: path (string, wire type 2 = length-delimited)
-	if path != "" {
-		buf = append(buf, encodeTagWire(2, 2)...)
-		buf = append(buf, encodeVarint(uint64(len(path)))...)
-		buf = append(buf, path...)
+// ValidateSS2022Params verifies that method is a supported SS-2022 inbound cipher
+// and password decodes via standard base64 to the exact required key size.
+func ValidateSS2022Params(method, password string) error {
+	keyLen, ok := SS2022CipherKeySize(method)
+	if !ok {
+		return fmt.Errorf("shadowsocks inbound only supports SS-2022 methods (2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm, 2022-blake3-chacha20-poly1305), got %q", method)
 	}
-
-	// Field 3: mode (string, wire type 2 = length-delimited)
-	if mode != "" {
-		buf = append(buf, encodeTagWire(3, 2)...)
-		buf = append(buf, encodeVarint(uint64(len(mode)))...)
-		buf = append(buf, mode...)
+	if password == "" {
+		return fmt.Errorf("shadowsocks %s requires a standard base64-encoded %d-byte key", method, keyLen)
 	}
+	decoded, err := base64.StdEncoding.DecodeString(password)
+	if err != nil {
+		return fmt.Errorf("shadowsocks %s requires a standard base64-encoded %d-byte key: %w", method, keyLen, err)
+	}
+	if len(decoded) != keyLen {
+		return fmt.Errorf("shadowsocks %s requires a %d-byte key, got %d bytes", method, keyLen, len(decoded))
+	}
+	return nil
+}
 
-	// Field 4: headers (map<string,string>, wire type 2 = length-delimited)
-	// In protobuf3, maps are encoded as: field 4, length-delimited, containing key-value pairs
-	if len(headers) > 0 {
-		var headersBuf []byte
-		for k, v := range headers {
-			// Key-value pair encoded as nested message (field 1 = key, field 2 = value)
-			var kvBuf []byte
-			kvBuf = append(kvBuf, encodeTagWire(1, 2)...)
-			kvBuf = append(kvBuf, encodeVarint(uint64(len(k)))...)
-			kvBuf = append(kvBuf, k...)
-			kvBuf = append(kvBuf, encodeTagWire(2, 2)...)
-			kvBuf = append(kvBuf, encodeVarint(uint64(len(v)))...)
-			kvBuf = append(kvBuf, v...)
-			headersBuf = append(headersBuf, kvBuf...)
+func decodeBase64Flexible(s string) ([]byte, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		decoded, err = base64.StdEncoding.DecodeString(s)
+	}
+	return decoded, err
+}
+
+func toUint64(v interface{}) (uint64, bool) {
+	switch n := v.(type) {
+	case uint64:
+		return n, true
+	case uint32:
+		return uint64(n), true
+	case uint:
+		return uint64(n), true
+	case int:
+		if n >= 0 {
+			return uint64(n), true
 		}
-		buf = append(buf, encodeTagWire(4, 2)...)
-		buf = append(buf, encodeVarint(uint64(len(headersBuf)))...)
-		buf = append(buf, headersBuf...)
+	case int64:
+		if n >= 0 {
+			return uint64(n), true
+		}
+	case float64:
+		if n >= 0 {
+			return uint64(n), true
+		}
 	}
-
-	return buf
+	return 0, false
 }
 
-// encodeTagWire encodes a protobuf field tag (field number + wire type)
-func encodeTagWire(fieldNum uint64, wireType uint64) []byte {
-	tag := (fieldNum << 3) | wireType
-	return encodeVarint(tag)
+func toInt64(v interface{}) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case int32:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	case uint64:
+		return int64(n), true
+	}
+	return 0, false
 }
 
-// encodeVarint encodes a uint64 as a protobuf varint
-func encodeVarint(v uint64) []byte {
-	var buf []byte
-	for v >= 0x80 {
-		buf = append(buf, byte(v|0x80))
-		v >>= 7
+func toInt32(v interface{}) (int32, bool) {
+	if n, ok := toInt64(v); ok {
+		return int32(n), true
 	}
-	buf = append(buf, byte(v))
-	return buf
+	return 0, false
+}
+
+func toStringSlice(v interface{}) []string {
+	switch s := v.(type) {
+	case []string:
+		return s
+	case []interface{}:
+		out := make([]string, 0, len(s))
+		for _, item := range s {
+			if str, ok := item.(string); ok {
+				out = append(out, str)
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func toStringMap(v interface{}) map[string]string {
+	switch m := v.(type) {
+	case map[string]string:
+		if len(m) == 0 {
+			return nil
+		}
+		out := make(map[string]string, len(m))
+		for k, val := range m {
+			out[k] = val
+		}
+		return out
+	case map[string]interface{}:
+		if len(m) == 0 {
+			return nil
+		}
+		out := make(map[string]string, len(m))
+		for k, val := range m {
+			if s, ok := val.(string); ok {
+				out[k] = s
+			}
+		}
+		return out
+	}
+	return nil
+}
+
+func parseRealityVersion(v interface{}) ([]byte, error) {
+	switch val := v.(type) {
+	case string:
+		if val == "" {
+			return nil, nil
+		}
+		parts := strings.Split(val, ".")
+		if len(parts) > 3 {
+			return nil, fmt.Errorf("invalid reality version %q: expected up to 3 dot-separated parts", val)
+		}
+		out := make([]byte, 0, len(parts))
+		for _, part := range parts {
+			n, err := strconv.ParseUint(part, 10, 8)
+			if err != nil {
+				return nil, fmt.Errorf("invalid reality version %q: %w", val, err)
+			}
+			out = append(out, byte(n))
+		}
+		return out, nil
+	case []interface{}:
+		out := make([]byte, 0, len(val))
+		for _, item := range val {
+			n, ok := toUint64(item)
+			if !ok || n > 255 {
+				return nil, fmt.Errorf("invalid reality version element %v", item)
+			}
+			out = append(out, byte(n))
+		}
+		return out, nil
+	case []byte:
+		return val, nil
+	default:
+		return nil, fmt.Errorf("unsupported reality version type %T", v)
+	}
+}
+
+func parseRealityLimitFallback(v interface{}) (*reality.LimitFallback, error) {
+	m, ok := v.(map[string]interface{})
+	if !ok {
+		return nil, fmt.Errorf("limitFallback must be an object, got %T", v)
+	}
+	lf := &reality.LimitFallback{}
+	if raw, exists := m["afterBytes"]; exists {
+		if n, ok := toUint64(raw); ok {
+			lf.AfterBytes = n
+		}
+	} else if raw, exists := m["after_bytes"]; exists {
+		if n, ok := toUint64(raw); ok {
+			lf.AfterBytes = n
+		}
+	}
+	if raw, exists := m["bytesPerSec"]; exists {
+		if n, ok := toUint64(raw); ok {
+			lf.BytesPerSec = n
+		}
+	} else if raw, exists := m["bytes_per_sec"]; exists {
+		if n, ok := toUint64(raw); ok {
+			lf.BytesPerSec = n
+		}
+	}
+	if raw, exists := m["burstBytesPerSec"]; exists {
+		if n, ok := toUint64(raw); ok {
+			lf.BurstBytesPerSec = n
+		}
+	} else if raw, exists := m["burst_bytes_per_sec"]; exists {
+		if n, ok := toUint64(raw); ok {
+			lf.BurstBytesPerSec = n
+		}
+	}
+	return lf, nil
+}
+
+func parseSplitHTTPRange(v interface{}) (*splithttp.RangeConfig, error) {
+	switch val := v.(type) {
+	case map[string]interface{}:
+		rc := &splithttp.RangeConfig{}
+		if from, ok := toInt32(val["from"]); ok {
+			rc.From = from
+		}
+		if to, ok := toInt32(val["to"]); ok {
+			rc.To = to
+		}
+		return rc, nil
+	case int, int32, int64, float64:
+		n, _ := toInt32(val)
+		return &splithttp.RangeConfig{From: n, To: n}, nil
+	case string:
+		val = strings.TrimSpace(val)
+		if val == "" {
+			return nil, nil
+		}
+		if parts := strings.SplitN(val, "-", 2); len(parts) == 2 {
+			from, err1 := strconv.ParseInt(strings.TrimSpace(parts[0]), 10, 32)
+			to, err2 := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 32)
+			if err1 != nil || err2 != nil {
+				return nil, fmt.Errorf("invalid range %q", val)
+			}
+			return &splithttp.RangeConfig{From: int32(from), To: int32(to)}, nil
+		}
+		n, err := strconv.ParseInt(val, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("invalid range %q: %w", val, err)
+		}
+		return &splithttp.RangeConfig{From: int32(n), To: int32(n)}, nil
+	default:
+		return nil, fmt.Errorf("unsupported splithttp range type %T", v)
+	}
+}
+
+func buildSplitHTTPConfigProto(settings map[string]interface{}, allowDownloadSettings bool) (*splithttp.Config, error) {
+	cfg := &splithttp.Config{}
+
+	if h, ok := settings["host"].(string); ok {
+		cfg.Host = h
+	}
+	if p, ok := settings["path"].(string); ok {
+		cfg.Path = p
+	}
+	if m, ok := settings["mode"].(string); ok {
+		cfg.Mode = m
+	}
+	if hdrs := toStringMap(settings["headers"]); len(hdrs) > 0 {
+		cfg.Headers = hdrs
+	}
+
+	if v, exists := settings["xPaddingBytes"]; exists {
+		rc, err := parseSplitHTTPRange(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid xPaddingBytes: %w", err)
+		}
+		cfg.XPaddingBytes = rc
+	}
+	if b, ok := settings["noGRPCHeader"].(bool); ok {
+		cfg.NoGRPCHeader = b
+	}
+	if b, ok := settings["noSSEHeader"].(bool); ok {
+		cfg.NoSSEHeader = b
+	}
+	if v, exists := settings["scMaxEachPostBytes"]; exists {
+		rc, err := parseSplitHTTPRange(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scMaxEachPostBytes: %w", err)
+		}
+		cfg.ScMaxEachPostBytes = rc
+	}
+	if v, exists := settings["scMinPostsIntervalMs"]; exists {
+		rc, err := parseSplitHTTPRange(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scMinPostsIntervalMs: %w", err)
+		}
+		cfg.ScMinPostsIntervalMs = rc
+	}
+	if n, ok := toInt64(settings["scMaxBufferedPosts"]); ok {
+		cfg.ScMaxBufferedPosts = n
+	}
+	if v, exists := settings["scStreamUpServerSecs"]; exists {
+		rc, err := parseSplitHTTPRange(v)
+		if err != nil {
+			return nil, fmt.Errorf("invalid scStreamUpServerSecs: %w", err)
+		}
+		cfg.ScStreamUpServerSecs = rc
+	}
+	if xmuxMap, ok := settings["xmux"].(map[string]interface{}); ok {
+		xm := &splithttp.XmuxConfig{}
+		if v, exists := xmuxMap["maxConcurrency"]; exists {
+			rc, err := parseSplitHTTPRange(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid xmux.maxConcurrency: %w", err)
+			}
+			xm.MaxConcurrency = rc
+		}
+		if v, exists := xmuxMap["maxConnections"]; exists {
+			rc, err := parseSplitHTTPRange(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid xmux.maxConnections: %w", err)
+			}
+			xm.MaxConnections = rc
+		}
+		if v, exists := xmuxMap["cMaxReuseTimes"]; exists {
+			rc, err := parseSplitHTTPRange(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid xmux.cMaxReuseTimes: %w", err)
+			}
+			xm.CMaxReuseTimes = rc
+		}
+		if v, exists := xmuxMap["hMaxRequestTimes"]; exists {
+			rc, err := parseSplitHTTPRange(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid xmux.hMaxRequestTimes: %w", err)
+			}
+			xm.HMaxRequestTimes = rc
+		}
+		if v, exists := xmuxMap["hMaxReusableSecs"]; exists {
+			rc, err := parseSplitHTTPRange(v)
+			if err != nil {
+				return nil, fmt.Errorf("invalid xmux.hMaxReusableSecs: %w", err)
+			}
+			xm.HMaxReusableSecs = rc
+		}
+		if n, ok := toInt64(xmuxMap["hKeepAlivePeriod"]); ok {
+			xm.HKeepAlivePeriod = n
+		}
+		cfg.Xmux = xm
+	}
+	if dlMap, ok := settings["downloadSettings"].(map[string]interface{}); ok && allowDownloadSettings {
+		dlCfg, err := buildStreamConfigProtoInternal(dlMap, false)
+		if err != nil {
+			return nil, fmt.Errorf("invalid splithttp downloadSettings: %w", err)
+		}
+		cfg.DownloadSettings = dlCfg
+	}
+	if b, ok := settings["xPaddingObfsMode"].(bool); ok {
+		cfg.XPaddingObfsMode = b
+	}
+	if s, ok := settings["xPaddingKey"].(string); ok {
+		cfg.XPaddingKey = s
+	}
+	if s, ok := settings["xPaddingHeader"].(string); ok {
+		cfg.XPaddingHeader = s
+	}
+	if s, ok := settings["xPaddingPlacement"].(string); ok {
+		cfg.XPaddingPlacement = s
+	}
+	if s, ok := settings["xPaddingMethod"].(string); ok {
+		cfg.XPaddingMethod = s
+	}
+	if s, ok := settings["uplinkHTTPMethod"].(string); ok {
+		cfg.UplinkHTTPMethod = s
+	}
+	if s, ok := settings["sessionPlacement"].(string); ok {
+		cfg.SessionPlacement = s
+	}
+	if s, ok := settings["sessionKey"].(string); ok {
+		cfg.SessionKey = s
+	}
+	if s, ok := settings["seqPlacement"].(string); ok {
+		cfg.SeqPlacement = s
+	}
+	if s, ok := settings["seqKey"].(string); ok {
+		cfg.SeqKey = s
+	}
+	if s, ok := settings["uplinkDataPlacement"].(string); ok {
+		cfg.UplinkDataPlacement = s
+	}
+	if s, ok := settings["uplinkDataKey"].(string); ok {
+		cfg.UplinkDataKey = s
+	}
+	if n, ok := toUint64(settings["uplinkChunkSize"]); ok {
+		cfg.UplinkChunkSize = uint32(n)
+	}
+
+	return cfg, nil
 }
 
 // InboundHandlerConfig is an alias to the generated protobuf InboundHandlerConfig.
@@ -534,16 +854,15 @@ func buildTrojanInboundConfig(settings map[string]interface{}) (*serial.TypedMes
 
 // buildShadowsocksInboundConfig builds Shadowsocks 2022 inbound protobuf config.
 func buildShadowsocksInboundConfig(settings map[string]interface{}) (*serial.TypedMessage, error) {
-	config := &shadowsocks_2022.ServerConfig{}
-
-	// Handle method if present
-	if method, ok := settings["method"].(string); ok {
-		config.Method = method
+	method, _ := settings["method"].(string)
+	password, _ := settings["password"].(string)
+	if err := ValidateSS2022Params(method, password); err != nil {
+		return nil, err
 	}
 
-	// Handle password if present
-	if password, ok := settings["password"].(string); ok {
-		config.Key = password
+	config := &shadowsocks_2022.ServerConfig{
+		Method: method,
+		Key:    password,
 	}
 
 	// Handle network if present
@@ -563,8 +882,8 @@ func buildShadowsocksInboundConfig(settings map[string]interface{}) (*serial.Typ
 	}
 
 	// Handle level if present
-	if level, ok := settings["level"].(float64); ok {
-		config.Level = int32(level)
+	if level, ok := toInt32(settings["level"]); ok {
+		config.Level = level
 	}
 
 	return NewTypedMessage("xray.proxy.shadowsocks_2022.ServerConfig", config)
@@ -592,6 +911,10 @@ func normalizeNetworkName(network string) string {
 
 // buildStreamConfigProto builds StreamConfig protobuf from streamSettings map.
 func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.StreamConfig, error) {
+	return buildStreamConfigProtoInternal(streamSettings, true)
+}
+
+func buildStreamConfigProtoInternal(streamSettings map[string]interface{}, allowDownloadSettings bool) (*internet.StreamConfig, error) {
 	streamConfig := &internet.StreamConfig{}
 
 	// Set network protocol (tcp, ws, grpc, h2, etc.) - normalize to xray internal names
@@ -699,24 +1022,22 @@ func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.St
 		if realitySettings, ok := streamSettings["realitySettings"].(map[string]interface{}); ok {
 			realityConfig := &reality.Config{}
 
-			if serverNames, ok := realitySettings["serverNames"].([]interface{}); ok {
-				for _, s := range serverNames {
-					if sn, ok := s.(string); ok {
-						realityConfig.ServerNames = append(realityConfig.ServerNames, sn)
-					}
-				}
+			if show, ok := realitySettings["show"].(bool); ok {
+				realityConfig.Show = show
+			}
+			if xver, ok := toUint64(realitySettings["xver"]); ok {
+				realityConfig.Xver = xver
+			}
+
+			if serverNames := toStringSlice(realitySettings["serverNames"]); len(serverNames) > 0 {
+				realityConfig.ServerNames = append(realityConfig.ServerNames, serverNames...)
 			}
 
 			// PrivateKey: decode from base64 (supports both RawURLEncoding and StdEncoding)
 			if privateKey, ok := realitySettings["privateKey"].(string); ok && privateKey != "" {
-				// Try RawURLEncoding first (URL-safe, no padding) - matches adapter output
-				decoded, err := base64.RawURLEncoding.DecodeString(privateKey)
+				decoded, err := decodeBase64Flexible(privateKey)
 				if err != nil {
-					// Fall back to StdEncoding (standard base64 with padding)
-					decoded, err = base64.StdEncoding.DecodeString(privateKey)
-					if err != nil {
-						return nil, fmt.Errorf("failed to decode PrivateKey: %w", err)
-					}
+					return nil, fmt.Errorf("failed to decode PrivateKey: %w", err)
 				}
 				if len(decoded) != 32 {
 					return nil, fmt.Errorf("invalid PrivateKey length: %d (expected 32)", len(decoded))
@@ -726,17 +1047,60 @@ func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.St
 
 			// PublicKey: decode from base64
 			if publicKey, ok := realitySettings["publicKey"].(string); ok && publicKey != "" {
-				decoded, err := base64.RawURLEncoding.DecodeString(publicKey)
+				decoded, err := decodeBase64Flexible(publicKey)
 				if err != nil {
-					decoded, err = base64.StdEncoding.DecodeString(publicKey)
-					if err != nil {
-						return nil, fmt.Errorf("failed to decode PublicKey: %w", err)
-					}
+					return nil, fmt.Errorf("failed to decode PublicKey: %w", err)
 				}
 				if len(decoded) != 32 {
 					return nil, fmt.Errorf("invalid PublicKey length: %d (expected 32)", len(decoded))
 				}
 				realityConfig.PublicKey = decoded
+			}
+
+			if v, exists := realitySettings["minClientVer"]; exists {
+				ver, err := parseRealityVersion(v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid minClientVer: %w", err)
+				}
+				realityConfig.MinClientVer = ver
+			}
+			if v, exists := realitySettings["maxClientVer"]; exists {
+				ver, err := parseRealityVersion(v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid maxClientVer: %w", err)
+				}
+				realityConfig.MaxClientVer = ver
+			}
+			if maxTimeDiff, ok := toUint64(realitySettings["maxTimeDiff"]); ok {
+				realityConfig.MaxTimeDiff = maxTimeDiff
+			}
+			if mldsa65Seed, ok := realitySettings["mldsa65Seed"].(string); ok && mldsa65Seed != "" {
+				decoded, err := decodeBase64Flexible(mldsa65Seed)
+				if err != nil {
+					return nil, fmt.Errorf("failed to decode mldsa65Seed: %w", err)
+				}
+				realityConfig.Mldsa65Seed = decoded
+			}
+			if mldsa65Verify, ok := realitySettings["mldsa65Verify"].(string); ok && mldsa65Verify != "" {
+				decoded, err := decodeBase64Flexible(mldsa65Verify)
+				if err != nil {
+					return nil, fmt.Errorf("failed to decode mldsa65Verify: %w", err)
+				}
+				realityConfig.Mldsa65Verify = decoded
+			}
+			if v, exists := realitySettings["limitFallbackUpload"]; exists {
+				lf, err := parseRealityLimitFallback(v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid limitFallbackUpload: %w", err)
+				}
+				realityConfig.LimitFallbackUpload = lf
+			}
+			if v, exists := realitySettings["limitFallbackDownload"]; exists {
+				lf, err := parseRealityLimitFallback(v)
+				if err != nil {
+					return nil, fmt.Errorf("invalid limitFallbackDownload: %w", err)
+				}
+				realityConfig.LimitFallbackDownload = lf
 			}
 
 			// ShortId (singular): must be valid hex, max 8 bytes when decoded
@@ -757,6 +1121,9 @@ func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.St
 			if serverName, ok := realitySettings["serverName"].(string); ok {
 				realityConfig.ServerName = serverName
 			}
+			if spiderX, ok := realitySettings["spiderX"].(string); ok {
+				realityConfig.SpiderX = spiderX
+			}
 
 			// Handle dest/target (required for reality)
 			if dest, ok := realitySettings["dest"].(string); ok {
@@ -765,22 +1132,17 @@ func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.St
 				realityConfig.Dest = target
 			}
 
-			// Handle shortIds array ([]interface{} -> [][]byte)
+			// Handle shortIds array -> [][]byte
 			// Each element must be valid hex, max 8 bytes when decoded
-			if shortIds, ok := realitySettings["shortIds"].([]interface{}); ok {
-				for _, sid := range shortIds {
-					if sidStr, ok := sid.(string); ok {
-						// Must be valid hex - return error instead of silent fallback
-						decoded, err := hex.DecodeString(sidStr)
-						if err != nil {
-							return nil, fmt.Errorf("invalid shortId %q: must be valid hex string: %w", sidStr, err)
-						}
-						if len(decoded) > 8 {
-							return nil, fmt.Errorf("invalid shortId %q length: %d (max 8)", sidStr, len(decoded))
-						}
-						realityConfig.ShortIds = append(realityConfig.ShortIds, decoded)
-					}
+			for _, sidStr := range toStringSlice(realitySettings["shortIds"]) {
+				decoded, err := hex.DecodeString(sidStr)
+				if err != nil {
+					return nil, fmt.Errorf("invalid shortId %q: must be valid hex string: %w", sidStr, err)
 				}
+				if len(decoded) > 8 {
+					return nil, fmt.Errorf("invalid shortId %q length: %d (max 8)", sidStr, len(decoded))
+				}
+				realityConfig.ShortIds = append(realityConfig.ShortIds, decoded)
 			}
 
 			// Type: set network type for reality (required by xray for dialing)
@@ -858,28 +1220,7 @@ func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.St
 			})
 		}
 	case "h2", "http":
-		// HTTP/2 uses TCP transport with HTTP settings
-		if tcpSettings, ok := streamSettings["httpSettings"].(map[string]interface{}); ok {
-			tcpConfig := &tcp.Config{}
-
-			// HTTP settings are typically in the tcpConfig's header settings
-			if host, ok := tcpSettings["host"].(string); ok {
-				// Store in a custom field or as headers
-				tcpConfig.HeaderSettings = &serial.TypedMessage{
-					Type: "xray.transport.internet.http.Config",
-					Value: []byte(fmt.Sprintf(`{"host":["%s"]}`, host)),
-				}
-			}
-
-			tcpMsg, err := NewTypedMessage("xray.transport.internet.tcp.Config", tcpConfig)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create TCP TypedMessage: %w", err)
-			}
-			streamConfig.TransportSettings = append(streamConfig.TransportSettings, &internet.TransportConfig{
-				ProtocolName: "tcp",
-				Settings:     tcpMsg,
-			})
-		}
+		return nil, fmt.Errorf("transport %q (HTTP/2) was removed in Xray 26.2.6; use splithttp/xhttp instead", network)
 	case "tcp":
 		// Basic TCP - can have header settings for obfuscation
 		if tcpSettings, ok := streamSettings["tcpSettings"].(map[string]interface{}); ok {
@@ -928,37 +1269,20 @@ func buildStreamConfigProto(streamSettings map[string]interface{}) (*internet.St
 			})
 		}
 	case "splithttp":
-		// SplitHTTP transport - manually encoded as protobuf wire format (splithttp package not generated)
-		if splithttpSettings, ok := streamSettings["splithttpSettings"].(map[string]interface{}); ok {
-			// Extract fields
-			var host, path, mode string
-			var headers map[string]string
-
-			if h, ok := splithttpSettings["host"].(string); ok {
-				host = h
+		var splithttpSettings map[string]interface{}
+		if s, ok := streamSettings["splithttpSettings"].(map[string]interface{}); ok {
+			splithttpSettings = s
+		} else if s, ok := streamSettings["xhttpSettings"].(map[string]interface{}); ok {
+			splithttpSettings = s
+		}
+		if splithttpSettings != nil {
+			splithttpCfg, err := buildSplitHTTPConfigProto(splithttpSettings, allowDownloadSettings)
+			if err != nil {
+				return nil, fmt.Errorf("failed to build SplitHTTP config: %w", err)
 			}
-			if p, ok := splithttpSettings["path"].(string); ok {
-				path = p
-			}
-			if m, ok := splithttpSettings["mode"].(string); ok {
-				mode = m
-			}
-			if hdrs, ok := splithttpSettings["headers"].(map[string]interface{}); ok {
-				headers = make(map[string]string)
-				for k, v := range hdrs {
-					if s, ok := v.(string); ok {
-						headers[k] = s
-					}
-				}
-			}
-
-			// Manually encode as protobuf wire format (field numbers: 1=host, 2=path, 3=mode, 4=headers)
-			splithttpBytes := encodeSplitHTTPAsProto(host, path, mode, headers)
-
-			// Use the proper xray type name with proto bytes
-			splithttpMsg := &serial.TypedMessage{
-				Type:  "xray.transport.internet.splithttp.Config",
-				Value: splithttpBytes,
+			splithttpMsg, err := NewTypedMessage("xray.transport.internet.splithttp.Config", splithttpCfg)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create SplitHTTP TypedMessage: %w", err)
 			}
 			streamConfig.TransportSettings = append(streamConfig.TransportSettings, &internet.TransportConfig{
 				ProtocolName: "splithttp",

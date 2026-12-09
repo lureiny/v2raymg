@@ -29,12 +29,6 @@ var (
 )
 
 var singboxSupportedSSCiphers = map[string]struct{}{
-	"none":                          {},
-	"aes-128-gcm":                   {},
-	"aes-192-gcm":                   {},
-	"aes-256-gcm":                   {},
-	"chacha20-ietf-poly1305":        {},
-	"xchacha20-ietf-poly1305":       {},
 	"2022-blake3-aes-128-gcm":       {},
 	"2022-blake3-aes-256-gcm":       {},
 	"2022-blake3-chacha20-poly1305": {},
@@ -50,6 +44,7 @@ type SingboxInbound struct {
 
 	userMgr *usermanager.UserManager
 
+	userSyncMu   sync.Mutex
 	addedUsersMu sync.Mutex
 	addedUsers   map[string]struct{}
 
@@ -570,7 +565,13 @@ func (i *SingboxInbound) validateSS() error {
 		return fmt.Errorf("%w: shadowsocks requires cipher", ErrMissingCredential)
 	}
 	if _, ok := singboxSupportedSSCiphers[ss.Cipher]; !ok {
-		return fmt.Errorf("%w: sing-box shadowsocks inbound does not support cipher %q", ErrProtocolNotSupported, ss.Cipher)
+		return fmt.Errorf("%w: sing-box shadowsocks inbound is SS-2022-only (supported: 2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm, 2022-blake3-chacha20-poly1305), got %q", ErrProtocolNotSupported, ss.Cipher)
+	}
+	if err := protocolparams.ValidateSS2022Cipher(ss.Cipher); err != nil {
+		return fmt.Errorf("%w: %w", ErrProtocolNotSupported, err)
+	}
+	if err := protocolparams.ValidateSS2022Password(ss.Cipher, ss.Password); err != nil {
+		return fmt.Errorf("singbox: %w", err)
 	}
 	if t := i.ProtocolParams.Transport; t != nil && t.Kind != "" && t.Kind != contracts.TransportTCP {
 		return fmt.Errorf("%w: shadowsocks does not support transport %q", ErrProtocolNotSupported, t.Kind)
@@ -1057,6 +1058,8 @@ func (i *SingboxInbound) RemoveUser(username string) error {
 
 // ReleaseAllUserPorts releases all forward rules for this inbound and clears addedUsers.
 func (i *SingboxInbound) ReleaseAllUserPorts() error {
+	i.userSyncMu.Lock()
+	defer i.userSyncMu.Unlock()
 	if i.userMgr == nil {
 		return nil
 	}

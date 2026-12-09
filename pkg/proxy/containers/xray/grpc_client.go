@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -30,6 +31,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/websocket"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/types"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
@@ -37,6 +39,8 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
+
+const defaultXrayGRPCTimeout = 5 * time.Second
 
 // statsRegex matches xray stats output pattern.
 var statsRegex = regexp.MustCompile(`(user|inbound|outbound)>>>(\S+)>>>traffic>>>(downlink|uplink)`)
@@ -75,30 +79,75 @@ func NewXrayAPI(address string, debug ...bool) *XrayAPI {
 	return &XrayAPI{address: address, debug: enableDebug}
 }
 
-// WaitForReady waits for the xray gRPC service to be ready.
+// WaitForReady waits for the xray gRPC service to be accepting connections and
+// answering HandlerService RPCs within timeout.
 func (api *XrayAPI) WaitForReady(timeout time.Duration) error {
-	start := time.Now()
+	if timeout <= 0 {
+		timeout = defaultXrayGRPCTimeout
+	}
+	deadline := time.Now().Add(timeout)
 	baseDelay := 50 * time.Millisecond
 	maxDelay := 200 * time.Millisecond
+	var lastErr error
 
 	for {
-		conn, err := grpc.Dial(api.address,
-			grpc.WithTransportCredentials(insecure.NewCredentials()),
-			grpc.WithTimeout(200*time.Millisecond),
-		)
-		if err == nil {
-			conn.Close()
-			return nil
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			if lastErr != nil {
+				return fmt.Errorf("timeout waiting for gRPC service: %w", lastErr)
+			}
+			return fmt.Errorf("timeout waiting for gRPC service")
 		}
 
-		if time.Since(start) >= timeout {
-			return fmt.Errorf("timeout waiting for gRPC service: %w", err)
+		dialTimeout := 250 * time.Millisecond
+		if remaining < dialTimeout {
+			dialTimeout = remaining
+		}
+		tcpConn, err := net.DialTimeout("tcp", api.address, dialTimeout)
+		if err != nil {
+			lastErr = err
+		} else {
+			_ = tcpConn.Close()
+			rpcTimeout := 1 * time.Second
+			if rem := time.Until(deadline); rem < rpcTimeout {
+				rpcTimeout = rem
+			}
+			if rpcTimeout <= 0 {
+				rpcTimeout = time.Millisecond
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
+			conn, grpcErr := grpc.DialContext(ctx, api.address,
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithBlock(),
+			)
+			if grpcErr == nil {
+				client := command.NewHandlerServiceClient(conn)
+				_, grpcErr = client.ListInbounds(
+					metadata.NewOutgoingContext(ctx, metadata.Pairs()),
+					&command.ListInboundsRequest{},
+				)
+				_ = conn.Close()
+			}
+			cancel()
+			if grpcErr == nil {
+				return nil
+			}
+			lastErr = grpcErr
 		}
 
+		remaining = time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("timeout waiting for gRPC service: %w", lastErr)
+		}
 		delay := baseDelay
-		baseDelay = baseDelay * 2
 		if delay > maxDelay {
 			delay = maxDelay
+		}
+		if baseDelay < maxDelay {
+			baseDelay *= 2
+		}
+		if delay > remaining {
+			delay = remaining
 		}
 		time.Sleep(delay)
 	}
@@ -222,9 +271,9 @@ func (api *XrayAPI) AddInbound(nativeInboundJSON []byte) error {
 
 		// Check if error is retryable
 		errMsg := err.Error()
-		isRetryable := strings.Contains(errMsg, "connection error") ||
+		isRetryable := status.Code(err) == codes.Unavailable ||
+			strings.Contains(errMsg, "connection error") ||
 			strings.Contains(errMsg, "use of closed network connection") ||
-			strings.Contains(errMsg, " UNAVAILABLE") ||
 			strings.Contains(errMsg, "error reading server preface") ||
 			strings.Contains(errMsg, "cannot assign requested address")
 
@@ -256,7 +305,10 @@ func formatGRPCError(err error) string {
 
 // ListInbounds lists all inbounds from the running xray instance via gRPC.
 func (api *XrayAPI) ListInbounds() ([]*proxyman.InboundHandlerConfig, error) {
-	conn, err := grpc.Dial(api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ctx, cancel := context.WithTimeout(context.Background(), defaultXrayGRPCTimeout)
+	defer cancel()
+
+	conn, err := grpc.DialContext(ctx, api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to xray API: %w", err)
 	}
@@ -264,7 +316,7 @@ func (api *XrayAPI) ListInbounds() ([]*proxyman.InboundHandlerConfig, error) {
 
 	client := command.NewHandlerServiceClient(conn)
 	rsp, err := client.ListInbounds(
-		metadata.NewOutgoingContext(context.Background(), metadata.Pairs()),
+		metadata.NewOutgoingContext(ctx, metadata.Pairs()),
 		&command.ListInboundsRequest{},
 	)
 	if err != nil {
@@ -275,12 +327,14 @@ func (api *XrayAPI) ListInbounds() ([]*proxyman.InboundHandlerConfig, error) {
 
 // RemoveInbound removes an inbound from the running xray instance via gRPC.
 func (api *XrayAPI) RemoveInbound(tag string) error {
-	// Create typed request
+	ctx, cancel := context.WithTimeout(context.Background(), defaultXrayGRPCTimeout)
+	defer cancel()
+
 	req := &command.RemoveInboundRequest{
 		Tag: tag,
 	}
 
-	conn, err := grpc.Dial(api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.DialContext(ctx, api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return fmt.Errorf("failed to connect to xray API: %w", err)
 	}
@@ -290,7 +344,7 @@ func (api *XrayAPI) RemoveInbound(tag string) error {
 	client := command.NewHandlerServiceClient(conn)
 
 	// Use typed method call
-	_, err = client.RemoveInbound(metadata.NewOutgoingContext(context.Background(), metadata.Pairs()), req)
+	_, err = client.RemoveInbound(metadata.NewOutgoingContext(ctx, metadata.Pairs()), req)
 	return err
 }
 
@@ -320,7 +374,10 @@ func (api *XrayAPI) AddUser(tag string, user contracts.UserSpec) error {
 		Operation: operation,
 	}
 
-	conn, err := grpc.Dial(api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ctx, cancel := context.WithTimeout(context.Background(), defaultXrayGRPCTimeout)
+	defer cancel()
+
+	conn, err := grpc.DialContext(ctx, api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return fmt.Errorf("failed to connect to xray API: %w", err)
 	}
@@ -330,7 +387,7 @@ func (api *XrayAPI) AddUser(tag string, user contracts.UserSpec) error {
 	client := command.NewHandlerServiceClient(conn)
 
 	// Use typed method call
-	_, err = client.AlterInbound(metadata.NewOutgoingContext(context.Background(), metadata.Pairs()), alterReq)
+	_, err = client.AlterInbound(metadata.NewOutgoingContext(ctx, metadata.Pairs()), alterReq)
 	if err != nil {
 		errMsg := formatGRPCError(err)
 		return fmt.Errorf("failed to add user: %s", errMsg)
@@ -352,7 +409,10 @@ func (api *XrayAPI) RemoveUser(tag, email string) error {
 		Operation: operation,
 	}
 
-	conn, err := grpc.Dial(api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ctx, cancel := context.WithTimeout(context.Background(), defaultXrayGRPCTimeout)
+	defer cancel()
+
+	conn, err := grpc.DialContext(ctx, api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return fmt.Errorf("failed to connect to xray API: %w", err)
 	}
@@ -362,7 +422,7 @@ func (api *XrayAPI) RemoveUser(tag, email string) error {
 	client := command.NewHandlerServiceClient(conn)
 
 	// Use typed method call
-	_, err = client.AlterInbound(metadata.NewOutgoingContext(context.Background(), metadata.Pairs()), alterReq)
+	_, err = client.AlterInbound(metadata.NewOutgoingContext(ctx, metadata.Pairs()), alterReq)
 	if err != nil {
 		errMsg := formatGRPCError(err)
 		return fmt.Errorf("failed to remove user: %s", errMsg)
@@ -373,13 +433,16 @@ func (api *XrayAPI) RemoveUser(tag, email string) error {
 // QueryStats queries traffic statistics from xray via gRPC.
 // Note: StatsService is not available in generated proto, using JSON fallback.
 func (api *XrayAPI) QueryStats(pattern string, reset bool) (map[string]*contracts.Stats, error) {
-	conn, err := grpc.Dial(api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	ctx, cancel := context.WithTimeout(context.Background(), defaultXrayGRPCTimeout)
+	defer cancel()
+
+	conn, err := grpc.DialContext(ctx, api.address, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to xray API: %w", err)
 	}
 	defer conn.Close()
 
-	ctx := metadata.NewOutgoingContext(context.Background(), metadata.Pairs())
+	callCtx := metadata.NewOutgoingContext(ctx, metadata.Pairs())
 
 	type QueryStatsRequest struct {
 		Pattern string `json:"pattern"`
@@ -388,7 +451,7 @@ func (api *XrayAPI) QueryStats(pattern string, reset bool) (map[string]*contract
 	reqData, _ := json.Marshal(QueryStatsRequest{Pattern: pattern, Reset: reset})
 
 	var response []byte
-	err = conn.Invoke(ctx, "/xray.app.stats.command.HandlerService/QueryStats", reqData, &response)
+	err = conn.Invoke(callCtx, "/xray.app.stats.command.HandlerService/QueryStats", reqData, &response)
 	if err != nil {
 		return nil, err
 	}

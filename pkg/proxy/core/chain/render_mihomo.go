@@ -315,7 +315,7 @@ func normalizeMihomoSSPlugin(plugin string, rawOpts map[string]string) (string, 
 
 	case "shadow-tls":
 		opts := map[string]any{}
-		if host := rawOpts["host"]; host != "" {
+		if host := stripHostPort(rawOpts["host"]); host != "" {
 			opts["host"] = host
 		}
 		if pwd := firstMapVal(rawOpts, "password", "passwd"); pwd != "" {
@@ -431,6 +431,19 @@ func renderMihomoTUIC(name string, spec *OutboundSpec) (map[string]any, error) {
 	return m, nil
 }
 
+var mihomoUTLSFingerprints = map[string]struct{}{
+	"chrome":     {},
+	"firefox":    {},
+	"safari":     {},
+	"ios":        {},
+	"android":    {},
+	"edge":       {},
+	"360":        {},
+	"qq":         {},
+	"random":     {},
+	"randomized": {},
+}
+
 func renderMihomoAnyTLS(name string, spec *OutboundSpec) (map[string]any, error) {
 	if spec.Password == "" {
 		return nil, fmt.Errorf("chain: anytls requires password")
@@ -450,8 +463,15 @@ func renderMihomoAnyTLS(name string, spec *OutboundSpec) (map[string]any, error)
 	if spec.SkipCertVerify {
 		m["skip-cert-verify"] = true
 	}
-	if spec.Fingerprint != "" {
-		m["fingerprint"] = spec.Fingerprint
+	if fp := normalizeMihomoFingerprint(spec.PinSHA256); fp != "" {
+		m["fingerprint"] = fp
+	}
+	if fp := strings.TrimSpace(spec.Fingerprint); fp != "" {
+		lowerFP := strings.ToLower(fp)
+		if _, ok := mihomoUTLSFingerprints[lowerFP]; !ok {
+			return nil, fmt.Errorf("mihomo does not support uTLS fingerprint %q", spec.Fingerprint)
+		}
+		m["client-fingerprint"] = lowerFP
 	}
 	if len(spec.ALPN) > 0 {
 		m["alpn"] = spec.ALPN

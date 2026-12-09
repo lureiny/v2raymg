@@ -48,12 +48,12 @@ func TestChainProxy_Singbox_RealTwoHop(t *testing.T) {
 	// 1. Direct inbound on the same SingboxContainer (no chain_uri).
 	directPort, err := freeTCPPort()
 	require.NoError(t, err)
-	directPass := "sb-direct-pass-1234"
+	directPass := mustRandomBase64Key(t, 32)
 	directParams := map[string]any{
 		protocolparams.KeyProtocol:   "ss",
 		protocolparams.KeyPort:       directPort,
 		protocolparams.KeyListenAddr: "127.0.0.1",
-		protocolparams.KeyCipher:     "aes-256-gcm",
+		protocolparams.KeyCipher:     "2022-blake3-aes-256-gcm",
 		protocolparams.KeyPassword:   directPass,
 		"groups":                     []string{"vip"},
 		"remark":                     "SBDirectHop",
@@ -105,7 +105,7 @@ func TestChainProxy_Singbox_RealTwoHop(t *testing.T) {
 		"tag":         "proxy",
 		"server":      "127.0.0.1",
 		"server_port": aliceDirectFwd,
-		"method":      "aes-256-gcm",
+		"method":      "2022-blake3-aes-256-gcm",
 		"password":    directPass,
 	}})
 	defer stopDirectClient()
@@ -482,7 +482,7 @@ func TestClusterE2E_Singbox_FullLifecycle(t *testing.T) {
 			"protocol":     "ss",
 			"inbound_type": "direct",
 			"extra_params": map[string]string{
-				"cipher": "aes-256-gcm",
+				"cipher": "2022-blake3-aes-256-gcm",
 			},
 			"groups": []string{"default"},
 			"remark": "SBExitSS",

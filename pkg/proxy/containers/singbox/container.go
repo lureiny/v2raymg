@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -486,6 +487,17 @@ func (c *SingboxContainer) FastAddInbound(tag string, params map[string]any) err
 		return fmt.Errorf("singbox: params must not be nil")
 	}
 
+	committed := false
+	var claimed uint32
+	defer func() {
+		if !committed {
+			if claimed != 0 {
+				container.ReleaseInboundPort(c.portClaimer, claimed)
+			}
+			c.cleanupUncommittedCertFiles(params)
+		}
+	}()
+
 	meta, listen, listenAddr, err := c.parseFastAddMetadata(tag, params)
 	if err != nil {
 		return err
@@ -495,12 +507,6 @@ func (c *SingboxContainer) FastAddInbound(tag string, params map[string]any) err
 	if err != nil {
 		return err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			container.ReleaseInboundPort(c.portClaimer, claimed)
-		}
-	}()
 
 	if meta.InboundType == contracts.InboundTypeChain {
 		resolved["listen"] = "127.0.0.1"
@@ -529,6 +535,80 @@ func (c *SingboxContainer) FastAddInbound(tag string, params map[string]any) err
 
 	c.reconcileUsersForInbound(tag)
 	return nil
+}
+
+// cleanupUncommittedCertFiles removes newly generated "pem"/"self_signed"
+// cert/key files inside CertScratchDir when FastAddInbound rolls back, while
+// preserving caller-supplied certs and files still referenced by surviving inbounds.
+func (c *SingboxContainer) cleanupUncommittedCertFiles(params map[string]any) {
+	scratchDir := strings.TrimSpace(c.CertScratchDir())
+	if scratchDir == "" {
+		return
+	}
+	certSource, _ := optionalParamString(params, "cert_source")
+	if !shouldCleanupCertSource(strings.ToLower(strings.TrimSpace(certSource))) {
+		return
+	}
+	certFile, _ := optionalParamString(params, "cert_file")
+	keyFile, _ := optionalParamString(params, "key_file")
+	candidates := make([]string, 0, 2)
+	seen := make(map[string]struct{}, 2)
+	for _, raw := range []string{certFile, keyFile} {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || !isPathWithinDir(scratchDir, raw) {
+			continue
+		}
+		clean := filepath.Clean(raw)
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		candidates = append(candidates, clean)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	stillReferenced := make(map[string]struct{})
+	c.inboundsMu.Lock()
+	defer c.inboundsMu.Unlock()
+	for _, other := range c.inbounds {
+		for _, f := range other.cleanupCertFiles() {
+			if f = strings.TrimSpace(f); f != "" {
+				stillReferenced[filepath.Clean(f)] = struct{}{}
+			}
+		}
+	}
+
+	for _, p := range candidates {
+		if _, shared := stillReferenced[p]; shared {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			log.Warnf("singbox: cleanup rollback cert file %q: %v", p, err)
+		}
+	}
+}
+
+func isPathWithinDir(baseDir, target string) bool {
+	baseDir = strings.TrimSpace(baseDir)
+	target = strings.TrimSpace(target)
+	if baseDir == "" || target == "" {
+		return false
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absBase, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (c *SingboxContainer) parseFastAddMetadata(tag string, params map[string]any) (contracts.InboundMeta, string, string, error) {
@@ -1068,13 +1148,16 @@ func (c *SingboxContainer) syncUserToInbound(username string, user *contracts.Us
 		return
 	}
 	for _, inb := range c.snapshotInbounds() {
+		inb.userSyncMu.Lock()
+		if inb.removed.Load() {
+			inb.userSyncMu.Unlock()
+			continue
+		}
 		if c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 			if _, err := inb.AddUser(username, user); err != nil {
 				log.Warn("singbox: add user to inbound failed",
 					"user", username, "inbound", inb.Tag(), "err", err)
-				continue
-			}
-			if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
+			} else if !c.userMgr.CanUserAccessInbound(user, inb.GetGroups()) {
 				_ = inb.RemoveUser(username)
 			}
 		} else {
@@ -1083,15 +1166,18 @@ func (c *SingboxContainer) syncUserToInbound(username string, user *contracts.Us
 					"user", username, "inbound", inb.Tag(), "err", err)
 			}
 		}
+		inb.userSyncMu.Unlock()
 	}
 }
 
 func (c *SingboxContainer) removeUserFromInbounds(username string) {
 	for _, inb := range c.snapshotInbounds() {
+		inb.userSyncMu.Lock()
 		if err := inb.RemoveUser(username); err != nil {
 			log.Warn("singbox: remove user from inbound failed",
 				"user", username, "inbound", inb.Tag(), "err", err)
 		}
+		inb.userSyncMu.Unlock()
 	}
 }
 
@@ -1130,6 +1216,11 @@ func indexUsersByName(users []*contracts.User) map[string]*contracts.User {
 }
 
 func (c *SingboxContainer) reconcileInboundUsers(inb *SingboxInbound, users []*contracts.User, active map[string]*contracts.User) {
+	inb.userSyncMu.Lock()
+	defer inb.userSyncMu.Unlock()
+	if inb.removed.Load() {
+		return
+	}
 	inboundGroups := inb.GetGroups()
 	for _, username := range inb.listAddedUsers() {
 		user, ok := active[username]

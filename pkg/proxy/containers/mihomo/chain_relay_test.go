@@ -28,7 +28,7 @@ func TestMihomoContainer_ChainRelayEndpointProvider(t *testing.T) {
 		vmessUUID  = "22222222-2222-4222-8222-222222222222"
 		tuicUUID   = "33333333-3333-4333-8333-333333333333"
 		trojanPass = "trojan-mihomo-secret"
-		ssPass     = "ss-mihomo-secret"
+		ssPass     = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE="
 		hy2Pass    = "hy2-mihomo-secret"
 		tuicPass   = "tuic-mihomo-secret"
 		anytlsPass = "anytls-mihomo-secret"
@@ -64,7 +64,7 @@ func TestMihomoContainer_ChainRelayEndpointProvider(t *testing.T) {
 	require.NoError(t, c.FastAddInbound("d-ss", map[string]any{
 		"protocol": "shadowsocks",
 		"port":     21004,
-		"cipher":   "aes-256-gcm",
+		"cipher":   "2022-blake3-aes-256-gcm",
 		"password": ssPass,
 	}))
 	require.NoError(t, c.FastAddInbound("d-hy2", map[string]any{
@@ -200,7 +200,7 @@ func TestMihomoContainer_ChainRelayEndpointProvider(t *testing.T) {
 		assert.Equal(t, "203.0.113.23", parsed.Host)
 		assert.Equal(t, uint32(42004), parsed.Port)
 		assert.Equal(t, ssPass, parsed.Password)
-		assert.Equal(t, "aes-256-gcm", parsed.Method)
+		assert.Equal(t, "2022-blake3-aes-256-gcm", parsed.Method)
 		assert.Equal(t, "exit-ss", parsed.Remark)
 	})
 

@@ -296,12 +296,7 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 			}
 		}
 
-		security = "tls"
-		if fastAddInboundReq.GetSecurity() != "" {
-			security = fastAddInboundReq.GetSecurity()
-		} else if fastAddInboundReq.GetIsXtls() {
-			security = "xtls"
-		}
+		security = resolveFastAddSecurity(protocol, fastAddInboundReq.GetSecurity(), fastAddInboundReq.GetIsXtls())
 
 		rawType := strings.TrimSpace(fastAddInboundReq.GetInboundType())
 		chainURI = strings.TrimSpace(fastAddInboundReq.GetChainUri())
@@ -539,6 +534,25 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		}
 	}
 	return fastAddInboundRsp, nil
+}
+
+// resolveFastAddSecurity resolves the effective FastAddInbound security layer.
+// Non-TLS protocols (shadowsocks/ss, socks5, http, snell) default to "none"
+// when security is omitted instead of injecting security="tls" + self_signed=true,
+// while preserving explicit security values such as security="tls".
+func resolveFastAddSecurity(protocol, explicitSecurity string, isXtls bool) string {
+	if s := strings.TrimSpace(explicitSecurity); s != "" {
+		return s
+	}
+	if isXtls {
+		return "xtls"
+	}
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "shadowsocks", "ss", "socks5", "http", "snell":
+		return "none"
+	default:
+		return "tls"
+	}
 }
 
 // certMgrAdapter turns the RPC layer's CertManager interface into the

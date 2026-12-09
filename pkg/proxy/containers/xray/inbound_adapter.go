@@ -525,6 +525,9 @@ func (a *Adapter) buildStreamSettings(extensions map[string]any) (map[string]int
 		if getBool("tls_allow_insecure") {
 			tlsSettings["allowInsecure"] = true
 		}
+		if getBool("skip_cert_verify") {
+			tlsSettings["skip_cert_verify"] = true
+		}
 
 		if len(tlsSettings) > 0 {
 			stream["tlsSettings"] = tlsSettings
@@ -556,6 +559,7 @@ func (a *Adapter) buildStreamSettings(extensions map[string]any) (map[string]int
 			realityShortID := getString("reality_short_id")
 			if realityShortID != "" {
 				realitySettings["shortId"] = realityShortID
+				extensions["reality_short_ids"] = []string{realityShortID}
 			} else {
 				// Auto-generate random shortId when not provided
 				if generatedSID, err := generateRandomRealityShortIDHex(); err == nil {

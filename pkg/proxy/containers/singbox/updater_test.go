@@ -429,3 +429,90 @@ func TestUpdaterRestartFailureRollbacksAndConcurrentSerialize(t *testing.T) {
 		}
 	}
 }
+
+type diskBinaryAwareProcessCtrl struct {
+	binPath  string
+	failBody string
+	failMode string // "start" or "ready"
+	running  atomic.Bool
+	starts   atomic.Int32
+	stops    atomic.Int32
+}
+
+func (p *diskBinaryAwareProcessCtrl) Start() error {
+	p.starts.Add(1)
+	if p.failMode == "start" {
+		data, _ := os.ReadFile(p.binPath)
+		if string(data) == p.failBody {
+			return errors.New("new binary start boom")
+		}
+	}
+	p.running.Store(true)
+	return nil
+}
+
+func (p *diskBinaryAwareProcessCtrl) Stop() error {
+	p.stops.Add(1)
+	p.running.Store(false)
+	return nil
+}
+
+func (p *diskBinaryAwareProcessCtrl) IsRunning() bool { return p.running.Load() }
+
+func (p *diskBinaryAwareProcessCtrl) WaitReady(_ context.Context) error {
+	if p.failMode == "ready" {
+		data, _ := os.ReadFile(p.binPath)
+		if string(data) == p.failBody {
+			return errors.New("new binary never ready")
+		}
+	}
+	return nil
+}
+
+func TestUpdaterRollbackRestartsPreviousBinary(t *testing.T) {
+	withUpdaterRuntime(t, "linux", "amd64")
+	archiveName := "sing-box-1.14.8-linux-amd64.tar.gz"
+	archiveData := buildTestTarGz(t, tarEntrySpec{name: "pkg/sing-box", content: []byte("new-bin")})
+	digest := "sha256:" + sha256Hex(archiveData)
+
+	for _, failMode := range []string{"start", "ready"} {
+		t.Run("restart_old_after_"+failMode+"_failure", func(t *testing.T) {
+			dir := t.TempDir()
+			binPath := filepath.Join(dir, "sing-box")
+			if err := os.WriteFile(binPath, []byte("old-bin"), 0755); err != nil {
+				t.Fatalf("write old-bin: %v", err)
+			}
+			u, _ := NewUpdater(UpdaterConfig{BinaryPath: binPath, DownloadDir: dir, ReadinessTimeout: 200 * time.Millisecond})
+			u.releaseClient = &fakeReleaseClient{
+				release: &tools.GitHubRelease{
+					TagName: "v1.14.8",
+					Assets:  []tools.GitHubAsset{{Name: archiveName, URL: "https://example.com/a", Digest: digest}},
+				},
+			}
+			u.downloader = &fakeAssetDownloader{files: map[string][]byte{"https://example.com/a": archiveData}}
+
+			pc := &diskBinaryAwareProcessCtrl{
+				binPath:  binPath,
+				failBody: "new-bin",
+				failMode: failMode,
+			}
+			pc.running.Store(true)
+			u.SetProcessController(pc)
+
+			_, err := u.Update(context.Background(), container.UpdateRequest{})
+			if !errors.Is(err, ErrRestartFailed) {
+				t.Fatalf("expected ErrRestartFailed, got %v", err)
+			}
+			got, _ := os.ReadFile(binPath)
+			if string(got) != "old-bin" {
+				t.Fatalf("binary not rolled back: got %q", string(got))
+			}
+			if !pc.IsRunning() {
+				t.Fatal("expected previously running process restarted with rolled-back binary")
+			}
+			if pc.starts.Load() != 2 {
+				t.Fatalf("starts = %d, want 2 (failed new + restarted old)", pc.starts.Load())
+			}
+		})
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/proxy/vmess/inbound"
 	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/reality"
+	"github.com/lureiny/v2raymg/pkg/xrayapi/internalproto/gen/transport/internet/splithttp"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -294,7 +295,7 @@ func TestParseInboundConfig_WithReality(t *testing.T) {
 	// Use proper 32-byte keys in base64url encoding (no padding)
 	// These are valid X25519 keys (with clamping applied)
 	privateKeyBase64 := "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE" // 32 'a' bytes
-	publicKeyBase64 := "YWFhYWFhYWFhYWJhYWFhYWFhYWFhYWFhYWFhYWFhYWE" // 32 'b' bytes
+	publicKeyBase64 := "YWFhYWFhYWFhYWJhYWFhYWFhYWFhYWFhYWFhYWFhYWE"  // 32 'b' bytes
 
 	jsonData := []byte(`{
 		"tag": "test-reality",
@@ -602,7 +603,7 @@ func TestNormalizeNetworkName(t *testing.T) {
 }
 
 func TestBuildStreamConfigProto_H2(t *testing.T) {
-	// Test that h2 network is properly converted to h2 ProtocolName
+	// Xray 26.2.6 removed HTTP/2 ("h2"/"http") transport in favor of splithttp/xhttp.
 	streamSettings := map[string]interface{}{
 		"network": "h2",
 		"httpSettings": map[string]interface{}{
@@ -611,19 +612,17 @@ func TestBuildStreamConfigProto_H2(t *testing.T) {
 		},
 	}
 
-	streamConfig, err := buildStreamConfigProto(streamSettings)
-	if err != nil {
-		t.Fatalf("Expected no error, got %v", err)
+	_, err := buildStreamConfigProto(streamSettings)
+	if err == nil {
+		t.Fatal("Expected descriptive error for removed h2 transport, got nil")
 	}
-
-	// Verify ProtocolName is "h2" (not "http")
-	if streamConfig.ProtocolName != "h2" {
-		t.Errorf("ProtocolName = %q, want %q", streamConfig.ProtocolName, "h2")
+	if !containsSubstring(err.Error(), "26.2.6") {
+		t.Errorf("Expected error mentioning Xray 26.2.6 removal, got: %v", err)
 	}
 }
 
 func TestBuildStreamConfigProto_HTTPAlias(t *testing.T) {
-	// Test that "http" alias is normalized to "h2"
+	// Xray 26.2.6 removed HTTP/2 ("http" alias) transport in favor of splithttp/xhttp.
 	streamSettings := map[string]interface{}{
 		"network": "http",
 		"httpSettings": map[string]interface{}{
@@ -632,14 +631,12 @@ func TestBuildStreamConfigProto_HTTPAlias(t *testing.T) {
 		},
 	}
 
-	streamConfig, err := buildStreamConfigProto(streamSettings)
-	if err != nil {
-		t.Fatalf("Expected no error, got %v", err)
+	_, err := buildStreamConfigProto(streamSettings)
+	if err == nil {
+		t.Fatal("Expected descriptive error for removed http transport alias, got nil")
 	}
-
-	// Verify ProtocolName is "h2" (not "http")
-	if streamConfig.ProtocolName != "h2" {
-		t.Errorf("ProtocolName = %q, want %q", streamConfig.ProtocolName, "h2")
+	if !containsSubstring(err.Error(), "26.2.6") {
+		t.Errorf("Expected error mentioning Xray 26.2.6 removal, got: %v", err)
 	}
 }
 
@@ -699,16 +696,13 @@ func TestBuildStreamConfigProto_SplitHTTP(t *testing.T) {
 		t.Error("Value should not be empty")
 	}
 
-	// Verify that the bytes contain our expected strings
-	valueStr := string(splithttpSettings.Value)
-	if !containsSubstring(valueStr, "example.com") {
-		t.Error("Value should contain host 'example.com'")
+	// Unmarshal using real generated splithttp.Config protobuf type
+	shCfg := &splithttp.Config{}
+	if err := proto.Unmarshal(splithttpSettings.Value, shCfg); err != nil {
+		t.Fatalf("Expected valid splithttp.Config protobuf bytes, got err: %v", err)
 	}
-	if !containsSubstring(valueStr, "/v2ray") {
-		t.Error("Value should contain path '/v2ray'")
-	}
-	if !containsSubstring(valueStr, "stream") {
-		t.Error("Value should contain mode 'stream'")
+	if shCfg.Host != "example.com" || shCfg.Path != "/v2ray" || shCfg.Mode != "stream" {
+		t.Errorf("Decoded splithttp.Config = %+v, want host=example.com path=/v2ray mode=stream", shCfg)
 	}
 }
 
@@ -817,7 +811,7 @@ func TestBuildStreamConfigProto_SplitHTTP_Headers(t *testing.T) {
 			"path": "/v2ray",
 			"headers": map[string]interface{}{
 				"X-Custom-Header": "custom-value",
-				"User-Agent": "Mozilla/5.0",
+				"User-Agent":      "Mozilla/5.0",
 			},
 		},
 	}
@@ -845,19 +839,149 @@ func TestBuildStreamConfigProto_SplitHTTP_Headers(t *testing.T) {
 		t.Error("Value should NOT start with '{' (that's JSON format)")
 	}
 
-	// Verify the bytes contain our expected header values
-	valueStr := string(splithttpSettings.Value)
-	if !containsSubstring(valueStr, "X-Custom-Header") {
-		t.Error("Value should contain header key 'X-Custom-Header'")
+	shCfg := &splithttp.Config{}
+	if err := proto.Unmarshal(splithttpSettings.Value, shCfg); err != nil {
+		t.Fatalf("Expected valid splithttp.Config protobuf bytes: %v", err)
 	}
-	if !containsSubstring(valueStr, "custom-value") {
-		t.Error("Value should contain header value 'custom-value'")
+	if shCfg.Headers["X-Custom-Header"] != "custom-value" || shCfg.Headers["User-Agent"] != "Mozilla/5.0" {
+		t.Errorf("Decoded headers = %v", shCfg.Headers)
 	}
-	if !containsSubstring(valueStr, "User-Agent") {
-		t.Error("Value should contain header key 'User-Agent'")
+}
+
+func TestBuildStreamConfigProto_SplitHTTP_FullFieldsAndXHTTP(t *testing.T) {
+	streamSettings := map[string]interface{}{
+		"network": "xhttp",
+		"xhttpSettings": map[string]interface{}{
+			"host":                 "xhttp.example.com",
+			"path":                 "/xhttp",
+			"mode":                 "packet-up",
+			"headers":              map[string]interface{}{"X-Key": "val", "Host": "cdn.example.com"},
+			"xPaddingBytes":        "100-1000",
+			"noGRPCHeader":         true,
+			"noSSEHeader":          true,
+			"scMaxEachPostBytes":   map[string]interface{}{"from": 1000, "to": 2000},
+			"scMinPostsIntervalMs": 30,
+			"scMaxBufferedPosts":   12,
+			"scStreamUpServerSecs": "20-80",
+			"xmux": map[string]interface{}{
+				"maxConcurrency":   "16-32",
+				"maxConnections":   4,
+				"cMaxReuseTimes":   "10-20",
+				"hMaxRequestTimes": "100-200",
+				"hMaxReusableSecs": "60-120",
+				"hKeepAlivePeriod": 45,
+			},
+			"downloadSettings": map[string]interface{}{
+				"network": "tcp",
+			},
+			"xPaddingObfsMode":    true,
+			"xPaddingKey":         "padk",
+			"xPaddingHeader":      "Referer",
+			"xPaddingPlacement":   "header",
+			"xPaddingMethod":      "repeat-x",
+			"uplinkHTTPMethod":    "PUT",
+			"sessionPlacement":    "path",
+			"sessionKey":          "sid",
+			"seqPlacement":        "query",
+			"seqKey":              "seq",
+			"uplinkDataPlacement": "body",
+			"uplinkDataKey":       "data",
+			"uplinkChunkSize":     uint64(4096),
+		},
 	}
-	if !containsSubstring(valueStr, "Mozilla/5.0") {
-		t.Error("Value should contain header value 'Mozilla/5.0'")
+
+	sc, err := buildStreamConfigProto(streamSettings)
+	if err != nil {
+		t.Fatalf("buildStreamConfigProto failed: %v", err)
+	}
+	if sc.ProtocolName != "splithttp" || len(sc.TransportSettings) != 1 {
+		t.Fatalf("unexpected streamConfig: ProtocolName=%q TransportSettings=%d", sc.ProtocolName, len(sc.TransportSettings))
+	}
+	sh := &splithttp.Config{}
+	if err := proto.Unmarshal(sc.TransportSettings[0].Settings.Value, sh); err != nil {
+		t.Fatalf("proto.Unmarshal splithttp.Config failed: %v", err)
+	}
+	if sh.Host != "xhttp.example.com" || sh.Path != "/xhttp" || sh.Mode != "packet-up" {
+		t.Errorf("unexpected basic fields: %+v", sh)
+	}
+	if sh.Headers["X-Key"] != "val" || sh.Headers["Host"] != "cdn.example.com" {
+		t.Errorf("unexpected headers: %+v", sh.Headers)
+	}
+	if sh.XPaddingBytes == nil || sh.XPaddingBytes.From != 100 || sh.XPaddingBytes.To != 1000 {
+		t.Errorf("unexpected xPaddingBytes: %+v", sh.XPaddingBytes)
+	}
+	if !sh.NoGRPCHeader || !sh.NoSSEHeader || sh.ScMaxBufferedPosts != 12 {
+		t.Errorf("unexpected flags/buffered posts: grpc=%v sse=%v buffered=%d", sh.NoGRPCHeader, sh.NoSSEHeader, sh.ScMaxBufferedPosts)
+	}
+	if sh.Xmux == nil || sh.Xmux.HKeepAlivePeriod != 45 || sh.Xmux.MaxConcurrency == nil || sh.Xmux.MaxConcurrency.From != 16 {
+		t.Errorf("unexpected xmux: %+v", sh.Xmux)
+	}
+	if sh.DownloadSettings == nil || sh.DownloadSettings.ProtocolName != "tcp" {
+		t.Errorf("unexpected downloadSettings: %+v", sh.DownloadSettings)
+	}
+	if !sh.XPaddingObfsMode || sh.XPaddingKey != "padk" || sh.UplinkHTTPMethod != "PUT" || sh.UplinkChunkSize != 4096 {
+		t.Errorf("unexpected extended fields: obfs=%v key=%q method=%q chunk=%d", sh.XPaddingObfsMode, sh.XPaddingKey, sh.UplinkHTTPMethod, sh.UplinkChunkSize)
+	}
+}
+
+func TestParseInboundConfig_RealityExtendedFields(t *testing.T) {
+	jsonData := []byte(`{
+		"tag": "vless-reality-ext",
+		"protocol": "vless",
+		"port": 443,
+		"listen": "0.0.0.0",
+		"settings": {
+			"clients": [{"id": "a348c600-1234-5678-9abc-def012345678", "flow": "xtls-rprx-vision"}]
+		},
+		"streamSettings": {
+			"network": "tcp",
+			"security": "reality",
+			"realitySettings": {
+				"show": true,
+				"xver": 2,
+				"target": "www.microsoft.com:443",
+				"serverNames": ["www.microsoft.com"],
+				"privateKey": "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWE",
+				"shortIds": ["01234567"],
+				"minClientVer": "1.8.0",
+				"maxClientVer": "26.0.0",
+				"maxTimeDiff": 60000,
+				"mldsa65Seed": "AQIDBA==",
+				"limitFallbackUpload": {"afterBytes": 1024, "bytesPerSec": 2048, "burstBytesPerSec": 4096},
+				"limitFallbackDownload": {"afterBytes": 512, "bytesPerSec": 1024, "burstBytesPerSec": 2048}
+			}
+		}
+	}`)
+
+	cfg, err := ParseInboundConfig(jsonData)
+	if err != nil {
+		t.Fatalf("ParseInboundConfig failed: %v", err)
+	}
+	recv := &proxyman.ReceiverConfig{}
+	if err := proto.Unmarshal(cfg.ReceiverSettings.Value, recv); err != nil {
+		t.Fatalf("Unmarshal ReceiverConfig failed: %v", err)
+	}
+	if recv.StreamSettings == nil || len(recv.StreamSettings.SecuritySettings) != 1 {
+		t.Fatalf("expected 1 SecuritySettings entry")
+	}
+	rc := &reality.Config{}
+	if err := proto.Unmarshal(recv.StreamSettings.SecuritySettings[0].Value, rc); err != nil {
+		t.Fatalf("Unmarshal reality.Config failed: %v", err)
+	}
+	if !rc.Show || rc.Xver != 2 || rc.Dest != "www.microsoft.com:443" || rc.MaxTimeDiff != 60000 {
+		t.Errorf("unexpected reality scalars: show=%v xver=%d dest=%q maxTimeDiff=%d", rc.Show, rc.Xver, rc.Dest, rc.MaxTimeDiff)
+	}
+	if string(rc.MinClientVer) != string([]byte{1, 8, 0}) || string(rc.MaxClientVer) != string([]byte{26, 0, 0}) {
+		t.Errorf("unexpected client vers: min=%v max=%v", rc.MinClientVer, rc.MaxClientVer)
+	}
+	if string(rc.Mldsa65Seed) != string([]byte{1, 2, 3, 4}) {
+		t.Errorf("unexpected mldsa65Seed: %v", rc.Mldsa65Seed)
+	}
+	if rc.LimitFallbackUpload == nil || rc.LimitFallbackUpload.AfterBytes != 1024 || rc.LimitFallbackUpload.BytesPerSec != 2048 || rc.LimitFallbackUpload.BurstBytesPerSec != 4096 {
+		t.Errorf("unexpected limitFallbackUpload: %+v", rc.LimitFallbackUpload)
+	}
+	if rc.LimitFallbackDownload == nil || rc.LimitFallbackDownload.AfterBytes != 512 || rc.LimitFallbackDownload.BytesPerSec != 1024 || rc.LimitFallbackDownload.BurstBytesPerSec != 2048 {
+		t.Errorf("unexpected limitFallbackDownload: %+v", rc.LimitFallbackDownload)
 	}
 }
 
@@ -879,17 +1003,17 @@ func TestBuildStreamConfigProto_XTLS(t *testing.T) {
 	// Test that XTLS security is properly configured
 	// Note: XTLS in xray-core uses TLS config internally (security type maps to tls.Config)
 	streamSettings := map[string]interface{}{
-		"network": "tcp",
+		"network":  "tcp",
 		"security": "xtls",
 		"tlsSettings": map[string]interface{}{
-			"serverName": "example.com",
+			"serverName":    "example.com",
 			"allowInsecure": true,
-			"alpn": []string{"h2", "http/1.1"},
-			"fingerprint": "chrome",
+			"alpn":          []string{"h2", "http/1.1"},
+			"fingerprint":   "chrome",
 			"certificates": []interface{}{
 				map[string]interface{}{
 					"certificate": []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----"),
-					"key": []byte("-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----"),
+					"key":         []byte("-----BEGIN PRIVATE KEY-----\ntest\n-----END PRIVATE KEY-----"),
 				},
 			},
 		},
@@ -1140,6 +1264,29 @@ func TestParseInboundConfig_Shadowsocks2022(t *testing.T) {
 	}
 }
 
+func TestParseInboundConfig_Shadowsocks_RejectsClassicAndBadKey(t *testing.T) {
+	cases := []struct {
+		name     string
+		method   string
+		password string
+	}{
+		{"classic aes-256-gcm", "aes-256-gcm", "secret-pass"},
+		{"classic chacha20-ietf-poly1305", "chacha20-ietf-poly1305", "secret-pass"},
+		{"wrong key length for 2022-256", "2022-blake3-aes-256-gcm", "dGVzdA=="},
+		{"wrong key length for 2022-128", "2022-blake3-aes-128-gcm", "dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="},
+		{"non-base64 key", "2022-blake3-aes-128-gcm", "not-valid-base64!!!"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			jsonData := []byte(`{"tag":"ss-bad","protocol":"shadowsocks","port":8388,"settings":{"method":"` + tc.method + `","password":"` + tc.password + `"}}`)
+			if _, err := ParseInboundConfig(jsonData); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+}
+
 // TestParseInboundConfig_UnsupportedProtocol verifies unknown protocols return error.
 func TestParseInboundConfig_UnsupportedProtocol(t *testing.T) {
 	jsonData := []byte(`{
@@ -1195,7 +1342,7 @@ func TestBuildProxySettingsProto_DispatchAllProtocols(t *testing.T) {
 			protocol: "shadowsocks",
 			settings: map[string]interface{}{
 				"method":   "2022-blake3-aes-256-gcm",
-				"password": "dGVzdA==",
+				"password": "dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA=",
 			},
 			wantType: "xray.proxy.shadowsocks_2022.ServerConfig",
 		},

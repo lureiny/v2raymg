@@ -3,6 +3,8 @@ package mihomo
 import (
 	"errors"
 	"fmt"
+	"net"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
@@ -586,6 +588,12 @@ func fillSSSubscriptionSpecPP(spec *contracts.SubscriptionSpec, inb *MihomoInbou
 			for k, v := range ss.PluginOpts {
 				node.PluginOpts[k] = v
 			}
+			// Runtime shadow-tls dials fail on NXDOMAIN if plugin_host retains ":port".
+			if ss.Plugin == "shadow-tls" {
+				if host := strings.TrimSpace(node.PluginOpts["host"]); host != "" {
+					node.PluginOpts["host"] = stripHostPort(host)
+				}
+			}
 		}
 	}
 
@@ -597,26 +605,42 @@ func fillSSSubscriptionSpecPP(spec *contracts.SubscriptionSpec, inb *MihomoInbou
 	spec.Extensions["udp"] = ss.UDP
 	if ss.Plugin != "" {
 		spec.Extensions["plugin"] = ss.Plugin
-		if v, ok := ss.PluginOpts["mode"]; ok {
+		if v, ok := node.PluginOpts["mode"]; ok {
 			spec.Extensions["plugin_mode"] = v
 		}
-		if v, ok := ss.PluginOpts["host"]; ok {
+		if v, ok := node.PluginOpts["host"]; ok {
 			spec.Extensions["plugin_host"] = v
 		}
-		if v, ok := ss.PluginOpts["path"]; ok {
+		if v, ok := node.PluginOpts["path"]; ok {
 			spec.Extensions["plugin_path"] = v
 		}
-		if v, ok := ss.PluginOpts["tls"]; ok && v == "true" {
+		if v, ok := node.PluginOpts["tls"]; ok && v == "true" {
 			spec.Extensions["plugin_tls"] = true
 		}
-		if v, ok := ss.PluginOpts["password"]; ok {
+		if v, ok := node.PluginOpts["password"]; ok {
 			spec.Extensions["plugin_password"] = v
 		}
-		if v, ok := ss.PluginOpts["version"]; ok {
+		if v, ok := node.PluginOpts["version"]; ok {
 			spec.Extensions["plugin_version"] = v
 		}
 	}
 	return nil
+}
+
+// stripHostPort extracts a bare hostname or unbracketed IP address when s carries
+// a host:port or [ipv6]:port value, leaving bare hostnames and bare IPv6 intact.
+func stripHostPort(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+		return strings.TrimSpace(host)
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		return strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+	}
+	return s
 }
 
 // fillHysteria2SubscriptionSpec projects a Hysteria2 inbound onto a
