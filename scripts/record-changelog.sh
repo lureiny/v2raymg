@@ -28,37 +28,44 @@ DATE=$(date +%Y-%m-%d)
 NEW_ENTRY="## $DATE — $TASK_TITLE"
 
 if [ -n "$DETAILS" ]; then
-    # 将多行详细说明格式化
-    DETAILS_FORMATTED=$(echo "$DETAILS" | sed 's/^/- /')
+    # 将多行详细说明格式化（兼容字面 \n）
+    DETAILS_FORMATTED=$(printf '%b\n' "$DETAILS" | sed '/^$/d; /^- /!s/^/- /')
     NEW_ENTRY="$NEW_ENTRY
 $DETAILS_FORMATTED"
 fi
 
-# 在第二个 ## 之后插入新条目（第一个是标题）
-# 找到第一个真正条目（不是 # CHANGELOG 标题）的位置
-FIRST_ENTRY_LINE=$(grep -n "^## " "$CHANGELOG" | head -2 | tail -1 | cut -d: -f1)
+# 找到第一个 ## 条目的行号（# CHANGELOG.md 是一级标题，不会匹配 ^## ）
+FIRST_ENTRY_LINE=$(grep -n "^## " "$CHANGELOG" | head -n 1 | cut -d: -f1 || true)
 
 if [ -z "$FIRST_ENTRY_LINE" ]; then
-    # 如果没有现有条目，插入到标题之后
-    NEW_CHANGELOG=$(cat <<EOF
-# CHANGELOG.md
+    # 如果没有现有条目，追加到文件末尾
+    cat >> "$CHANGELOG" <<EOF
 
 $NEW_ENTRY
-
 EOF
-)
-    echo "$NEW_CHANGELOG" > "$CHANGELOG"
 else
     # 在第一个条目之前插入
-    HEAD=$(head -n $((FIRST_ENTRY_LINE - 1)) "$CHANGELOG")
-    TAIL=$(tail -n +$((FIRST_ENTRY_LINE)) "$CHANGELOG")
+    HEAD=""
+    if [ "$FIRST_ENTRY_LINE" -gt 1 ]; then
+        HEAD=$(head -n $((FIRST_ENTRY_LINE - 1)) "$CHANGELOG")
+    fi
+    TAIL=$(tail -n +"$FIRST_ENTRY_LINE" "$CHANGELOG")
 
-    cat > "$CHANGELOG" <<EOF
+    if [ -n "$HEAD" ]; then
+        cat > "$CHANGELOG" <<EOF
 $HEAD
 
 $NEW_ENTRY
+
 $TAIL
 EOF
+    else
+        cat > "$CHANGELOG" <<EOF
+$NEW_ENTRY
+
+$TAIL
+EOF
+    fi
 fi
 
 echo "已记录: $TASK_TITLE ($DATE)"

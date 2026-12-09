@@ -874,6 +874,31 @@ func TestRotateInboundPortEndpoint_HTTPAndMCP(t *testing.T) {
 		if err != nil || !xtRes.IsError || !strings.Contains(extractText(t, xtRes), "username required for X-Token requests") {
 			t.Fatalf("expected X-Token missing username IsError, err=%v res=%+v", err, xtRes)
 		}
+
+		// RPC non-zero business code (e.g. code=300) -> MCP IsError=true with code/msg.
+		fix.rpcA.mu.Lock()
+		fix.rpcA.rotateInboundRsp = &proto.RotateInboundPortRsp{Code: 300, Port: 0, Msg: "port in use"}
+		fix.rpcA.mu.Unlock()
+		bizErrRes, err := normalSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "rotate_inbound_port",
+			Arguments: map[string]any{"container": "xray", "inbound": "vless-in", "port": 80},
+		})
+		fix.rpcA.mu.Lock()
+		fix.rpcA.rotateInboundRsp = nil
+		fix.rpcA.mu.Unlock()
+		if err != nil {
+			t.Fatalf("expected MCP tool IsError result, got protocol error: %v", err)
+		}
+		if !bizErrRes.IsError {
+			t.Fatalf("expected MCP rotate_inbound_port IsError=true on RPC code=300, got IsError=false text=%q", extractText(t, bizErrRes))
+		}
+		var bizOut RotateInboundPortResp
+		if err := json.Unmarshal([]byte(extractText(t, bizErrRes)), &bizOut); err != nil {
+			t.Fatalf("unmarshal MCP rotate_inbound_port error payload: %v (text=%q)", err, extractText(t, bizErrRes))
+		}
+		if bizOut.Code != 300 || bizOut.Port != 0 || bizOut.Msg != "port in use" {
+			t.Fatalf("unexpected MCP rotate_inbound_port error payload: %+v", bizOut)
+		}
 	})
 }
 
@@ -993,6 +1018,57 @@ func TestRotateAllPortsEndpoint_HTTPAndMCP(t *testing.T) {
 		xtRes, err := xTokenSess.CallTool(ctx, &mcp.CallToolParams{Name: "rotate_all_ports"})
 		if err != nil || !xtRes.IsError || !strings.Contains(extractText(t, xtRes), "username required for X-Token requests") {
 			t.Fatalf("expected X-Token missing username IsError, err=%v res=%+v", err, xtRes)
+		}
+
+		// RPC code=300 (full failure) -> MCP IsError=true.
+		fix.rpcA.mu.Lock()
+		fix.rpcA.rotateAllRsp = &proto.RotateAllPortsRsp{
+			Code: 300,
+			Msg:  "all inbounds failed",
+		}
+		fix.rpcA.mu.Unlock()
+		failRes, err := normalSess.CallTool(ctx, &mcp.CallToolParams{Name: "rotate_all_ports"})
+		fix.rpcA.mu.Lock()
+		fix.rpcA.rotateAllRsp = nil
+		fix.rpcA.mu.Unlock()
+		if err != nil {
+			t.Fatalf("expected MCP tool IsError result on code=300, got protocol error: %v", err)
+		}
+		if !failRes.IsError {
+			t.Fatalf("expected MCP rotate_all_ports IsError=true on RPC code=300, got IsError=false text=%q", extractText(t, failRes))
+		}
+		var failOut RotateAllPortsResp
+		if err := json.Unmarshal([]byte(extractText(t, failRes)), &failOut); err != nil {
+			t.Fatalf("unmarshal MCP rotate_all_ports code=300 payload: %v", err)
+		}
+		if failOut.Code != 300 || failOut.Msg != "all inbounds failed" {
+			t.Fatalf("unexpected MCP rotate_all_ports code=300 payload: %+v", failOut)
+		}
+
+		// RPC code=301 (partial failure) -> MCP IsError=true while preserving partial ports.
+		fix.rpcA.mu.Lock()
+		fix.rpcA.rotateAllRsp = &proto.RotateAllPortsRsp{
+			Code:  301,
+			Ports: map[string]uint32{"xray:vless-in": 26001},
+			Msg:   "hysteria:hy2-in failed",
+		}
+		fix.rpcA.mu.Unlock()
+		partialRes, err := normalSess.CallTool(ctx, &mcp.CallToolParams{Name: "rotate_all_ports"})
+		fix.rpcA.mu.Lock()
+		fix.rpcA.rotateAllRsp = nil
+		fix.rpcA.mu.Unlock()
+		if err != nil {
+			t.Fatalf("expected MCP tool IsError result on code=301, got protocol error: %v", err)
+		}
+		if !partialRes.IsError {
+			t.Fatalf("expected MCP rotate_all_ports IsError=true on RPC code=301, got IsError=false text=%q", extractText(t, partialRes))
+		}
+		var partialOut RotateAllPortsResp
+		if err := json.Unmarshal([]byte(extractText(t, partialRes)), &partialOut); err != nil {
+			t.Fatalf("unmarshal MCP rotate_all_ports code=301 payload: %v", err)
+		}
+		if partialOut.Code != 301 || partialOut.Ports["xray:vless-in"] != 26001 || partialOut.Msg != "hysteria:hy2-in failed" {
+			t.Fatalf("unexpected MCP rotate_all_ports code=301 payload: %+v", partialOut)
 		}
 	})
 }

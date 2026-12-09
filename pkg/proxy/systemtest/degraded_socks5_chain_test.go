@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -126,7 +126,7 @@ func handleSocks5Conn(c net.Conn) {
 		return
 	}
 	port := binary.BigEndian.Uint16(portBytes)
-	targetAddr := fmt.Sprintf("%s:%d", host, port)
+	targetAddr := net.JoinHostPort(host, strconv.Itoa(int(port)))
 
 	target, err := net.DialTimeout("tcp", targetAddr, 3*time.Second)
 	if err != nil {

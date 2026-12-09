@@ -52,7 +52,10 @@ func LoadConfig(config string) error {
 	if err != nil {
 		return fmt.Errorf("marshal config fail, err: %v", err)
 	}
-	return os.WriteFile(config, d, 0666)
+	if err := os.WriteFile(config, d, 0600); err != nil {
+		return err
+	}
+	return os.Chmod(config, 0600)
 }
 
 func inputConfig() {

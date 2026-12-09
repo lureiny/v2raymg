@@ -104,8 +104,8 @@ func (handler *MetricHandler) getRelativePath() string {
 func (handler *MetricHandler) help() string {
 	return `/api/metrics
 	GET 返回 Prometheus 格式的监控指标（流量/ping/节点系统指标）
-	可选 query 参数: target=<节点名>（不填则聚合所有节点）
-	需要认证 (X-Token 或 JWT)`
+	可选 query 参数: target=<节点名|node_id|all>（不填默认 "all"，聚合所有节点）
+	需要认证: 仅支持 X-Token Header（不接受 JWT）`
 }
 
 func RegisterPrometheus(s *HttpServer) {

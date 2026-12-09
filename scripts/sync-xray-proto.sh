@@ -18,7 +18,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 UPSTREAM_DIR="$PROJECT_ROOT/pkg/xrayapi/internalproto/upstream"
 VERSION_FILE="$PROJECT_ROOT/pkg/xrayapi/types/VERSION.md"
+TEMPLATES_NEEDED=0
 TEMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TEMP_DIR"' EXIT
 
 # Default version (latest)
 XRAY_VERSION="${XRAY_VERSION:-}"
@@ -44,7 +46,7 @@ done
 # Get version if not specified
 if [ -z "$XRAY_VERSION" ]; then
     echo "Fetching latest xray version..."
-    XRAY_VERSION=$(curl -sL https://api.github.com/repos/XTLS/Xray-core/releases/latest 2>/dev/null | grep -oP '"tag_name":\s*"\K[^"]+' | sed 's/v//')
+    XRAY_VERSION=$(curl -fsSL https://api.github.com/repos/XTLS/Xray-core/releases/latest 2>/dev/null | grep -oP '"tag_name":\s*"\K[^"]+' | sed 's/^v//')
     if [ -z "$XRAY_VERSION" ]; then
         echo "Error: Could not determine xray version"
         exit 1
@@ -60,11 +62,14 @@ mkdir -p "$UPSTREAM_DIR"
 
 # Array of proto files to download with their directories
 PROTO_FILES=(
+    # Core
+    "core/config.proto"
+
     # Common - net (needed by many others)
     "common/net/address.proto"
     "common/net/network.proto"
     "common/net/destination.proto"
-    "common/net/ip.proto"
+    "common/net/port.proto"
 
     # Common - serial
     "common/serial/typed_message.proto"
@@ -72,70 +77,58 @@ PROTO_FILES=(
     # Common - protocol
     "common/protocol/user.proto"
     "common/protocol/server_spec.proto"
-    "common/protocol/billing.proto"
+    "common/protocol/headers.proto"
 
     # App - Proxyman command service (needed for HandlerService)
-    "app/proxyman/command/config.proto"
+    "app/proxyman/command/command.proto"
     "app/proxyman/config.proto"
     "app/stats/config.proto"
-    "app/logger/config.proto"
     "app/policy/config.proto"
 
-    # Proxy - Inbound configs
+    # Proxy configs
+    "proxy/vmess/account.proto"
     "proxy/vmess/inbound/config.proto"
+    "proxy/vmess/outbound/config.proto"
+    "proxy/vless/account.proto"
     "proxy/vless/inbound/config.proto"
-    "proxy/trojan/inbound/config.proto"
-    "proxy/shadowsocks/inbound/config.proto"
-    "proxy/shadowsocks_2022/inbound/config.proto"
-    "proxy/socks/inbound/config.proto"
-    "proxy/http/inbound/config.proto"
+    "proxy/vless/outbound/config.proto"
+    "proxy/trojan/config.proto"
+    "proxy/shadowsocks/config.proto"
+    "proxy/shadowsocks_2022/config.proto"
+    "proxy/socks/config.proto"
+    "proxy/http/config.proto"
     "proxy/dokodemo/config.proto"
     "proxy/blackhole/config.proto"
     "proxy/freedom/config.proto"
-
-    # Proxy - Outbound configs
-    "proxy/vmess/outbound/config.proto"
-    "proxy/vless/outbound/config.proto"
-    "proxy/trojan/outbound/config.proto"
-    "proxybound/config.proto"
-    "proxy/shadowsocks_2022/outbound/config.proto"
-    "proxy/socks/outbound/config.proto"
-    "proxy/http/outbound/config.proto"
     "proxy/dns/config.proto"
 
     # Transport - Internet
     "transport/internet/config.proto"
-    "transport/internet/TCP/config.proto"
-    "transport/internet/UDP/config.proto"
+    "transport/internet/tcp/config.proto"
     "transport/internet/websocket/config.proto"
     "transport/internet/tls/config.proto"
-    "transport/internet/xtls/config.proto"
     "transport/internet/reality/config.proto"
     "transport/internet/grpc/config.proto"
-    "transport/internet/http/config.proto"
-    "transport/internet/quic/config.proto"
     "transport/internet/splithttp/config.proto"
     "transport/internet/httpupgrade/config.proto"
-
-    # Transport - Mux
-    "transport/mux/config.proto"
 )
 
 # Download each proto file
 for file in "${PROTO_FILES[@]}"; do
     echo "Downloading $file..."
-    mkdir -p "$UPSTREAM_DIR/$(dirname $file)"
-    if curl -sL "$PROTO_URL$file" -o "$UPSTREAM_DIR/$file" 2>/dev/null; then
-        # Check if we got a valid file
-        if [ -s "$UPSTREAM_DIR/$file" ]; then
+    tmp_file="$TEMP_DIR/$(basename "$file").download"
+    if curl -fsSL "$PROTO_URL$file" -o "$tmp_file" 2>/dev/null; then
+        if [ -s "$tmp_file" ] && ! grep -qE "^404: Not Found|<!DOCTYPE|<html" "$tmp_file"; then
+            mkdir -p "$UPSTREAM_DIR/$(dirname "$file")"
+            mv "$tmp_file" "$UPSTREAM_DIR/$file"
             echo "  OK: $file"
         else
-            echo "  SKIP: $file (empty or not found)"
-            rm -f "$UPSTREAM_DIR/$file"
+            echo "  SKIP: $file (empty or invalid response)"
+            rm -f "$tmp_file" "$UPSTREAM_DIR/$file"
         fi
     else
-        echo "  SKIP: $file (download failed)"
-        rm -f "$UPSTREAM_DIR/$file"
+        echo "  SKIP: $file (download failed / 404)"
+        rm -f "$tmp_file" "$UPSTREAM_DIR/$file"
     fi
 done
 
@@ -146,6 +139,11 @@ find "$UPSTREAM_DIR" -type d -empty -delete 2>/dev/null || true
 DOWNLOADED=$(find "$UPSTREAM_DIR" -name "*.proto" | wc -l)
 echo ""
 echo "Downloaded $DOWNLOADED proto files to $UPSTREAM_DIR"
+
+if [ "$DOWNLOADED" -eq 0 ]; then
+    echo "Error: No proto files were downloaded for version $XRAY_VERSION"
+    exit 1
+fi
 
 # Update version metadata
 TIMESTAMP=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
@@ -161,7 +159,7 @@ This file tracks the xray version used for protobuf definitions.
 
 - **Generator:** scripts/gen-xray-proto.sh
 - **Source:** https://github.com/XTLS/Xray-core
-- **Proto Mirror Dir:** $UPSTREAM_DIR
+- **Proto Mirror Dir:** pkg/xrayapi/internalproto/upstream/
 - **Generated Output Dir:** pkg/xrayapi/internalproto/gen/
 - **Download Time:** $TIMESTAMP
 

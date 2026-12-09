@@ -48,28 +48,44 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Vet
+        run: |
+          go vet ./...
+          go vet -tags=integration ./pkg/proxy/systemtest/...
+
       - name: Test
         run: go test ./... -count=1
 
-      # Race-detector run, scoped to the packages whose concurrency fixes have
-      # dedicated -race regression tests (the 2026-07 review campaign). Many of
-      # those races (pointer swaps, state-lie map reuse) do NOT crash without
-      # -race, so this step is their only CI protection. Every package listed
-      # here was verified race-clean; add a package only after `go test -race`
-      # passes for it locally. Kept separate from the plain `go test ./...`
-      # above so a network-flaky non-concurrency test can't mask a real race.
-      - name: Test (race, targeted)
+      - name: Test (full_dns)
+        run: go test -tags full_dns -count=1 ./pkg/certmgmt/...
+
+      # Race-detector run covering all packages (including concurrency-sensitive
+      # packages added after the 2026-07 campaign: cmd, http, chainrelay, store,
+      # core/subscription/params, appconfig, log, etc.). Many races (pointer swaps,
+      # state-lie map reuse) do NOT crash without -race, so this step is their CI
+      # protection. Kept separate from plain `go test ./...` for clear failure isolation.
+      - name: Test (race)
         run: |
           go test -race -count=1 \
+            ./cmd/... \
             ./pkg/cluster/... \
             ./pkg/rpc/... \
+            ./pkg/http/... \
+            ./pkg/store/... \
+            ./pkg/proxy/chainrelay/... \
             ./pkg/proxy/forward/... \
             ./pkg/proxy/usermanager/... \
             ./pkg/proxy/containers/... \
-            ./pkg/proxy/core/container/... \
-            ./pkg/proxy/tools/process/... \
+            ./pkg/proxy/core/... \
+            ./pkg/proxy/tools/... \
+            ./pkg/proxy/appconfig/... \
+            ./pkg/proxy/errors/... \
+            ./pkg/proxy/systemtest/... \
             ./pkg/certmgmt/... \
-            ./pkg/collecter/...
+            ./pkg/collecter/... \
+            ./pkg/common/... \
+            ./pkg/log/... \
+            ./pkg/xrayapi/...
 
   # Multi-node regression: a real 3-node cluster of v2raymg subprocesses talking
   # real gRPC, driven entirely through the HTTP API.

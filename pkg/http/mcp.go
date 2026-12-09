@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -76,6 +77,25 @@ func newMCPToolRegistrar[Req any, Resp any](ep Endpoint[Req, Resp]) mcpToolRegis
 
 				resp, err := ep.Execute(ctx, caller, req)
 				if err != nil {
+					var epErr *EndpointError
+					if errors.As(err, &epErr) && epErr.Body != nil {
+						out := epErr.Body
+						if ep.MCPSanitize != nil {
+							if typed, ok := epErr.Body.(Resp); ok {
+								out = ep.MCPSanitize(typed)
+							}
+						}
+						data, mErr := json.Marshal(out)
+						if mErr != nil {
+							return nil, nil, fmt.Errorf("marshal mcp tool error response: %w", mErr)
+						}
+						return &mcp.CallToolResult{
+							IsError: true,
+							Content: []mcp.Content{
+								&mcp.TextContent{Text: string(data)},
+							},
+						}, nil, nil
+					}
 					return nil, nil, err
 				}
 

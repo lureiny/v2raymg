@@ -1,11 +1,14 @@
 #!/bin/bash
 # 验证所有 IP，输出所有可达的
-OUTPUT="${OUTPUT:-config/ping_nodes.yaml}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+OUTPUT="${OUTPUT:-$PROJECT_ROOT/config/ping_nodes.yaml}"
 GREEN='\033[0;32m'; NC='\033[0m'
 log_info() { echo -e "${GREEN}[INFO]${NC} $1"; }
-cd "$(dirname "$0")" || exit 1; mkdir -p config
+mkdir -p "$(dirname "$OUTPUT")"
 
 TMP=$(mktemp)
+trap 'rm -f "$TMP"' EXIT
 log_info "并发 ping 所有 IP..."
 
 # 电信
@@ -43,7 +46,5 @@ log_info "共 $total 个可达"
     done
 } > "$OUTPUT"
 
-count=$(grep -c "^  - host:" "$OUTPUT")
+count=$(grep -c "^  - host:" "$OUTPUT" || true)
 log_info "完成，生成 $count 个节点 -> $OUTPUT"
-
-rm -f "$TMP"

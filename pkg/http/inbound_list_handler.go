@@ -13,9 +13,9 @@ import (
 )
 
 const inboundListHelp = `GET /api/inbounds
-	列出所有节点的所有 inbound（跨 xray/snell/hysteria/mihomo container）
-	query: target（默认当前节点）
-	返回: [{"container":"xray","name":"tag1","inbound_type":"direct|chain","groups":[...],"remark":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}, ...]`
+	列出目标节点的所有 inbound（跨 xray/mihomo/singbox/snell/hysteria container）
+	query: target — 目标节点名、node_id 或 "all"（默认 "all"）
+	返回: {"node1": [{"container":"xray","name":"tag1","inbound_type":"direct|chain","groups":[...],"remark":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}], ...}`
 
 // InboundListReq is the request payload for GET /api/inbounds and MCP tool list_inbounds.
 type InboundListReq struct {

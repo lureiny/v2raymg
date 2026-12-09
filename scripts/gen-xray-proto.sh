@@ -150,7 +150,7 @@ get_version() {
     fi
 
     if [ -f "$VERSION_FILE" ]; then
-        XRAY_VERSION=$(grep -oP '^\*\*Version:\*\* \K[^<]+' "$VERSION_FILE" | tr -d ' ')
+        XRAY_VERSION=$(grep -oP '^\*\*Version:\*\* \K[^<]+' "$VERSION_FILE" | tr -d ' \r' || true)
         if [ -n "$XRAY_VERSION" ]; then
             log_info "Using version from VERSION.md: $XRAY_VERSION"
             return 0
@@ -226,25 +226,25 @@ generate_go_code() {
         log_info "  Generating: $rel_path"
 
         if [ "$DRY_RUN" = true ]; then
-            log_info "  [DRY RUN] Would execute: protoc ..."
+            log_info "  [DRY RUN] Would execute: protoc --go_out=$PROTO_OUT_DIR ..."
+            generated_count=$((generated_count + 1))
             continue
         fi
 
-        # Run protoc
-        local out_base="$out_dir/${basename}.pb.go"
-
-        # Change to output directory for protoc execution
-        # This ensures generated files are created in the right place
-        (
-            cd "$out_dir" && \
-            protoc $proto_include \
-                --go_out=. \
-                --go_opt=paths=source_relative \
-                --go-grpc_out=. \
-                --go-grpc_opt=paths=source_relative \
-                -I"$PROTO_SRC_DIR" \
-                "$proto_file" 2>&1
-        )
+        # Run protoc from project root with PROTO_OUT_DIR as output root so
+        # paths=source_relative preserves rel_path without double-nesting out_dir.
+        local protoc_output=""
+        if ! protoc_output=$(cd "$PROJECT_ROOT" && protoc $proto_include \
+            --go_out="$PROTO_OUT_DIR" \
+            --go_opt=paths=source_relative \
+            --go-grpc_out="$PROTO_OUT_DIR" \
+            --go-grpc_opt=paths=source_relative \
+            -I"$PROTO_SRC_DIR" \
+            "$proto_file" 2>&1); then
+            failed_files+=("$rel_path")
+            log_warn "  Failed: $rel_path ($protoc_output)"
+            continue
+        fi
 
         # Check if files were generated in the output directory
         if [ -f "$out_dir/${basename}.pb.go" ] || [ -f "$out_dir/${basename}_grpc.pb.go" ]; then
@@ -256,7 +256,7 @@ generate_go_code() {
         fi
     done
 
-    if [ $generated_count -eq 0 ]; then
+    if [ "$DRY_RUN" = false ] && [ $generated_count -eq 0 ]; then
         log_error "No files were generated"
         if [ ${#failed_files[@]} -gt 0 ]; then
             log_error "Failed files: ${failed_files[*]}"
@@ -287,8 +287,8 @@ This file tracks the xray version used for protobuf definitions.
 
 - **Generator:** scripts/gen-xray-proto.sh
 - **Source:** https://github.com/XTLS/Xray-core
-- **Proto Mirror Dir:** $PROTO_SRC_DIR
-- **Generated Output Dir:** $PROTO_OUT_DIR
+- **Proto Mirror Dir:** pkg/xrayapi/internalproto/upstream
+- **Generated Output Dir:** pkg/xrayapi/internalproto/gen
 - **Generated Go Files:** $generated_count
 - **Download Time:** $timestamp
 
@@ -318,7 +318,7 @@ verify_generated_code() {
         return 1
     fi
 
-    local count=$(ls -1 "$PROTO_OUT_DIR"/*.pb.go 2>/dev/null | wc -l)
+    local count=$(find "$PROTO_OUT_DIR" -name "*.pb.go" 2>/dev/null | wc -l)
     if [ "$count" -eq 0 ]; then
         log_error "No .pb.go files found in $PROTO_OUT_DIR"
         return 1
@@ -329,7 +329,7 @@ verify_generated_code() {
     # Try to build
     if [ "$DRY_RUN" = false ]; then
         cd "$PROJECT_ROOT"
-        if go build "$PROTO_OUT_DIR/..." 2>/dev/null; then
+        if go build ./pkg/xrayapi/internalproto/gen/... 2>/dev/null; then
             log_info "Generated code compiles successfully!"
             return 0
         else

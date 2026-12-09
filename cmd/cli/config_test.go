@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,5 +148,30 @@ func TestClearJWTCache(t *testing.T) {
 
 	if tok != "" || exp != 0 {
 		t.Fatalf("expected cache cleared, got token=%q expire=%d", tok, exp)
+	}
+}
+
+func TestLoadConfig_Enforces0600Permissions(t *testing.T) {
+	prevCfg := *globalConfig
+	t.Cleanup(func() { *globalConfig = prevCfg })
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "tools.yaml")
+	if err := os.WriteFile(cfgPath, []byte("host: https://127.0.0.1:8080\ntoken: secret-tok\n"), 0644); err != nil {
+		t.Fatalf("seed config: %v", err)
+	}
+
+	if err := LoadConfig(cfgPath); err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if globalConfig.Host != "https://127.0.0.1:8080" || globalConfig.Token != "secret-tok" {
+		t.Fatalf("unexpected loaded config: %+v", *globalConfig)
+	}
+	info, err := os.Stat(cfgPath)
+	if err != nil {
+		t.Fatalf("stat config: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0600 {
+		t.Fatalf("config file mode = %o, want 0600", got)
 	}
 }

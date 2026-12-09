@@ -87,7 +87,7 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=9 user_tools=3
    - `POST /api/authHysteria2`（Hysteria2 内核鉴权回调）
    - `GET /sub`（聚合订阅文本体量大且含明文节点凭据）
    - `GET /help/*relativePath`（MCP `tools/list` 已内置 Schema 与描述）
-   - `GET /api/metrics`（Prometheus 原文体量大，应改用结构化 `get_node_status`）
+   - `GET /api/metrics`（Prometheus 原文体量大，且仅接受 `X-Token`、不支持 JWT；MCP 应改用结构化 `get_node_status`）
 
 ---
 
@@ -255,7 +255,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `list_containers` | `GET /api/containers` | `ScopeAdmin` | `target?`（默认 `"all"`）、`include_disabled?`（默认 `false`） | 获取目标节点已启用的 container 类型（`nodes`，始终仅含已启用项，如 `xray`/`mihomo`/`singbox`/`hysteria`/`snell`）及能力/状态详情（`details.<node>[]` 含 `type`、`supports_chain`、`enabled`、`state`、`version`、`source`；`include_disabled=true` 时包含已禁用/未加载容器） |
 | `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户分组过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`groups`、`remark`、`chain_ref?`（集群内联动出口拓扑与 `relay_id`）及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
 | `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（`""` 或 `"all"` 查全部；支持 `"hysteria2"`→`"hysteria"`、`"sing-box"`→`"singbox"` 归一化） | 跨全部容器（`xray`/`mihomo`/`singbox`/`snell`/`hysteria` 等）获取统一 `Detail` / `[]Detail` 详细配置（含 `chain_ref?`）；省略 `src_tag` 返回全量数组；传 `src_tag` + `container` 时校验归属并拒绝跨容器误匹配（兼容无 `"container"` 的旧版单对象与数组响应；混合集群部分节点失败含旧版 Code `901` 仅记日志并返回其余节点数据）；MCP 返回自动脱敏所有凭据为 `"[REDACTED]"` |
-| `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息 |
+| `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息（返回 `map[node][]Cert`，含 `domain`、`key_file`、`cert_file`、`expire_time`） |
 | `get_node_groups` | `GET /api/node/:name/groups` | `ScopeAdmin`（集群启用） | `name`（必填） | 获取指定节点所属 group 列表 |
 
 ### 6.2 写操作工具（24 个，需 `end_node.mcp.read_only: false`）
@@ -284,7 +284,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `add_inbound` | `POST /api/inbound` | `ScopeAdmin` | 否 | `bound_raw_string`（必填，Base64 编码的 xray 原生 inbound JSON）、`container?`（仅 `"xray"`）、`target?` |
 | `delete_inbound` | `DELETE /api/inbounds` | `ScopeAdmin` | **是** | `container`（必填：`xray`/`snell`/`hysteria`/`mihomo`/`singbox`，支持 `hysteria2`/`sing-box` 归一化）、`name`（必填，inbound tag）、`force?`（默认 `false`；被活跃上游链式入站引用时需 `force=true` 否则报 409 冲突）、`target?`；删除上游链式入站时同步 best-effort 级联吊销出口 relay |
 | `set_inbound_groups` | `PUT /api/inbounds/groups` | `ScopeAdmin` | 否 | `container`（必填：`xray`/`snell`/`hysteria`/`mihomo`/`singbox`）、`name`（必填，inbound tag）、`groups?`（`[]string`，全量替换 inbound `groups`；非空时覆盖 `node.groups`，传 `[]` 或省略清空并继承 `node.groups`，集群模式下空 `node.groups` 为 Fail-Closed）、`target?`；免重启即时持久化并双向重算 Forward 端口分配/回收 |
-| `fast_add_inbound` | `POST /api/inbound/fast` | `ScopeAdmin` | 否 | 支持 `container`（`xray`/`mihomo`/`singbox`/`hysteria`/`snell`）、`protocol`（`vless`/`vmess`/`trojan`/`ss`/`shadowsocks`/`hysteria2`/`tuic`/`anytls`，后三者仅限 `mihomo` 与 `singbox`）、`transport`、`security`（`tls`/`reality`/`xtls`/`none`）、`port`、`domain`、`self_signed`、`tag`、`target`；链式与隔离字段：`inbound_type?`（`"direct"` 默认 \| `"chain"` 仅 `127.0.0.1` 本地链式入口，需 `ChainCapable` 容器如 `xray`/`mihomo`/`singbox`）、`chain_uri?`（外部上游代理 URI，与 `chain_target` 互斥）、`chain_target?`（集群内出口直连入站 `{node, container, inbound, host_override?}`，`container` 支持 `xray`/`mihomo`/`singbox`/`snell`/`hysteria`，禁止 `"all"`/自环/嵌套，支持 `snell://` 连入 `mihomo` 及 `singbox` v4/v6；自动签发隔离凭据且绝不暴露 `outbound_uri`/`auth_token`，仅返回 `tag` 与 `chain_ref`）、`groups?`（允许访问的用户组 `[]string`，非空覆盖 `node.groups`，空表示继承 `node.groups`）、`remark?`；以及各类 Reality / SS 插件 / Hysteria2 / TUIC / AnyTLS 专用参数 |
+| `fast_add_inbound` | `POST /api/inbound/fast` | `ScopeAdmin` | 否 | 支持 `container`（`xray`/`mihomo`/`singbox`/`hysteria`/`snell`）、`protocol`（`vless`/`vmess`/`trojan`/`ss`/`shadowsocks`/`hysteria2`/`tuic`/`anytls`，后三者仅限 `mihomo` 与 `singbox`）、`transport`、`security`（`tls`/`reality`/`xtls`/`none`）、`port`、`domain`、`self_signed`、`tag`、`target`；链式与隔离字段：`inbound_type?`（`"direct"` 默认 \| `"chain"` 仅 `127.0.0.1` 本地链式入口，需 `ChainCapable` 容器如 `xray`/`mihomo`/`singbox`）、`chain_uri?`（外部上游代理 URI，与 `chain_target` 互斥）、`chain_target?`（集群内出口直连入站 `{node, container, inbound, host_override?}`，`container` 支持 `xray`/`mihomo`/`singbox`/`snell`/`hysteria`，禁止 `"all"`/自环/嵌套，支持 `snell://` 连入 `mihomo` 及 `singbox` v4/v6；自动签发隔离凭据且绝不暴露 `outbound_uri`/`auth_token`，仅返回 `tag` 与 `chain_ref`）、`groups?`（允许访问的用户组 `[]string`，非空覆盖 `node.groups`，空表示继承 `node.groups`）、`remark?`；以及各类 Reality / SS 插件 / Hysteria2 / TUIC / AnyTLS 便捷字段与 `extra_params`（`password`、`cipher`/`method`、`utls_fingerprint`、`cert_file`/`key_file`、`certificate`/`key` 等需放进 `extra_params`） |
 
 #### 证书与集群节点控制（8 个）
 

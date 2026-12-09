@@ -102,11 +102,15 @@ func (s *HttpServer) rotateInboundPortEndpoint() Endpoint[RotateInboundPortReq, 
 			// Extract structured response from the target node.
 			for _, v := range succList {
 				if rsp, ok := v.(*proto.RotateInboundPortRsp); ok && rsp != nil {
-					return RotateInboundPortResp{
+					resp := RotateInboundPortResp{
 						Code: int(rsp.GetCode()),
 						Port: rsp.GetPort(),
 						Msg:  rsp.GetMsg(),
-					}, nil
+					}
+					if rsp.GetCode() != 0 {
+						return resp, NewBusinessErrWithBody(http.StatusOK, int(rsp.GetCode()), rsp.GetMsg(), resp)
+					}
+					return resp, nil
 				}
 			}
 

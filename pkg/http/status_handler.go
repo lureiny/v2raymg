@@ -13,8 +13,8 @@ import (
 
 const statusHelp = `GET /api/status
 	Header: Authorization: Bearer <token> 或 X-Token: <token>
-	query: target — 目标节点名（默认当前节点，"all" 查询所有节点）
-	返回: {"nodes": [{"node_name":"...", "only_gateway":false, "cluster_user_enabled":true, "mem_alloc":..., "mem_sys":..., "mem_heap_inuse":..., "num_goroutine":..., "cpu_percent":..., "net_rx_bytes":..., "net_tx_bytes":..., "tcp_connections":...}], "failed": {"node2": "error msg"}}`
+	query: target — 目标节点名或 node_id（默认 "all"，查询所有节点）
+	返回: {"nodes": [{"node_name":"...", "only_gateway":false, "cluster_user_enabled":true, "mem_total":..., "mem_used":..., "mem_available":..., "num_goroutine":..., "cpu_percent":..., "net_rx_bytes":..., "net_tx_bytes":..., "tcp_connections":..., "net_rx_speed":..., "net_tx_speed":..., "version":"..."}], "failed": {"node2": "error msg"}}`
 
 // StatusReq is the request payload for GET /status (MCP tool: get_node_status).
 type StatusReq struct {

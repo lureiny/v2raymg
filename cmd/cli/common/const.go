@@ -15,8 +15,10 @@ const (
 	Inbounds       = "api/inbounds"
 	InboundsGroups = "api/inbounds/groups"
 
-	User      = "api/user"
-	UserReset = "api/user/reset"
+	User           = "api/user"
+	UserReset      = "api/user/reset"
+	Profile        = "api/profile"
+	ChangePassword = "api/profile/password"
 
 	Update = "api/update"
 
@@ -27,8 +29,7 @@ const (
 	UserBandwidth   = "api/user" // used as base path for /api/user/:name/bandwidth
 	UserClientLimit = "api/user" // used as base path for /api/user/:name/client-limit
 
-	Logout         = "api/logout"
-	ChangePassword = "api/profile/password"
-	Status         = "api/status"
-	TransferCert   = "api/cert/transfer"
+	Logout       = "api/logout"
+	Status       = "api/status"
+	TransferCert = "api/cert/transfer"
 )

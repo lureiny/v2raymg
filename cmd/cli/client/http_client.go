@@ -169,6 +169,7 @@ type FastAddInboundRequest struct {
 	Tag                string
 	Protocol           string
 	Stream             string
+	Transport          string
 	Domain             string
 	IsXtls             bool
 	Port               int
@@ -181,6 +182,9 @@ type FastAddInboundRequest struct {
 	SkipCertVerify  bool
 	SelfSigned      bool
 	SniffingEnabled bool
+	CertFile        string
+	KeyFile         string
+	ExtraParams     map[string]string
 	// Shadowsocks plugin
 	Plugin         string
 	PluginMode     string
@@ -231,7 +235,6 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 		"target":                              req.Target,
 		"tag":                                 req.Tag,
 		"protocol":                            req.Protocol,
-		"stream":                              req.Stream,
 		"domain":                              req.Domain,
 		"is_xtls":                             req.IsXtls,
 		"port":                                req.Port,
@@ -250,6 +253,38 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 		"idle_session_check_interval_seconds": req.IdleSessionCheckIntervalSeconds,
 		"idle_session_timeout_seconds":        req.IdleSessionTimeoutSeconds,
 		"min_idle_session":                    req.MinIdleSession,
+	}
+	if req.Transport != "" {
+		body["transport"] = req.Transport
+	}
+	if req.Stream != "" {
+		body["stream"] = req.Stream
+	}
+	var extraParams map[string]string
+	if len(req.ExtraParams) > 0 {
+		extraParams = make(map[string]string, len(req.ExtraParams)+2)
+		for k, v := range req.ExtraParams {
+			extraParams[k] = v
+		}
+	}
+	if req.CertFile != "" {
+		if extraParams == nil {
+			extraParams = make(map[string]string, 2)
+		}
+		if _, exists := extraParams["cert_file"]; !exists {
+			extraParams["cert_file"] = req.CertFile
+		}
+	}
+	if req.KeyFile != "" {
+		if extraParams == nil {
+			extraParams = make(map[string]string, 2)
+		}
+		if _, exists := extraParams["key_file"]; !exists {
+			extraParams["key_file"] = req.KeyFile
+		}
+	}
+	if len(extraParams) > 0 {
+		body["extra_params"] = extraParams
 	}
 	// Only include string/int fields when non-empty/non-zero to keep request clean.
 	if req.Plugin != "" {
@@ -834,7 +869,7 @@ func Logout(host, token string) (string, error) {
 	return result, err
 }
 
-// Profile returns the current user's profile from GET /api/user.
+// Profile returns the current user's profile from GET /api/profile.
 // The token must be a Bearer JWT; X-Token is rejected by the server.
 func Profile(host, token string) (string, error) {
 	result := ""
@@ -846,7 +881,7 @@ func Profile(host, token string) (string, error) {
 		result = string(d)
 		return nil
 	}
-	reqUrl := fmt.Sprintf("%s/%s", host, common.User)
+	reqUrl := fmt.Sprintf("%s/%s", host, common.Profile)
 	err := DoGetRequest(reqUrl, token, map[string]interface{}{}, getCallBackFunc(cb))
 	return result, err
 }

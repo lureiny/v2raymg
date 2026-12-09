@@ -408,3 +408,224 @@ func TestFastAddInbound_DefaultSecurityByProtocol(t *testing.T) {
 		assert.Equal(t, true, cc.lastParams["self_signed"])
 	})
 }
+
+type fastAddACMESpyCertMgr struct {
+	obtainCalls  []string
+	getInfoCalls []string
+	certInfo     interface{}
+	certFiles    map[string][2]string
+	obtainErr    error
+}
+
+func (m *fastAddACMESpyCertMgr) ObtainNewCert(domain string) error {
+	m.obtainCalls = append(m.obtainCalls, domain)
+	return m.obtainErr
+}
+
+func (m *fastAddACMESpyCertMgr) AddCertificates(string, []byte, []byte) error { return nil }
+
+func (m *fastAddACMESpyCertMgr) GetCertInfo(domain string) interface{} {
+	m.getInfoCalls = append(m.getInfoCalls, domain)
+	return m.certInfo
+}
+
+func (m *fastAddACMESpyCertMgr) DeleteCert(string) error   { return nil }
+func (m *fastAddACMESpyCertMgr) GetAllCert() []*proto.Cert { return nil }
+
+func (m *fastAddACMESpyCertMgr) GetCertFiles(domain string) (string, string, bool) {
+	if pair, ok := m.certFiles[domain]; ok {
+		return pair[0], pair[1], true
+	}
+	return "", "", false
+}
+
+// TestFastAddInbound_ACMESkipGuard verifies D6-10:
+// ACME ObtainNewCert is skipped when extra_params provides self_signed (truthy),
+// explicit cert+key file paths (with aliases), or PEM material / cert_source=pem,
+// while still being called for bare domain + tls/xtls.
+func TestFastAddInbound_ACMESkipGuard(t *testing.T) {
+	const testPEMCert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
+	const testPEMKey = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n"
+
+	skipCases := []struct {
+		name           string
+		security       string
+		extraParams    map[string]string
+		wantCertSource string
+		wantSelfSigned any
+	}{
+		{
+			name:           "self_signed lowercase true with tls",
+			security:       "tls",
+			extraParams:    map[string]string{"self_signed": "true"},
+			wantCertSource: "self_signed",
+			wantSelfSigned: true,
+		},
+		{
+			name:           "self_signed uppercase TRUE with tls",
+			security:       "tls",
+			extraParams:    map[string]string{"self_signed": "TRUE"},
+			wantCertSource: "self_signed",
+			wantSelfSigned: true,
+		},
+		{
+			name:           "self_signed numeric 1 with xtls",
+			security:       "xtls",
+			extraParams:    map[string]string{"self_signed": "1"},
+			wantCertSource: "self_signed",
+			wantSelfSigned: true,
+		},
+		{
+			name:           "explicit cert_file and key_file",
+			security:       "tls",
+			extraParams:    map[string]string{"cert_file": "/etc/ssl/site.crt", "key_file": "/etc/ssl/site.key"},
+			wantCertSource: "file",
+		},
+		{
+			name:           "explicit certificateFile and keyFile aliases",
+			security:       "tls",
+			extraParams:    map[string]string{"certificateFile": "/etc/ssl/alias.crt", "keyFile": "/etc/ssl/alias.key"},
+			wantCertSource: "file",
+		},
+		{
+			name:        "explicit certificateFile and keyFile aliases with xtls",
+			security:    "xtls",
+			extraParams: map[string]string{"certificateFile": "/etc/ssl/alias-xtls.crt", "keyFile": "/etc/ssl/alias-xtls.key"},
+		},
+		{
+			name:           "mixed cert_file and keyFile aliases",
+			security:       "tls",
+			extraParams:    map[string]string{"cert_file": "/etc/ssl/mix.crt", "keyFile": "/etc/ssl/mix.key"},
+			wantCertSource: "file",
+		},
+		{
+			name:           "PEM certificate and key material",
+			security:       "tls",
+			extraParams:    map[string]string{"certificate": testPEMCert, "key": testPEMKey},
+			wantCertSource: "pem",
+		},
+		{
+			name:           "PEM certificate and key with cert_source=PEM",
+			security:       "tls",
+			extraParams:    map[string]string{"cert_source": "PEM", "certificate": testPEMCert, "key": testPEMKey},
+			wantCertSource: "pem",
+		},
+	}
+
+	for _, tc := range skipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cc := &captureContainer{}
+			mgr := container.NewContainerMgr(nil, container.BuildOptions{})
+			mgr.SetForTest(contracts.ContainerXray, cc)
+			spy := &fastAddACMESpyCertMgr{}
+			srv := &EndNodeServer{
+				containerMgr: mgr,
+				certManager:  spy,
+			}
+
+			rsp, err := srv.FastAddInbound(context.Background(), &proto.FastAddInboundReq{
+				InboundBuilderType: proto.BuilderType_VLESSSettingBuilderType,
+				Tag:                "skip-acme-in",
+				Port:               10443,
+				Domain:             "skip.example.com",
+				Security:           tc.security,
+				ExtraParams:        tc.extraParams,
+			})
+			require.NoError(t, err)
+			require.Equal(t, int32(0), rsp.Code, "unexpected RPC failure: %s", rsp.Msg)
+			assert.Empty(t, spy.obtainCalls, "ObtainNewCert must be skipped")
+			assert.Empty(t, spy.getInfoCalls, "GetCertInfo must be skipped")
+			require.NotNil(t, cc.lastParams)
+			if tc.wantCertSource != "" {
+				assert.Equal(t, tc.wantCertSource, cc.lastParams["cert_source"])
+			}
+			assert.NotEmpty(t, cc.lastParams["cert_file"])
+			assert.NotEmpty(t, cc.lastParams["key_file"])
+			assert.Equal(t, "skip.example.com", cc.lastParams["domain"])
+			if tc.wantSelfSigned != nil {
+				assert.Equal(t, tc.wantSelfSigned, cc.lastParams["self_signed"])
+				assert.Equal(t, "skip.example.com", cc.lastParams["server_name"])
+			}
+		})
+	}
+
+	t.Run("cert_source=pem without cert files still skips ACME ObtainNewCert", func(t *testing.T) {
+		cc := &captureContainer{}
+		mgr := container.NewContainerMgr(nil, container.BuildOptions{})
+		mgr.SetForTest(contracts.ContainerXray, cc)
+		spy := &fastAddACMESpyCertMgr{}
+		srv := &EndNodeServer{
+			containerMgr: mgr,
+			certManager:  spy,
+		}
+
+		rsp, err := srv.FastAddInbound(context.Background(), &proto.FastAddInboundReq{
+			InboundBuilderType: proto.BuilderType_VLESSSettingBuilderType,
+			Tag:                "pem-src-only",
+			Port:               10444,
+			Domain:             "pem-only.example.com",
+			Security:           "tls",
+			ExtraParams:        map[string]string{"cert_source": "pem"},
+		})
+		require.NoError(t, err)
+		assert.Empty(t, spy.obtainCalls, "ObtainNewCert must be skipped when cert_source=pem")
+		assert.Equal(t, int32(1020), rsp.Code)
+	})
+
+	callCases := []struct {
+		name        string
+		security    string
+		extraParams map[string]string
+	}{
+		{
+			name:     "bare domain with tls calls ACME",
+			security: "tls",
+		},
+		{
+			name:     "bare domain with xtls calls ACME",
+			security: "xtls",
+		},
+		{
+			name:        "domain with self_signed=false calls ACME",
+			security:    "tls",
+			extraParams: map[string]string{"self_signed": "false"},
+		},
+		{
+			name:        "domain with incomplete cert_file only calls ACME",
+			security:    "tls",
+			extraParams: map[string]string{"cert_file": "/only/cert.pem"},
+		},
+	}
+
+	for _, tc := range callCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cc := &captureContainer{}
+			mgr := container.NewContainerMgr(nil, container.BuildOptions{})
+			mgr.SetForTest(contracts.ContainerXray, cc)
+			spy := &fastAddACMESpyCertMgr{
+				certFiles: map[string][2]string{
+					"acme.example.com": {"/certs/acme.crt", "/certs/acme.key"},
+				},
+			}
+			srv := &EndNodeServer{
+				containerMgr: mgr,
+				certManager:  spy,
+			}
+
+			rsp, err := srv.FastAddInbound(context.Background(), &proto.FastAddInboundReq{
+				InboundBuilderType: proto.BuilderType_VLESSSettingBuilderType,
+				Tag:                "acme-in",
+				Port:               10445,
+				Domain:             "acme.example.com",
+				Security:           tc.security,
+				ExtraParams:        tc.extraParams,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"acme.example.com"}, spy.getInfoCalls)
+			assert.Equal(t, []string{"acme.example.com"}, spy.obtainCalls)
+			if tc.extraParams["cert_file"] == "" {
+				assert.Equal(t, int32(0), rsp.Code, "unexpected error: %s", rsp.Msg)
+			}
+		})
+	}
+}

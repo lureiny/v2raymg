@@ -42,8 +42,8 @@ var (
 
 	streamSuggest = prompt.Suggest{
 		Text:        "stream",
-		Description: "transport layer protocol",
-		Default:     "tcp",
+		Description: "transport layer protocol (default: tcp; leave empty for hysteria2/tuic/anytls)",
+		Default:     "",
 	}
 
 	domainSuggest = prompt.Suggest{
@@ -60,8 +60,8 @@ var (
 
 	securitySuggest = prompt.Suggest{
 		Text:        "security",
-		Description: "security type: tls(default), xtls, reality",
-		Default:     "tls",
+		Description: "security type: tls (default for TLS protocols), xtls, reality, none",
+		Default:     "",
 	}
 
 	realityTargetSuggest = prompt.Suggest{
@@ -109,6 +109,21 @@ var (
 		Text:        "sniffing_enabled",
 		Description: "enable traffic sniffing (xray only)",
 		Default:     false,
+	}
+	certFileSuggest = prompt.Suggest{
+		Text:        "cert_file",
+		Description: "TLS certificate file path on target node",
+		Default:     "",
+	}
+	keyFileSuggest = prompt.Suggest{
+		Text:        "key_file",
+		Description: "TLS private key file path on target node",
+		Default:     "",
+	}
+	extraParamsSuggest = prompt.Suggest{
+		Text:        "extra_params",
+		Description: "optional compact JSON object of extra_params (e.g. {\"password\":\"...\"})",
+		Default:     "",
 	}
 
 	// Shadowsocks plugin
@@ -304,7 +319,7 @@ var (
 	inboundTypeSuggest = prompt.Suggest{
 		Text:        "inbound_type",
 		Description: "inbound mode: direct (default) or chain",
-		Default:     "direct",
+		Default:     "",
 	}
 
 	chainURISuggest = prompt.Suggest{

@@ -718,18 +718,18 @@ func TestDeleteNode_RemovesTheEntryItStillOwns(t *testing.T) {
 // successive calls. Every heartbeat would then report a mismatch and every round
 // would pay a full directory reconcile, forever.
 func TestGetProtoNodesWithFilter_DuplicateNamesAreDeterministic(t *testing.T) {
-	nm := cluster.NewNodeManager()
+	c := &cluster.Cluster{}
+	c.Init()
 	now := time.Now().Unix()
-	for _, c := range []*proto.Node{
+	for _, cl := range []*proto.Node{
 		claim("dup", "id-a", "10.0.0.1", 5000),
 		claim("dup", "id-b", "10.0.0.2", 5000),
 		claim("dup", "id-c", "10.0.0.3", 5000),
 	} {
-		res := nm.ResolveRegistration(c, "tok", now)
+		res := c.NodeManager.ResolveRegistration(cl, "tok", now)
 		res.Node.SetReportHeartBeatTime(now)
 	}
 
-	c := &cluster.Cluster{NodeManager: nm}
 	first := c.GetProtoNodesWithFilter(func(*cluster.Node) bool { return true })
 	firstSum, _ := cluster.ComputeNodesSum(protoValues(first))
 	for i := 0; i < 50; i++ {

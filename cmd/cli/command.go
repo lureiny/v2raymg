@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net"
 	"reflect"
 	"sort"
 	"strconv"
@@ -56,59 +57,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 
 	// --- Inbound ---
 	m.RegisterHandler(fastAddInbound, "FastAddInbound",
-		prompt.WithSuggests([]prompt.Suggest{
-			targetSuggest,
-			tagSuggest,
-			protocolSuggest,
-			streamSuggest,
-			domainSuggest,
-			containerSuggest,
-			securitySuggest,
-			realityTargetSuggest,
-			realityServerNamesSuggest,
-			realityShortIDsSuggest,
-			isXtlsSuggest,
-			portSuggest,
-			// Generic
-			skipCertVerifySuggest,
-			selfSignedSuggest,
-			sniffingEnabledSuggest,
-			// Shadowsocks plugin
-			pluginSuggest,
-			pluginModeSuggest,
-			pluginHostSuggest,
-			pluginPathSuggest,
-			pluginPasswordSuggest,
-			pluginVersionSuggest,
-			pluginTLSSuggest,
-			// Hysteria2
-			obfsSuggest,
-			obfsPasswordSuggest,
-			upSuggest,
-			downSuggest,
-			masqueradeSuggest,
-			ignoreClientBandwidthSuggest,
-			// TUIC
-			congestionControllerSuggest,
-			udpRelayModeSuggest,
-			zeroRTTHandshakeSuggest,
-			heartbeatIntervalSuggest,
-			disableSNISuggest,
-			// AnyTLS
-			paddingSchemeSuggest,
-			idleSessionCheckIntervalSecondsSuggest,
-			idleSessionTimeoutSecondsSuggest,
-			minIdleSessionSuggest,
-			// Chain & inbound group isolation
-			inboundTypeSuggest,
-			chainURISuggest,
-			inboundGroupsSuggest,
-			remarkSuggest,
-			chainNodeSuggest,
-			chainContainerSuggest,
-			chainInboundSuggest,
-			chainHostOverrideSuggest,
-		}),
+		prompt.WithSuggests(fastAddInboundSuggests),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 
@@ -413,6 +362,64 @@ func applyCert(target, domain string) error {
 
 // ---- Inbound ----
 
+var fastAddInboundSuggests = []prompt.Suggest{
+	targetSuggest,
+	tagSuggest,
+	protocolSuggest,
+	streamSuggest,
+	domainSuggest,
+	containerSuggest,
+	securitySuggest,
+	realityTargetSuggest,
+	realityServerNamesSuggest,
+	realityShortIDsSuggest,
+	isXtlsSuggest,
+	portSuggest,
+	// Generic
+	skipCertVerifySuggest,
+	selfSignedSuggest,
+	sniffingEnabledSuggest,
+	// Shadowsocks plugin
+	pluginSuggest,
+	pluginModeSuggest,
+	pluginHostSuggest,
+	pluginPathSuggest,
+	pluginPasswordSuggest,
+	pluginVersionSuggest,
+	pluginTLSSuggest,
+	// Hysteria2
+	obfsSuggest,
+	obfsPasswordSuggest,
+	upSuggest,
+	downSuggest,
+	masqueradeSuggest,
+	ignoreClientBandwidthSuggest,
+	// TUIC
+	congestionControllerSuggest,
+	udpRelayModeSuggest,
+	zeroRTTHandshakeSuggest,
+	heartbeatIntervalSuggest,
+	disableSNISuggest,
+	// AnyTLS
+	paddingSchemeSuggest,
+	idleSessionCheckIntervalSecondsSuggest,
+	idleSessionTimeoutSecondsSuggest,
+	minIdleSessionSuggest,
+	// Chain & inbound group isolation
+	inboundTypeSuggest,
+	chainURISuggest,
+	inboundGroupsSuggest,
+	remarkSuggest,
+	chainNodeSuggest,
+	chainContainerSuggest,
+	chainInboundSuggest,
+	chainHostOverrideSuggest,
+	// Explicit cert & extra params
+	certFileSuggest,
+	keyFileSuggest,
+	extraParamsSuggest,
+}
+
 func fastAddInbound(
 	target, tag, protocol, stream, domain, container, security,
 	realityTarget, realityServerNames, realityShortIDs string,
@@ -435,7 +442,9 @@ func fastAddInbound(
 	idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession int,
 	// Chain & inbound group isolation
 	inboundType, chainURI, inboundGroups, remark,
-	chainNode, chainContainer, chainInbound, chainHostOverride string,
+	chainNode, chainContainer, chainInbound, chainHostOverride,
+	// Explicit cert & extra params
+	certFile, keyFile, extraParamsJSON string,
 ) error {
 	hasChainTarget := strings.TrimSpace(chainNode) != "" ||
 		strings.TrimSpace(chainContainer) != "" ||
@@ -454,14 +463,48 @@ func fastAddInbound(
 		}
 	}
 
+	extraParams, err := parseExtraParamsJSON(extraParamsJSON)
+	if err != nil {
+		return err
+	}
+	cf := strings.TrimSpace(certFile)
+	kf := strings.TrimSpace(keyFile)
+	if (cf != "") != (kf != "") {
+		return fmt.Errorf("cert_file and key_file must both be provided")
+	}
+	if cf != "" && kf != "" {
+		if extraParams == nil {
+			extraParams = make(map[string]string, 2)
+		}
+		if _, exists := extraParams["cert_file"]; !exists {
+			extraParams["cert_file"] = cf
+		}
+		if _, exists := extraParams["key_file"]; !exists {
+			extraParams["key_file"] = kf
+		}
+	}
+
+	hasExplicitCert := hasFastAddExplicitCert(cf, kf, extraParams)
+	isSelfSigned := selfSigned || isTruthyFlag(extraParams["self_signed"])
+	secLower := strings.ToLower(strings.TrimSpace(security))
+	protoLower := strings.ToLower(strings.TrimSpace(protocol))
+	needsTLS := secLower == "tls" || secLower == "xtls" ||
+		(secLower == "" && !isXtls && protoLower != "shadowsocks" && protoLower != "ss" && protoLower != "socks5" && protoLower != "http" && protoLower != "snell")
+
 	node := getNode(target)
-	if domain == "" && node != nil {
-		domain = node.GetHost()
+	if domain == "" && needsTLS && !isSelfSigned && !hasExplicitCert && node != nil {
+		if host := strings.TrimSpace(node.GetHost()); host != "" && net.ParseIP(host) == nil {
+			domain = host
+		}
 	}
 	isChain := strings.EqualFold(strings.TrimSpace(inboundType), "chain") || strings.TrimSpace(chainURI) != "" || hasChainTarget
 	if tag == "" && !isChain {
+		protoPrefix := protoLower
+		if protoPrefix == "" {
+			protoPrefix = "vless"
+		}
 		h := sha256.Sum256([]byte(fmt.Sprintf("%d", time.Now().UnixNano())))
-		tag = fmt.Sprintf("%s-%s", protocol, hex.EncodeToString(h[:])[:8])
+		tag = fmt.Sprintf("%s-%s", protoPrefix, hex.EncodeToString(h[:])[:8])
 	}
 	if port == 0 {
 		rand.Seed(time.Now().UnixNano())
@@ -489,6 +532,9 @@ func fastAddInbound(
 		SkipCertVerify:                  skipCertVerify,
 		SelfSigned:                      selfSigned,
 		SniffingEnabled:                 sniffingEnabled,
+		CertFile:                        cf,
+		KeyFile:                         kf,
+		ExtraParams:                     extraParams,
 		Plugin:                          plugin,
 		PluginMode:                      pluginMode,
 		PluginHost:                      pluginHost,
@@ -522,6 +568,50 @@ func fastAddInbound(
 	}
 	fmt.Println(result)
 	return nil
+}
+
+func parseExtraParamsJSON(raw string) (map[string]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	var rawMap map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &rawMap); err != nil {
+		return nil, fmt.Errorf("invalid extra_params JSON: %w", err)
+	}
+	if rawMap == nil {
+		return nil, fmt.Errorf("extra_params must be a JSON object")
+	}
+	out := make(map[string]string, len(rawMap))
+	for k, v := range rawMap {
+		if v == nil {
+			return nil, fmt.Errorf("extra_params[%q] cannot be null", k)
+		}
+		switch tv := v.(type) {
+		case string:
+			out[k] = tv
+		default:
+			out[k] = fmt.Sprintf("%v", tv)
+		}
+	}
+	return out, nil
+}
+
+func hasFastAddExplicitCert(certFile, keyFile string, extra map[string]string) bool {
+	if certFile != "" || keyFile != "" {
+		return true
+	}
+	for _, k := range []string{"cert_file", "certificateFile", "key_file", "keyFile", "certificate", "key"} {
+		if strings.TrimSpace(extra[k]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isTruthyFlag(v string) bool {
+	trimmed := strings.TrimSpace(v)
+	return strings.EqualFold(trimmed, "true") || trimmed == "1"
 }
 
 func addInbound(target, boundRawString string) error {
@@ -950,15 +1040,76 @@ func logout() error {
 	return nil
 }
 
-// profile prints the current user's profile information.
+type profileInbound struct {
+	Node      string `json:"node"`
+	Tag       string `json:"tag"`
+	Container string `json:"container"`
+	Port      int32  `json:"port"`
+}
+
+type profileEntry struct {
+	Name                string           `json:"name"`
+	ExpireTime          int64            `json:"expire_time"`
+	Downlink            int64            `json:"downlink"`
+	Uplink              int64            `json:"uplink"`
+	Role                string           `json:"role"`
+	AuthToken           string           `json:"auth_token"`
+	TrafficLimit        int64            `json:"traffic_limit"`
+	TrafficUsedUplink   int64            `json:"traffic_used_uplink"`
+	TrafficUsedDownlink int64            `json:"traffic_used_downlink"`
+	Inbounds            []profileInbound `json:"inbounds"`
+}
+
+// profile prints the current user's profile information from GET /api/profile.
 // Requires JWT auth; X-Token is not accepted by the server.
 func profile() error {
 	result, err := client.Profile(getHost(), getAuthToken())
 	if err != nil {
 		return err
 	}
-	fmt.Println(result)
+	var data map[string][]profileEntry
+	if err := json.Unmarshal([]byte(result), &data); err != nil || len(data) == 0 {
+		fmt.Println(result)
+		return nil
+	}
+	nodeNames := make([]string, 0, len(data))
+	for nodeName := range data {
+		nodeNames = append(nodeNames, nodeName)
+	}
+	sort.Strings(nodeNames)
+	for _, nodeName := range nodeNames {
+		fmt.Printf("=== %s ===\n", nodeName)
+		for _, e := range data[nodeName] {
+			expireStr := "never"
+			if e.ExpireTime > 0 {
+				expireStr = time.Unix(e.ExpireTime, 0).Format("2006-01-02 15:04:05")
+			}
+			fmt.Printf("  %-16s role=%-8s expire=%s\n", e.Name, e.Role, expireStr)
+			fmt.Printf("    auth_token=%s\n", e.AuthToken)
+			fmt.Printf("    traffic   up=%s down=%s limit=%s\n",
+				formatBytes(nonNegUint64(e.Uplink)),
+				formatBytes(nonNegUint64(e.Downlink)),
+				formatTrafficLimit(e.TrafficLimit))
+			for _, ib := range e.Inbounds {
+				fmt.Printf("    inbound   [%s] %s port=%d\n", ib.Container, ib.Tag, ib.Port)
+			}
+		}
+	}
 	return nil
+}
+
+func nonNegUint64(v int64) uint64 {
+	if v <= 0 {
+		return 0
+	}
+	return uint64(v)
+}
+
+func formatTrafficLimit(limit int64) string {
+	if limit <= 0 {
+		return "unlimited"
+	}
+	return formatBytes(uint64(limit))
 }
 
 // ---- Status ----

@@ -50,11 +50,11 @@ v2raymg server --conf config.yaml
 v2raymg cli --conf .v2raymg-tools.yaml
 ```
 
-The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `SetInboundGroups`, chain/group options), certificate, and statistics management with auto-completion.
+The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `DeleteInboundByName -tag`, `SetInboundGroups`, chain/group options), certificate, and statistics management with auto-completion.
 
 ## HTTP API
 
-Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not require authentication. All other `/api/*` and `/mcp` routes require JWT (`Authorization: Bearer <token>`) or `X-Token` header. See [`docs/http-api-reference.md`](docs/http-api-reference.md) for the complete request/response specification.
+Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not require authentication. `/api/metrics` requires the static admin `X-Token` header only (Bearer JWT is rejected). All other `/api/*` and `/mcp` routes require JWT (`Authorization: Bearer <token>`) or `X-Token` header. See [`docs/http-api-reference.md`](docs/http-api-reference.md) for the complete request/response specification.
 
 ### Public (No Auth)
 
@@ -128,7 +128,7 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 | Method | Path | Description |
 |--------|------|-------------|
 | POST | `/api/update` | Update proxy binary version |
-| GET | `/api/metrics` | Prometheus metrics endpoint (when `enable_prometheus: true`) |
+| GET | `/api/metrics` | Prometheus metrics endpoint (when `enable_prometheus: true`; `X-Token` only, rejects JWT) |
 | POST/GET/DELETE | `/mcp` | Embedded stateless MCP server (when `end_node.mcp.enabled: true`) |
 
 ## Embedded MCP Server

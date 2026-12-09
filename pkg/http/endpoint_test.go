@@ -457,6 +457,8 @@ func TestEndpointHandlerFunc_ErrorsAndCaller(t *testing.T) {
 				return echoResp{}, NewBusinessErr(http.StatusOK, 300, "no available node")
 			case "biz404":
 				return echoResp{}, NewBusinessErr(http.StatusOK, 404, "node not found")
+			case "bizbody":
+				return echoResp{}, NewBusinessErrWithBody(http.StatusOK, 301, "partial", map[string]any{"code": 301, "msg": "partial", "extra": "ok"})
 			case "plain":
 				return echoResp{}, errors.New("unexpected failure")
 			default:
@@ -511,6 +513,7 @@ func TestEndpointHandlerFunc_ErrorsAndCaller(t *testing.T) {
 		{"ep400", http.StatusBadRequest, 400, "bad input"},
 		{"biz300", http.StatusOK, 300, "no available node"},
 		{"biz404", http.StatusOK, 404, "node not found"},
+		{"bizbody", http.StatusOK, 301, "partial"},
 		{"plain", http.StatusInternalServerError, 500, "unexpected failure"},
 	} {
 		w := httptest.NewRecorder()
@@ -521,14 +524,18 @@ func TestEndpointHandlerFunc_ErrorsAndCaller(t *testing.T) {
 			t.Fatalf("mode=%s: expected HTTP %d, got %d body=%s", tc.mode, tc.wantStatus, w.Code, w.Body.String())
 		}
 		var body struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
+			Code  int    `json:"code"`
+			Msg   string `json:"msg"`
+			Extra string `json:"extra"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("mode=%s: unmarshal body: %v", tc.mode, err)
 		}
 		if body.Code != tc.wantCode || body.Msg != tc.wantMsg {
 			t.Fatalf("mode=%s: expected {code:%d msg:%q}, got %+v", tc.mode, tc.wantCode, tc.wantMsg, body)
+		}
+		if tc.mode == "bizbody" && body.Extra != "ok" {
+			t.Fatalf("mode=%s: expected custom body extra='ok', got %+v", tc.mode, body)
 		}
 	}
 }

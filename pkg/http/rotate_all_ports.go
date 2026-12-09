@@ -94,11 +94,15 @@ func (s *HttpServer) rotateAllPortsEndpoint() Endpoint[RotateAllPortsReq, Rotate
 			// code=300: full failure.
 			for _, v := range succList {
 				if rsp, ok := v.(*proto.RotateAllPortsRsp); ok && rsp != nil {
-					return RotateAllPortsResp{
+					resp := RotateAllPortsResp{
 						Code:  int(rsp.GetCode()),
 						Ports: rsp.GetPorts(),
 						Msg:   rsp.GetMsg(),
-					}, nil
+					}
+					if rsp.GetCode() != 0 {
+						return resp, NewBusinessErrWithBody(http.StatusOK, int(rsp.GetCode()), rsp.GetMsg(), resp)
+					}
+					return resp, nil
 				}
 			}
 

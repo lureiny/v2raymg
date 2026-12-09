@@ -52,10 +52,14 @@ func callerFromGin(c *gin.Context) Caller {
 // EndpointError carries both an HTTP status code and a JSON business code so
 // HTTP callers keep legacy response semantics (including HTTP 200 with
 // code=300/404) while MCP callers uniformly observe an error with IsError=true.
+// Body, when non-nil, is serialized verbatim for HTTP callers and as the MCP
+// error text payload (with IsError=true) so structured fields such as partial
+// rotation ports are preserved.
 type EndpointError struct {
 	HTTPStatus int
 	Code       int
 	Msg        string
+	Body       any
 }
 
 func (e *EndpointError) Error() string {
@@ -81,6 +85,17 @@ func NewBusinessErr(httpStatus, code int, msg string) *EndpointError {
 		HTTPStatus: httpStatus,
 		Code:       code,
 		Msg:        msg,
+	}
+}
+
+// NewBusinessErrWithBody constructs an EndpointError that carries a custom
+// structured response payload alongside the HTTP status and business error code.
+func NewBusinessErrWithBody(httpStatus, code int, msg string, body any) *EndpointError {
+	return &EndpointError{
+		HTTPStatus: httpStatus,
+		Code:       code,
+		Msg:        msg,
+		Body:       body,
 	}
 }
 
@@ -364,6 +379,10 @@ func writeEndpointError(c *gin.Context, err error) {
 		httpStatus := epErr.HTTPStatus
 		if httpStatus == 0 {
 			httpStatus = http.StatusInternalServerError
+		}
+		if epErr.Body != nil {
+			c.JSON(httpStatus, epErr.Body)
+			return
 		}
 		code := epErr.Code
 		if code == 0 {

@@ -292,9 +292,7 @@ func TestQA_ProvisionAndDeleteInbound_ConcurrentLockStress(t *testing.T) {
 // container aliases (" HYSTERIA2 ", " XRAY ") normalize consistently across
 // ProvisionChainRelay, FastAddInbound, DeleteInboundByName, and ListInbound.
 func TestQA_RPC_ContainerNormalization(t *testing.T) {
-	savedLocal := *localNode
-	localNode.Node = proto.Node{Name: "exit-b", NodeId: "id-b"}
-	t.Cleanup(func() { *localNode = savedLocal })
+	pinLocalNodeFields(t, "exit-b", "", 0, "id-b", localNode.Token)
 
 	srv, _, _, cm, _ := newRelayServerTestEnv(t, 30400, 30430)
 	hy := newQAThreadSafeRelayContainer(contracts.ContainerHysteria, 30445)

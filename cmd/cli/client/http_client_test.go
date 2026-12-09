@@ -174,7 +174,7 @@ func TestProfile_SendsGETWithBearerToken(t *testing.T) {
 		captured.path = r.URL.Path
 		captured.auth = r.Header.Get("Authorization")
 		w.WriteHeader(200)
-		w.Write([]byte(`{"username":"alice","role":"normal"}`))
+		w.Write([]byte(`{"node-a":[{"name":"alice","role":"normal","auth_token":"tok-1","traffic_limit":1024,"traffic_used_uplink":10,"traffic_used_downlink":20,"inbounds":[{"node":"node-a","tag":"vless-tcp","container":"xray","port":443}]}]}`))
 	}))
 	defer srv.Close()
 
@@ -186,14 +186,14 @@ func TestProfile_SendsGETWithBearerToken(t *testing.T) {
 	if captured.method != "GET" {
 		t.Fatalf("expected GET, got %s", captured.method)
 	}
-	if captured.path != "/api/user" {
-		t.Fatalf("expected /api/user, got %s", captured.path)
+	if captured.path != "/api/profile" {
+		t.Fatalf("expected /api/profile, got %s", captured.path)
 	}
 	if captured.auth != "Bearer testjwt" {
 		t.Fatalf("expected Authorization header, got %q", captured.auth)
 	}
-	if result == "" {
-		t.Fatal("expected non-empty result")
+	if !strings.Contains(result, `"vless-tcp"`) {
+		t.Fatalf("expected profile JSON body, got %q", result)
 	}
 }
 
@@ -741,5 +741,62 @@ func TestChainRelayHTTPClientPayloads(t *testing.T) {
 	}
 	if lastBody["force"] != true || lastBody["container"] != "snell" || lastBody["name"] != "snell-direct" {
 		t.Fatalf("expected force=true in DeleteInboundByName body, got %+v", lastBody)
+	}
+}
+
+func TestFastAddInbound_OmitsEmptyDefaultsAndSendsCertExtraParams(t *testing.T) {
+	var lastBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&lastBody)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok"}`))
+	}))
+	defer srv.Close()
+
+	// Empty Stream/InboundType/Transport are omitted; hysteria2/tuic never get forced stream="tcp".
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{
+		Container:  "mihomo",
+		Protocol:   "hysteria2",
+		SelfSigned: true,
+	}); err != nil {
+		t.Fatalf("FastAddInbound hysteria2: %v", err)
+	}
+	for _, k := range []string{"stream", "transport", "inbound_type", "extra_params"} {
+		if _, exists := lastBody[k]; exists {
+			t.Fatalf("expected %q omitted when empty, got %+v", k, lastBody)
+		}
+	}
+	if lastBody["self_signed"] != true {
+		t.Fatalf("expected self_signed=true, got %+v", lastBody["self_signed"])
+	}
+
+	// CertFile/KeyFile and ExtraParams merge cleanly without mutating caller map.
+	callerExtra := map[string]string{"password": "pw", "utls_fingerprint": "chrome"}
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{
+		Container:   "xray",
+		Protocol:    "trojan",
+		Transport:   "grpc",
+		CertFile:    "/etc/ssl/cert.pem",
+		KeyFile:     "/etc/ssl/key.pem",
+		ExtraParams: callerExtra,
+	}); err != nil {
+		t.Fatalf("FastAddInbound explicit cert + extra_params: %v", err)
+	}
+	if lastBody["transport"] != "grpc" {
+		t.Fatalf("expected transport=grpc, got %v", lastBody["transport"])
+	}
+	wantExtra := map[string]any{
+		"password":         "pw",
+		"utls_fingerprint": "chrome",
+		"cert_file":        "/etc/ssl/cert.pem",
+		"key_file":         "/etc/ssl/key.pem",
+	}
+	if !reflect.DeepEqual(lastBody["extra_params"], wantExtra) {
+		t.Fatalf("unexpected extra_params: %+v, want %+v", lastBody["extra_params"], wantExtra)
+	}
+	if len(callerExtra) != 2 {
+		t.Fatalf("caller ExtraParams mutated: %+v", callerExtra)
 	}
 }

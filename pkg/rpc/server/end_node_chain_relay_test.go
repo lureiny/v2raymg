@@ -116,9 +116,7 @@ func TestMethodRspMap_ContainsChainRelayMethods(t *testing.T) {
 }
 
 func TestProvisionAndRevokeChainRelay_RPC(t *testing.T) {
-	savedLocal := *localNode
-	localNode.Node = proto.Node{Name: "exit-b", NodeId: "node-id-b"}
-	t.Cleanup(func() { *localNode = savedLocal })
+	pinLocalNodeFields(t, "exit-b", "", 0, "node-id-b", localNode.Token)
 
 	srv, crm, fm, cm, _ := newRelayServerTestEnv(t, 29100, 29130)
 
@@ -317,10 +315,7 @@ func TestFastAddInbound_And_ListInbound_ChainRef(t *testing.T) {
 }
 
 func TestDeleteInboundByName_ConflictForceAndCascadeRevoke(t *testing.T) {
-	savedLocal := *localNode
-	localNode.Node = proto.Node{Name: "entry-a", NodeId: "id-a"}
-	localNode.Token = "local-token"
-	t.Cleanup(func() { *localNode = savedLocal })
+	pinLocalNodeFields(t, "entry-a", "", 0, "id-a", "local-token")
 
 	// 1. Conflict (602) and force=true cleanup on exit node
 	t.Run("referenced inbound returns 602 unless force=true", func(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/params"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/params/protocolparams"
 	"github.com/lureiny/v2raymg/pkg/rpc/client"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 	"github.com/lureiny/v2raymg/pkg/store"
@@ -405,10 +406,17 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		return fastAddInboundRsp, nil
 	}
 
-	// Cert acquisition: only when domain is provided AND security actually needs a cert (tls/xtls).
+	// Cert acquisition: only when domain is provided AND security actually needs a cert (tls/xtls),
+	// unless caller already supplied self_signed, explicit cert+key file paths, or PEM cert material.
 	// Reality, none, and other security types don't use domain certs.
 	domain := fastAddInboundReq.GetDomain()
-	if domain != "" && (security == "tls" || security == "xtls") {
+	extraParams := fastAddInboundReq.GetExtraParams()
+	if domain != "" && (security == "tls" || security == "xtls") && !shouldSkipFastAddACME(extraParams) {
+		if s.certManager == nil {
+			fastAddInboundRsp.Code = 1022
+			fastAddInboundRsp.Msg = "certManager not initialized"
+			return fastAddInboundRsp, nil
+		}
 		if cert := s.certManager.GetCertInfo(domain); cert == nil {
 			if err := s.certManager.ObtainNewCert(domain); err != nil {
 				fastAddInboundRsp.Code = 1022
@@ -444,10 +452,10 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 
 	// Merge extra_params: pass through all transport/security/sniffing params to Executor.
 	// String values are passed as-is; special keys are converted to appropriate types.
-	for k, v := range fastAddInboundReq.GetExtraParams() {
+	for k, v := range extraParams {
 		switch k {
 		case "sniffing_enabled", "sniffing_route_only", "tls_reject_unknown_sni", "self_signed", "skip_cert_verify":
-			reqParams[k] = v == "true"
+			reqParams[k] = isExtraBoolTrue(v)
 		case "ocsp_stapling":
 			var n int
 			fmt.Sscanf(v, "%d", &n)
@@ -511,10 +519,28 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		if p, ok := c.(interface{ CertScratchDir() string }); ok {
 			scratchDir = p.CertScratchDir()
 		}
+		// When caller explicitly asks for self_signed while also specifying domain
+		// (e.g. for SNI), temporarily hide domain from FillDefaults so it falls
+		// through to self-signed generation instead of failing domain cert lookup.
+		hideDomainForSelfSigned := (security == "tls" || security == "xtls") &&
+			domain != "" &&
+			isExtraBoolTrue(extraParams[protocolparams.KeySelfSigned]) &&
+			!hasExplicitCertFiles(extraParams) &&
+			!hasExplicitPEMCert(extraParams)
+		if hideDomainForSelfSigned {
+			if strings.TrimSpace(stringMapParam(reqParams, protocolparams.KeyServerName)) == "" &&
+				strings.TrimSpace(stringMapParam(reqParams, protocolparams.KeySNI)) == "" {
+				reqParams[protocolparams.KeyServerName] = domain
+			}
+			delete(reqParams, protocolparams.KeyDomain)
+		}
 		if err := params.FillDefaults(reqParams, protocol, newCertMgrAdapter(s.certManager), scratchDir); err != nil {
 			addErrCode = 1020
 			addErrMsg = err.Error()
 			return err
+		}
+		if hideDomainForSelfSigned {
+			reqParams[protocolparams.KeyDomain] = domain
 		}
 
 		if err := c.FastAddInbound(tag, reqParams); err != nil {
@@ -553,6 +579,54 @@ func resolveFastAddSecurity(protocol, explicitSecurity string, isXtls bool) stri
 	default:
 		return "tls"
 	}
+}
+
+// shouldSkipFastAddACME reports whether FastAddInbound already has a caller-supplied
+// certificate source in extra_params and should skip ACME ObtainNewCert for domain.
+func shouldSkipFastAddACME(extra map[string]string) bool {
+	if len(extra) == 0 {
+		return false
+	}
+	if isExtraBoolTrue(extra[protocolparams.KeySelfSigned]) {
+		return true
+	}
+	if hasExplicitCertFiles(extra) {
+		return true
+	}
+	if hasExplicitPEMCert(extra) || strings.EqualFold(strings.TrimSpace(extra[protocolparams.KeyCertSource]), "pem") {
+		return true
+	}
+	return false
+}
+
+func isExtraBoolTrue(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "true", "1", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasExplicitCertFiles(extra map[string]string) bool {
+	hasCert := strings.TrimSpace(extra[protocolparams.KeyCertFile]) != "" ||
+		strings.TrimSpace(extra[protocolparams.KeyCertificateFile]) != ""
+	hasKey := strings.TrimSpace(extra[protocolparams.KeyKeyFile]) != "" ||
+		strings.TrimSpace(extra[protocolparams.KeyKeyFileAlias]) != ""
+	return hasCert && hasKey
+}
+
+func hasExplicitPEMCert(extra map[string]string) bool {
+	hasStdPEM := strings.TrimSpace(extra[protocolparams.KeyCertificatePEM]) != "" &&
+		strings.TrimSpace(extra[protocolparams.KeyKeyPEM]) != ""
+	hasAliasPEM := strings.TrimSpace(extra["cert_pem"]) != "" &&
+		strings.TrimSpace(extra["key_pem"]) != ""
+	return hasStdPEM || hasAliasPEM
+}
+
+func stringMapParam(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
 }
 
 // certMgrAdapter turns the RPC layer's CertManager interface into the

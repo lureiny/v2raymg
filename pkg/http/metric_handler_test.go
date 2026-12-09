@@ -203,3 +203,48 @@ func TestMetricHandler_ConcurrentScrapesIsolated(t *testing.T) {
 		t.Error(e)
 	}
 }
+
+func TestMetricHandler_HelpAndAuth(t *testing.T) {
+	node := startFakeMetricNode(t, "node-a", "alice", 0)
+	s := newTestHttpServer(nil)
+	s.token = "admin-secret"
+	s.localNode = &cluster.LocalNode{Node: proto.Node{Name: "local", NodeId: "id-local"}}
+	s.clusterNodes = &metricTestClusterNodes{nodes: []*cluster.Node{node}, token: metricTestClusterToken}
+	s.registerOn(s.RestfulServer, &HelpHandler{}, http.MethodGet)
+	RegisterPrometheus(s)
+
+	// 1. /help/api/metrics reflects X-Token-only auth (rejects JWT) and default target="all".
+	wHelp := httptest.NewRecorder()
+	s.RestfulServer.ServeHTTP(wHelp, httptest.NewRequest(http.MethodGet, "/help/api/metrics", nil))
+	if wHelp.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /help/api/metrics, got %d", wHelp.Code)
+	}
+	helpText := wHelp.Body.String()
+	if helpText != (&MetricHandler{}).help() {
+		t.Fatalf("help mismatch: got %q, want %q", helpText, (&MetricHandler{}).help())
+	}
+	if !strings.Contains(helpText, "X-Token") || !strings.Contains(helpText, "不接受 JWT") || !strings.Contains(helpText, `"all"`) {
+		t.Fatalf("MetricHandler help text missing expected auth/default target info: %q", helpText)
+	}
+	if strings.Contains(helpText, "X-Token 或 JWT") {
+		t.Fatalf("MetricHandler help text still contains stale JWT claim: %q", helpText)
+	}
+
+	// 2. JWT auth is rejected with 401 on /api/metrics, whereas X-Token succeeds.
+	adminJWT := makeJWT(t, s, "boss", "admin")
+	jwtReq := httptest.NewRequest(http.MethodGet, "/api/metrics", nil)
+	jwtReq.Header.Set("Authorization", "Bearer "+adminJWT)
+	wJWT := httptest.NewRecorder()
+	s.RestfulServer.ServeHTTP(wJWT, jwtReq)
+	if wJWT.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for JWT on /api/metrics, got %d body=%s", wJWT.Code, wJWT.Body.String())
+	}
+
+	tokReq := httptest.NewRequest(http.MethodGet, "/api/metrics", nil)
+	tokReq.Header.Set("X-Token", s.token)
+	wTok := httptest.NewRecorder()
+	s.RestfulServer.ServeHTTP(wTok, tokReq)
+	if wTok.Code != http.StatusOK {
+		t.Fatalf("expected 200 for X-Token on /api/metrics, got %d body=%s", wTok.Code, wTok.Body.String())
+	}
+}

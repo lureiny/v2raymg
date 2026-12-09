@@ -226,11 +226,14 @@ func TestInboundListEndpoint_HTTP(t *testing.T) {
 			t.Fatalf("expected only node-b, got %+v", single)
 		}
 
-		// Verify /help/inbounds matches legacy help text exactly.
+		// Verify /help/inbounds matches legacy help text and reflects default target="all" + node map shape.
 		wHelp := httptest.NewRecorder()
 		s.RestfulServer.ServeHTTP(wHelp, httptest.NewRequest(http.MethodGet, "/help/inbounds", nil))
 		if wHelp.Code != http.StatusOK || wHelp.Body.String() != (&InboundListHandler{}).help() {
 			t.Fatalf("unexpected /help/inbounds: code=%d body=%q", wHelp.Code, wHelp.Body.String())
+		}
+		if strings.Contains(wHelp.Body.String(), "默认当前节点") || !strings.Contains(wHelp.Body.String(), `默认 "all"`) || !strings.Contains(wHelp.Body.String(), `{"node1":`) {
+			t.Fatalf("stale /help/inbounds text: %q", wHelp.Body.String())
 		}
 	})
 
@@ -510,11 +513,14 @@ func TestCertsListEndpoint_HTTP(t *testing.T) {
 			t.Fatalf("unexpected node-b certs: %+v", certs["node-b"])
 		}
 
-		// Verify /help/getCerts matches legacy help text exactly.
+		// Verify /help/getCerts matches legacy help text and reflects default target="all" + node map shape.
 		wHelp := httptest.NewRecorder()
 		s.RestfulServer.ServeHTTP(wHelp, httptest.NewRequest(http.MethodGet, "/help/getCerts", nil))
 		if wHelp.Code != http.StatusOK || wHelp.Body.String() != (&GetCertsHandler{}).help() {
 			t.Fatalf("unexpected /help/getCerts: code=%d body=%q", wHelp.Code, wHelp.Body.String())
+		}
+		if !strings.Contains(wHelp.Body.String(), `默认 "all"`) || !strings.Contains(wHelp.Body.String(), `{"node1":`) {
+			t.Fatalf("stale /help/getCerts text: %q", wHelp.Body.String())
 		}
 	})
 

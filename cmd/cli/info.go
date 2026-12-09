@@ -32,6 +32,8 @@ func updateLocalNodeList() {
 }
 
 func getNode(nodeName string) *cluster.Node {
+	nodeMutex.Lock()
+	defer nodeMutex.Unlock()
 	return localNodeList[nodeName]
 }
 

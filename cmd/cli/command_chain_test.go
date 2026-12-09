@@ -125,6 +125,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 		"", 0, 0, 0,
 		"", "", "vip", "via exit-b",
 		"exit-b", "snell", "snell-direct", "relay.example.com",
+		"", "", "",
 	); err != nil {
 		t.Fatalf("fastAddInbound with chain_target: %v", err)
 	}
@@ -156,6 +157,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 		"", 0, 0, 0,
 		"chain", "socks5://1.2.3.4:1080", "", "",
 		"exit-b", "snell", "snell-direct", "",
+		"", "", "",
 	)
 	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 		t.Fatalf("expected mutually exclusive error when mixing chain_uri and chain_target flags, got %v", err)
@@ -242,6 +244,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 			paddingSchemeSuggest, idleSessionCheckIntervalSecondsSuggest, idleSessionTimeoutSecondsSuggest, minIdleSessionSuggest,
 			inboundTypeSuggest, chainURISuggest, inboundGroupsSuggest, remarkSuggest,
 			chainNodeSuggest, chainContainerSuggest, chainInboundSuggest, chainHostOverrideSuggest,
+			certFileSuggest, keyFileSuggest, extraParamsSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)

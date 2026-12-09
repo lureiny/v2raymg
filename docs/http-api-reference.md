@@ -50,7 +50,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 值 | 行为 |
 |----|------|
-| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/containers`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
+| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/containers`、`GET /api/getCerts`、`GET /api/status`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
 | `all` | 所有可用节点 |
 | 节点名 / `node_id` | 指定节点 |
 
@@ -104,7 +104,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | **其他** |
 | POST | `/api/update` | Admin | 更新代理二进制版本 |
 | POST | `/api/authHysteria2` | Public | Hysteria2 认证回调（含统一分组校验及 `ChainRelay` 专属令牌认证） |
-| GET | `/api/metrics` | User/Admin | Prometheus 监控指标（需开启 `enable_prometheus`） |
+| GET | `/api/metrics` | Admin (仅 X-Token) | Prometheus 监控指标（需开启 `enable_prometheus`；不支持 JWT） |
 | GET | `/help/*relativePath` | Public | API 帮助信息 |
 | POST/GET/DELETE | `/mcp` | User/Admin | 内嵌无状态 MCP Server（需开启 `end_node.mcp.enabled`） |
 
@@ -695,7 +695,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `inbound` | string | **是** | 出口节点目标 `direct` 入站 tag（如 `xray`/`mihomo` 自建直连入站，或 Mode A 固定 tag `snell-default` / `hysteria-default`）；禁止指向 `chain` 入站（嵌套返回 `400`） |
 | `host_override` | string | 否 | 覆盖写入入口节点 `outbound_uri` 的出口连接主机/域名（例如反代/中转入口域名；省略时按出口节点 `proxy_host` → `s.Host` 顺序回退） |
 
-> **CLI 对应命令**：交互式 CLI 中可使用 `FastAddInbound ... -chain_node <node|id> -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]`（不可与 `-chain_uri` 混用）。
+> **CLI 对应命令**：交互式 CLI 中可使用 `FastAddInbound ... -chain_node <node|id> -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]`（不可与 `-chain_uri` 混用；`-inbound_type` 与 `-stream` 默认留空由服务端按链式/协议自动识别，支持 `-self_signed` 或 `-cert_file <path> -key_file <path>` 及 `-extra_params '<compact-json>'`）。
 
 **集群内联动创建示例（入口节点 `node-entry` `mihomo` → 出口节点 `node-exit` `xray` 直连入站）:**
 ```json
@@ -796,6 +796,9 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `udp` | "true"/"false" | Shadowsocks UDP 开关，默认 `true` |
 | `utls_fingerprint` | string | Reality 客户端 fingerprint，如 `chrome` |
 | `skip_cert_verify` | "true"/"false" | 订阅侧跳过证书校验提示 |
+| `cert_file` / `certificateFile` | string | TLS 证书文件路径（需与 `key_file`/`keyFile` 成对提供；提供后跳过 ACME 申请） |
+| `key_file` / `keyFile` | string | TLS 私钥文件路径（需与 `cert_file`/`certificateFile` 成对提供） |
+| `certificate` / `key` | string | 内联 PEM 证书与私钥内容（成对提供时跳过 ACME 申请） |
 
 **Shadowsocks 插件便捷字段**（`mihomo` / `singbox` container 接入）:
 
@@ -961,12 +964,14 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "protocol": "trojan",
   "transport": "grpc",
   "security": "reality",
-  "password": "optional-password",
   "grpc_service_name": "TrojanTunnel",
   "reality_target": "www.microsoft.com:443",
   "reality_server_names": ["www.microsoft.com"],
   "reality_short_ids": ["aabbccddeeff0011"],
-  "utls_fingerprint": "chrome"
+  "extra_params": {
+    "password": "optional-password",
+    "utls_fingerprint": "chrome"
+  }
 }
 ```
 
@@ -979,7 +984,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "port": 8388
 }
 ```
-> 不传 `cipher` / `password` 时，`FillDefaults` 会自动设置 `2022-blake3-aes-256-gcm` cipher 并生成对应的 base64(32 bytes) 密码。
+> 不传 `extra_params.cipher` / `extra_params.password` 时，`FillDefaults` 会自动设置 `2022-blake3-aes-256-gcm` cipher 并生成对应的 base64(32 bytes) 密码。
 
 **示例 - Shadowsocks+obfs:**
 ```json
@@ -988,11 +993,13 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "protocol": "shadowsocks",
   "container": "mihomo",
   "port": 8389,
-  "cipher": "aes-256-gcm",
-  "password": "your-password",
   "plugin": "obfs",
   "plugin_mode": "http",
-  "plugin_host": "cdn.example.com"
+  "plugin_host": "cdn.example.com",
+  "extra_params": {
+    "cipher": "aes-256-gcm",
+    "password": "your-password"
+  }
 }
 ```
 
@@ -1003,12 +1010,14 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "protocol": "shadowsocks",
   "container": "mihomo",
   "port": 8390,
-  "cipher": "aes-256-gcm",
-  "password": "your-password",
   "plugin": "shadow-tls",
   "plugin_host": "www.microsoft.com",
   "plugin_password": "stls-pw",
-  "plugin_version": "3"
+  "plugin_version": "3",
+  "extra_params": {
+    "cipher": "aes-256-gcm",
+    "password": "your-password"
+  }
 }
 ```
 
@@ -1141,7 +1150,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 - `500`：目标容器或入站不存在等执行失败
 - `502`：`"no available node"`
 - 注：删除上游 `chain` 入站仅吊销下游对应 `ChainRelay`，**保持出口节点原有直连入站与直连用户继续可用**；出口节点暂时离线时仍返回 `200` 并记录警告日志（不阻断上游本地删除）。
-- **CLI 对应命令**：`DeleteInboundByName -target <node|all> -container <type> -name <tag> [-force]`。
+- **CLI 对应命令**：`DeleteInboundByName -target <node|all> -container <type> -tag <tag> [-force]`。
 
 ---
 
@@ -1149,14 +1158,22 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### GET /api/getCerts - 列出证书
 
-**Query:** `?target=节点名`
+**Query:** `?target=节点名`（省略或为空时默认 `"all"`）
 
 **Response (200):**
 ```json
 {
-  "节点名": ["domain1.com", "domain2.com"]
+  "节点名": [
+    {
+      "domain": "domain1.com",
+      "key_file": "/path/to/domain1.com.key",
+      "cert_file": "/path/to/domain1.com.crt",
+      "expire_time": "2027-01-01T00:00:00Z"
+    }
+  ]
 }
 ```
+> 每个节点返回 `Cert` 对象数组，字段为 `domain`、`key_file`、`cert_file`、`expire_time`（RFC3339 格式）。
 
 ---
 
@@ -1347,7 +1364,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### GET /api/status - 获取节点状态
 
-**Query:** `?target=节点名`
+**Query:** `?target=节点名`（省略或为空时默认 `"all"`）
 
 **Response (200):**
 ```json
@@ -1587,9 +1604,9 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 仅在配置启用 `enable_prometheus: true` 时注册，返回 Prometheus 文本格式指标（聚合流量、ping 检测与节点系统指标）。
 
-**Query:** `?target=节点名`（可选；不填则聚合所有可用节点）
+**Query:** `?target=节点名`（可选；不填或为空默认聚合所有可用节点 `"all"`）
 
-**认证:** 需要 `X-Token` 或 `Authorization: Bearer <jwt>`（v2.10 起移除了空 token 绕过，启动日志会在首次自动生成 `http_token` 时打印一次）。
+**认证:** **仅支持管理员静态令牌 `X-Token: <end_node.http_token>`**（不走 `AuthMiddleware`，**不支持 `Authorization: Bearer <jwt>`**，仅携带 JWT 会被拒绝并返回 `401`；v2.10 起移除了空 token 绕过，启动日志会在首次自动生成 `http_token` 时打印一次）。
 
 ---
 

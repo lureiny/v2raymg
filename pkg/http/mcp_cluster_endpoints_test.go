@@ -509,6 +509,19 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 				t.Fatalf("%s: help mismatch: registered=%q legacy=%q", ch.key, registered.help(), ch.legacy.help())
 			}
 		}
+
+		// Status help must reflect default target="all" and actual NodeStatusItem field names.
+		sHelp := s.handlersMap["GET /status"].help()
+		for _, want := range []string{`默认 "all"`, "mem_total", "mem_used", "mem_available", "net_rx_speed", "net_tx_speed", "version"} {
+			if !strings.Contains(sHelp, want) {
+				t.Errorf("GET /status help missing %q: %q", want, sHelp)
+			}
+		}
+		for _, stale := range []string{"默认当前节点", "mem_alloc", "mem_sys", "mem_heap_inuse"} {
+			if strings.Contains(sHelp, stale) {
+				t.Errorf("GET /status help still contains stale text %q: %q", stale, sHelp)
+			}
+		}
 	})
 }
 

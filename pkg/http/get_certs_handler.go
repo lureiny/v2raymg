@@ -9,11 +9,11 @@ import (
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 )
 
-const certsListHelp = `/api/getCerts
+const certsListHelp = `GET /api/getCerts
 	获取证书列表
 	/api/getCerts?target={target}
-	target: 目标节点
-	`
+	target: 目标节点名、node_id 或 "all"（默认 "all"）
+	返回: {"node1": [{"domain":"example.com","expire_time":"..."}], ...}`
 
 // GetCertsReq is the request payload for GET /api/getCerts and MCP tool list_certs.
 type GetCertsReq struct {
