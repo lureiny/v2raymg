@@ -4,6 +4,19 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-09 — v2.14.2 `/api/profile` 过滤无入站节点
+
+本次小版本优化 `GET /api/profile`（及共用的普通用户视图 `GET /api/user` 与 MCP `get_profile`）的节点返回策略：若某个节点上已不存在当前用户的任何可用 inbound，响应结果中直接省略该节点，避免客户端消费无效空节点条目，同时保留底层 `EndNodeServer.GetProfile` RPC 对 `/sub` 跨节点累计流量统计的支持。
+
+### Highlights
+
+- **HTTP / MCP Profile 过滤无入站节点**（`pkg/http/user_handler.go`）：`execUserProfile` 在拼装按节点分组的返回 map 时，增加 `len(rsp.GetInbounds()) == 0` 跳过逻辑（全部目标节点均无可用 inbound 时返回 `{}`）；共用该逻辑的 `GET /api/profile`、普通用户视角 `GET /api/user` 及 MCP `get_profile` 均自动生效。
+- **保留底层 RPC 与订阅聚合语义**：`EndNodeServer.GetProfile` RPC 行为保持不变，确保 `SubHandler` 的 `Subscription-Userinfo` 响应头仍可跨全部节点累加历史上传/下载流量。
+- **测试与文档**（`pkg/http/mcp_users_endpoints_test.go`、`docs/http-api-reference.md`、`docs/mcp-guide.md`）：更新测试夹具并新增 `TestProfile_OmitsNodesWithoutInbounds`，覆盖多节点过滤、指定空节点 `?target=` 与全空场景，并同步更新 HTTP API / MCP 文档说明。
+
+### ⚠️ 升级注意
+- **响应条目变化**：升级后若用户在某节点上没有任何可用入站（例如入站已删除或不再匹配用户所属 `group`），`GET /api/profile`、普通用户 `GET /api/user` 与 MCP `get_profile` 返回的 JSON map 中将不再包含该节点 key；调用方按节点 key 遍历时无需再兼容 `inbounds: null` 的空节点条目。
+
 ## 2026-12-08 — v2.14.1 默认开启网络质量探测并支持运行期动态启停
 
 本次小版本移除外层总开关 `end_node.enable_ping_check`，使网络质量探测（ICMP / TCP Ping）在默认配置下开箱即用，同时将 `PUT /api/pingCheck` 真正打通为可重复使用的运行期动态启停能力，并修复了高频启停与配置重载时的并发竞态及死锁风险。
