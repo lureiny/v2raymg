@@ -466,6 +466,7 @@ message GetCertsReq {
 message GetCertsRsp {
     int32 code = 1;
     repeated Cert certs = 2;
+    string msg = 3;
 }
 
 message DeleteCertReq {

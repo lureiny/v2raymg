@@ -90,7 +90,6 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 | PUT | `/api/user/:name/role` | Set user role |
 | PUT | `/api/user/:name/bandwidth` | Set user bandwidth limit |
 | PUT | `/api/user/:name/client-limit` | Set user client limit |
-| POST | `/api/copyUserBetweenNodes` | Copy users between nodes |
 
 ### Admin — Inbound Management
 
@@ -136,7 +135,7 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 
 v2raymg includes an embedded **Stateless Streamable HTTP MCP server** mounted at `/mcp` on the HTTP management server (disabled by default via `end_node.mcp.enabled: false`, and read-only by default via `end_node.mcp.read_only: true`). It shares the same `Endpoint` execution functions, authentication (`X-Token` / `Bearer JWT`), and role isolation as the HTTP API, while automatically redacting `auth_token` fields (`list_users`/`get_profile`/`reset_auth_token`), secret/key/seed/password fields in `get_inbound` (`SanitizeDetailJSONForMCP`), and `chain_uri` secrets in `list_inbounds`.
 
-See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 34-tool reference, and developer extension instructions.
+See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 33-tool reference, and developer extension instructions.
 
 ## Configuration
 

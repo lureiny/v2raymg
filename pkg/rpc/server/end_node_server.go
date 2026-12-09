@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -191,25 +192,30 @@ func newEmptyRsp(fullMethod string) (interface{}, error) {
 
 func (s *EndNodeServer) authRemoteNode(req interface{}, fullMethod string) (bool, interface{}, *proto.Node) {
 	reqValue := reflect.ValueOf(req)
-	nodeAuthInfo := reqValue.Elem().FieldByName("NodeAuthInfo").Elem().Interface().(proto.NodeAuthInfo)
-	if fullMethod[methodPrefixLen:] == "RegisterNode" {
-		return true, nil, nodeAuthInfo.Node
+	var nodeAuthInfo *proto.NodeAuthInfo
+	if reqValue.Kind() == reflect.Ptr && !reqValue.IsNil() {
+		if f := reqValue.Elem().FieldByName("NodeAuthInfo"); f.IsValid() && !f.IsNil() {
+			nodeAuthInfo, _ = f.Interface().(*proto.NodeAuthInfo)
+		}
 	}
-	node := &cluster.Node{Node: nodeAuthInfo.Node}
-	node.SetInToken(nodeAuthInfo.Token)
+	if fullMethod[methodPrefixLen:] == "RegisterNode" {
+		return true, nil, nodeAuthInfo.GetNode()
+	}
+	node := &cluster.Node{Node: nodeAuthInfo.GetNode()}
+	node.SetInToken(nodeAuthInfo.GetToken())
 	if err := s.clusterState.AuthRemoteNode(&node); err != nil && localNode.Token != node.GetInToken() {
 		errMsg := fmt.Sprintf("auth err > %v", err)
 		log.Error("auth remote node failed",
 			"err", errMsg,
-			"src_host", node.Host, "src_port", node.Port,
-			"src_name", node.Name, "api", fullMethod[methodPrefixLen:],
+			"src_host", nodeAuthInfo.GetNode().GetHost(), "src_port", nodeAuthInfo.GetNode().GetPort(),
+			"src_name", nodeAuthInfo.GetNode().GetName(), "api", fullMethod[methodPrefixLen:],
 		)
 		// Build a private response instance (not the shared prototype) before
 		// reflect-writing Code/Msg, so concurrent auth failures don't clobber
 		// each other's error message (finding #3).
 		rspValue := reflect.New(reflect.TypeOf(methodRspMap[fullMethod[methodPrefixLen:]]).Elem())
 		rspValue.Elem().FieldByName("Code").SetInt(400)
-		rspValue.Elem().FieldByName("Msg").SetString(errMsg)
+		setStringFieldIfPresent(rspValue.Elem(), "Msg", errMsg)
 		// Stamp our identity on the rejection too, where the response type carries
 		// it. A caller holding a stale entry for this address is exactly the caller
 		// most likely to be rejected here, and the rejection is its only chance to
@@ -217,9 +223,9 @@ func (s *EndNodeServer) authRemoteNode(req interface{}, fullMethod string) (bool
 		// in never runs.
 		setStringFieldIfPresent(rspValue.Elem(), "ResponderNodeId", localNode.Node.GetNodeId())
 		setStringFieldIfPresent(rspValue.Elem(), "ResponderName", s.Name)
-		return false, rspValue.Interface(), nodeAuthInfo.Node
+		return false, rspValue.Interface(), nodeAuthInfo.GetNode()
 	}
-	return true, nil, nodeAuthInfo.Node
+	return true, nil, nodeAuthInfo.GetNode()
 }
 
 // setStringFieldIfPresent sets a string field by name when the struct has one,
@@ -259,7 +265,7 @@ func (s *EndNodeServer) unaryServerInterceptor() grpc.UnaryServerInterceptor {
 		startPoint := time.Now().UnixMilli()
 		rsp, err := hander(ctx, req)
 		log.Debug("rpc call",
-			"src_host", node.Host, "src_port", node.Port, "src_name", node.Name,
+			"src_host", node.GetHost(), "src_port", node.GetPort(), "src_name", node.GetName(),
 			"api", info.FullMethod[methodPrefixLen:],
 			"delay_ms", time.Now().UnixMilli()-startPoint,
 		)
@@ -415,9 +421,10 @@ func (s *EndNodeServer) Listen() (net.Listener, error) {
 		log.Info("rpc server disabled: address not configured", "host", s.Host, "port", s.Port)
 		return nil, nil
 	}
-	lis, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.Host, s.Port))
+	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	lis, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("rpc listen %s:%d: %w", s.Host, s.Port, err)
+		return nil, fmt.Errorf("rpc listen %s: %w", addr, err)
 	}
 	return lis, nil
 }

@@ -255,9 +255,10 @@ func TestInboundListEndpoint_HTTP(t *testing.T) {
 		}
 	})
 
-	t.Run("unregistered remote node yields empty array []", func(t *testing.T) {
+	t.Run("unregistered remote node returns 500 and mixed target=all returns 200", func(t *testing.T) {
 		// Node is valid (fresh CreateTime) so GetTargetNodes returns it,
-		// but RegisteredRemote() is false (empty outToken), so succList and failedList are empty.
+		// but RegisteredRemote() is false (empty outToken), so ReqToMultiEndNodeServer
+		// records it in failedList with "node not registered with cluster yet".
 		unregNode := &cluster.Node{
 			Node:       &proto.Node{Name: "node-unreg", Host: "127.0.0.1", Port: 19999, NodeId: "id-u"},
 			CreateTime: time.Now().Unix(),
@@ -268,11 +269,33 @@ func TestInboundListEndpoint_HTTP(t *testing.T) {
 
 		w := httptest.NewRecorder()
 		s.RestfulServer.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/inbounds", nil))
-		if w.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d body=%s", w.Code, w.Body.String())
 		}
-		if strings.TrimSpace(w.Body.String()) != "[]" {
-			t.Fatalf("expected empty JSON array '[]', got %q", w.Body.String())
+		if !strings.Contains(w.Body.String(), "node not registered with cluster yet") {
+			t.Fatalf("expected body to mention 'node not registered with cluster yet', got %s", w.Body.String())
+		}
+
+		// Mixed registered + unregistered with target=all still returns 200 with the registered node's data.
+		stubA := &stubEndNodeRPCServer{
+			listInboundFn: func(ctx context.Context, req *proto.ListInboundReq) (*proto.ListInboundRsp, error) {
+				return &proto.ListInboundRsp{
+					Code:     0,
+					Inbounds: []*proto.InboundInfo{{Container: "xray", Name: "vless-ok"}},
+				}, nil
+			},
+		}
+		regNode := startTestEndNode(t, "node-a", "id-a", clusterToken, stubA)
+		sMix := newInboundsTestServer(t, clusterToken, regNode, unregNode)
+		registerEndpoint(sMix, sMix.RestfulServer.Group("/api"), sMix.inboundListEndpoint())
+
+		wMix := httptest.NewRecorder()
+		sMix.RestfulServer.ServeHTTP(wMix, httptest.NewRequest(http.MethodGet, "/api/inbounds?target=all", nil))
+		if wMix.Code != http.StatusOK {
+			t.Fatalf("expected 200 on mixed target=all, got %d body=%s", wMix.Code, wMix.Body.String())
+		}
+		if !strings.Contains(wMix.Body.String(), "vless-ok") {
+			t.Fatalf("expected registered node data in body, got %s", wMix.Body.String())
 		}
 	})
 }
@@ -386,28 +409,40 @@ func TestInboundGetEndpoint_HTTP(t *testing.T) {
 			t.Fatalf("expected 'inbound not found' in body, got %s", w.Body.String())
 		}
 
-		// Unregistered remote node -> empty succList & failedList -> legacy {"code":0,"msg":"ok"}.
+		// Unregistered remote node only -> failedList has "node not registered with cluster yet" -> 500.
 		unregNode := &cluster.Node{
 			Node:       &proto.Node{Name: "node-unreg", Host: "127.0.0.1", Port: 19999, NodeId: "id-u"},
 			CreateTime: time.Now().Unix(),
 		}
-		sEmpty := newInboundsTestServer(t, clusterToken, unregNode)
-		registerEndpoint(sEmpty, sEmpty.RestfulServer.Group("/api"), sEmpty.inboundGetEndpoint())
+		sUnreg := newInboundsTestServer(t, clusterToken, unregNode)
+		registerEndpoint(sUnreg, sUnreg.RestfulServer.Group("/api"), sUnreg.inboundGetEndpoint())
 
 		w2 := httptest.NewRecorder()
-		sEmpty.RestfulServer.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/api/inbound", nil))
-		if w2.Code != http.StatusOK {
-			t.Fatalf("expected 200, got %d body=%s", w2.Code, w2.Body.String())
+		sUnreg.RestfulServer.ServeHTTP(w2, httptest.NewRequest(http.MethodGet, "/api/inbound", nil))
+		if w2.Code != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d body=%s", w2.Code, w2.Body.String())
 		}
-		var okResp struct {
-			Code int    `json:"code"`
-			Msg  string `json:"msg"`
+		if !strings.Contains(w2.Body.String(), "node not registered with cluster yet") {
+			t.Fatalf("expected 'node not registered with cluster yet' in body, got %s", w2.Body.String())
 		}
-		if err := json.Unmarshal(w2.Body.Bytes(), &okResp); err != nil {
-			t.Fatalf("unmarshal ok resp: %v", err)
+
+		// Mixed registered + unregistered with target=all still returns 200 with registered node's payload.
+		stubOK := &stubEndNodeRPCServer{
+			getInboundFn: func(ctx context.Context, req *proto.GetInboundReq) (*proto.GetInboundRsp, error) {
+				return &proto.GetInboundRsp{Code: 0, Data: `[{"container":"xray","tag":"ok-in"}]`}, nil
+			},
 		}
-		if okResp.Code != 0 || okResp.Msg != "ok" {
-			t.Fatalf("expected {code:0 msg:'ok'}, got %+v", okResp)
+		regNode := startTestEndNode(t, "node-a", "id-a", clusterToken, stubOK)
+		sMix := newInboundsTestServer(t, clusterToken, regNode, unregNode)
+		registerEndpoint(sMix, sMix.RestfulServer.Group("/api"), sMix.inboundGetEndpoint())
+
+		w3 := httptest.NewRecorder()
+		sMix.RestfulServer.ServeHTTP(w3, httptest.NewRequest(http.MethodGet, "/api/inbound?target=all", nil))
+		if w3.Code != http.StatusOK {
+			t.Fatalf("expected 200 on mixed target=all, got %d body=%s", w3.Code, w3.Body.String())
+		}
+		if !strings.Contains(w3.Body.String(), "ok-in") {
+			t.Fatalf("expected registered node payload in body, got %s", w3.Body.String())
 		}
 	})
 }

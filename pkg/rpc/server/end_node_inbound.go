@@ -24,19 +24,6 @@ import (
 	"github.com/lureiny/v2raymg/pkg/store"
 )
 
-// getXrayRuntimeAPI gets the xray container's RuntimeAPI.
-func (s *EndNodeServer) getXrayRuntimeAPI() (container.RuntimeAPI, error) {
-	c, ok := s.containerMgr.Get(contracts.ContainerXray)
-	if !ok {
-		return nil, fmt.Errorf("xray container not found")
-	}
-	rapi, ok := c.(container.RuntimeAPI)
-	if !ok {
-		return nil, fmt.Errorf("xray container does not implement RuntimeAPI")
-	}
-	return rapi, nil
-}
-
 // getXrayContainer gets the xray Container.
 func (s *EndNodeServer) getXrayContainer() (container.Container, error) {
 	c, ok := s.containerMgr.Get(contracts.ContainerXray)
@@ -71,9 +58,8 @@ func (s *EndNodeServer) getContainerByType(containerType string) (container.Cont
 
 func (s *EndNodeServer) AddInbound(ctx context.Context, inboundOpReq *proto.InboundOpReq) (*proto.InboundOpRsp, error) {
 	inboundOpRsp := &proto.InboundOpRsp{Code: 0}
-	rapi, err := s.getXrayRuntimeAPI()
-	if err != nil {
-		errMsg := fmt.Sprintf("get xray runtime api err > %v", err)
+	if s == nil || s.containerMgr == nil {
+		errMsg := "get xray runtime api err > container manager not initialized"
 		log.Error("add inbound failed", "err", errMsg)
 		inboundOpRsp.Code = 600
 		inboundOpRsp.Msg = errMsg
@@ -101,21 +87,39 @@ func (s *EndNodeServer) AddInbound(ctx context.Context, inboundOpReq *proto.Inbo
 	s.inboundOpMu.Lock()
 	defer s.inboundOpMu.Unlock()
 
-	if nativeHeader.Tag != "" {
-		if existingCT, exists := s.inboundTagExistsAnywhere(nativeHeader.Tag); exists {
-			errMsg := fmt.Sprintf("inbound tag %q already exists in container %s", nativeHeader.Tag, existingCT)
-			log.Error("add inbound failed", "err", errMsg)
-			inboundOpRsp.Msg = errMsg
-			inboundOpRsp.Code = 601
-			return inboundOpRsp, nil
+	var (
+		errCode int32
+		errMsg  string
+	)
+	err := s.containerMgr.WithContainer(contracts.ContainerXray, func(c container.Container) error {
+		rapi, ok := c.(container.RuntimeAPI)
+		if !ok {
+			errCode = 600
+			errMsg = "get xray runtime api err > xray container does not implement RuntimeAPI"
+			return fmt.Errorf("%s", errMsg)
 		}
-	}
-	err = rapi.AddInboundNative(inboundJSON)
+		if nativeHeader.Tag != "" {
+			if existingCT, exists := s.inboundTagExistsAnywhere(nativeHeader.Tag); exists {
+				errCode = 601
+				errMsg = fmt.Sprintf("inbound tag %q already exists in container %s", nativeHeader.Tag, existingCT)
+				return fmt.Errorf("%s", errMsg)
+			}
+		}
+		if addErr := rapi.AddInboundNative(inboundJSON); addErr != nil {
+			errCode = 601
+			errMsg = fmt.Sprintf("add inbound err > %v", addErr)
+			return addErr
+		}
+		return nil
+	})
 	if err != nil {
-		errMsg := fmt.Sprintf("add inbound err > %v", err)
+		if errCode == 0 {
+			errCode = 600
+			errMsg = fmt.Sprintf("get xray runtime api err > %v", err)
+		}
 		log.Error("add inbound failed", "err", errMsg, "inbound_info", inboundOpReq.GetInboundInfo())
+		inboundOpRsp.Code = errCode
 		inboundOpRsp.Msg = errMsg
-		inboundOpRsp.Code = 601
 		return inboundOpRsp, nil
 	}
 	return inboundOpRsp, nil

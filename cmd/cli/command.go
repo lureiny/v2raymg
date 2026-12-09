@@ -184,14 +184,6 @@ func InitPromptAndRegister() *prompt.Prompt {
 	)
 
 	// --- User ---
-	m.RegisterHandler(copyUserBetweenNodes, "CopyUserBetweenNodes",
-		prompt.WithSuggests([]prompt.Suggest{
-			srcNodeSuggest,
-			dstNodeSuggest,
-		}),
-		prompt.WithGetSuggestMethod(GetSuggest),
-	)
-
 	m.RegisterHandler(listUser, "ListUser",
 		prompt.WithSuggests([]prompt.Suggest{
 			getSuggestWithTemplate(targetSuggest, WihtDefault("all")),
@@ -726,15 +718,6 @@ func setContainerEnabled(target, containerType, enabledRaw, configJSON string) e
 }
 
 // ---- User ----
-
-func copyUserBetweenNodes(srcNode, dstNode string) error {
-	result, err := client.CopyUserBetweenNodes(getHost(), getAuthToken(), srcNode, dstNode)
-	if err != nil {
-		return err
-	}
-	fmt.Println(result)
-	return nil
-}
 
 func addUser(target, userName, password string, expire, ttl int,
 	role, group string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int) error {

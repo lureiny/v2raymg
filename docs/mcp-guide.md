@@ -11,7 +11,7 @@ v2raymg 在现有 HTTP 管理服务中内嵌了符合 **Model Context Protocol (
   - `POST /mcp`：处理标准 MCP JSON-RPC 2.0 请求（`initialize`、`tools/list`、`tools/call` 等）并返回 JSON 响应。
   - `GET /mcp`：无状态模式下按 MCP 规范返回 `405 Method Not Allowed`。
   - `DELETE /mcp`：无状态模式下按 MCP 规范返回 `204 No Content`。
-- **同源执行（Single Source of Truth）**：全部 34 个业务接口均基于 `pkg/http/endpoint.go` 的 `Endpoint[Req, Resp]` 实现，HTTP 与 MCP 直接调用同一个 `Execute` 函数，鉴权、默认值、参数校验与多节点 gRPC 扇出行为完全一致。
+- **同源执行（Single Source of Truth）**：全部 33 个业务接口均基于 `pkg/http/endpoint.go` 的 `Endpoint[Req, Resp]` 实现，HTTP 与 MCP 直接调用同一个 `Execute` 函数，鉴权、默认值、参数校验与多节点 gRPC 扇出行为完全一致。
 
 ---
 
@@ -62,7 +62,7 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=9 user_tools=3
 |---|---|---|---|
 | `false`（默认） | 任意 | `/mcp` 返回 `404` | `/mcp` 返回 `404` |
 | `true` | `true`（默认） | **9 个**只读工具（关闭集群同步时为 **8 个**，不含 `get_node_groups`） | **3 个**只读工具：`get_node_status`、`list_users`、`get_profile` |
-| `true` | `false` | **34 个**工具（9 只读 + 25 写；关闭集群同步时为 **32 个**；10 个高危写工具带 `DestructiveHint: true`） | **7 个**工具：3 只读 + `rotate_inbound_port`、`rotate_all_ports`、`change_password`、`reset_auth_token` |
+| `true` | `false` | **33 个**工具（9 只读 + 24 写；关闭集群同步时为 **31 个**；10 个高危写工具带 `DestructiveHint: true`） | **7 个**工具：3 只读 + `rotate_inbound_port`、`rotate_all_ports`、`change_password`、`reset_auth_token` |
 
 > **注意**：`get_profile`、`change_password`、`reset_auth_token` 需要用户身份上下文。若使用 `X-Token`（无用户名）调用这三个工具，会返回 `isError: true`（`"JWT required"`）；管理员查看或维护他人账户请改用 `list_users`、`update_user`、`reset_user`、`rotate_inbound_port`（传 `username`）等工具。
 
@@ -233,13 +233,13 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 
 ---
 
-## 6. 全量 MCP 工具参考（34 个）
+## 6. 全量 MCP 工具参考（33 个）
 
 ### 通用调用约定
 
 - **`target` 默认值差异（重要）**：
   - **只读工具**不传 `target` 时默认 `"all"`（扇出查询全部可用节点）；可传入指定节点名或 `node_id`。
-  - **写操作工具**不传 `target` 时默认仅作用于**当前直连节点**（`CopyUserBetweenNodes` 使用 `src_node` / `dst_node`，群组管理使用必填 `name`）；如需广播全集群，请显式传 `"target": "all"`。
+  - **写操作工具**不传 `target` 时默认仅作用于**当前直连节点**（群组管理使用必填 `name`）；如需广播全集群，请显式传 `"target": "all"`。
 - **返回与错误格式**：
   - 调用成功时，`result.content[0].text` 为序列化后的 JSON 字符串。
   - 任何校验失败、无节点可用、权限不足或业务错误，均会返回 MCP `isError: true`（包含兼容旧 HTTP 语义返回 `HTTP 200 + code=300/404` 的错误路径）。
@@ -258,7 +258,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息 |
 | `get_node_groups` | `GET /api/node/:name/groups` | `ScopeAdmin`（集群启用） | `name`（必填） | 获取指定节点所属 group 列表 |
 
-### 6.2 写操作工具（25 个，需 `end_node.mcp.read_only: false`）
+### 6.2 写操作工具（24 个，需 `end_node.mcp.read_only: false`）
 
 #### 用户与自助管理（12 个）
 
@@ -286,7 +286,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `set_inbound_groups` | `PUT /api/inbounds/groups` | `ScopeAdmin` | 否 | `container`（必填：`xray`/`snell`/`hysteria`/`mihomo`/`singbox`）、`name`（必填，inbound tag）、`groups?`（`[]string`，全量替换 inbound `groups`；非空时覆盖 `node.groups`，传 `[]` 或省略清空并继承 `node.groups`，集群模式下空 `node.groups` 为 Fail-Closed）、`target?`；免重启即时持久化并双向重算 Forward 端口分配/回收 |
 | `fast_add_inbound` | `POST /api/inbound/fast` | `ScopeAdmin` | 否 | 支持 `container`（`xray`/`mihomo`/`singbox`/`hysteria`/`snell`）、`protocol`（`vless`/`vmess`/`trojan`/`ss`/`shadowsocks`/`hysteria2`/`tuic`/`anytls`，后三者仅限 `mihomo` 与 `singbox`）、`transport`、`security`（`tls`/`reality`/`xtls`/`none`）、`port`、`domain`、`self_signed`、`tag`、`target`；链式与隔离字段：`inbound_type?`（`"direct"` 默认 \| `"chain"` 仅 `127.0.0.1` 本地链式入口，需 `ChainCapable` 容器如 `xray`/`mihomo`/`singbox`）、`chain_uri?`（外部上游代理 URI，与 `chain_target` 互斥）、`chain_target?`（集群内出口直连入站 `{node, container, inbound, host_override?}`，`container` 支持 `xray`/`mihomo`/`singbox`/`snell`/`hysteria`，禁止 `"all"`/自环/嵌套，支持 `snell://` 连入 `mihomo` 及 `singbox` v4/v6；自动签发隔离凭据且绝不暴露 `outbound_uri`/`auth_token`，仅返回 `tag` 与 `chain_ref`）、`groups?`（允许访问的用户组 `[]string`，非空覆盖 `node.groups`，空表示继承 `node.groups`）、`remark?`；以及各类 Reality / SS 插件 / Hysteria2 / TUIC / AnyTLS 专用参数 |
 
-#### 证书与集群节点控制（9 个）
+#### 证书与集群节点控制（8 个）
 
 | MCP 工具名 | 对应 HTTP 路由 | 权限 | Destructive | 关键参数与说明 |
 |---|---|---|---|---|
@@ -297,7 +297,6 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `set_node_groups` | `PUT /api/node/:name/groups` | `ScopeAdmin`（集群启用） | 否 | `name`（必填）、`groups`（必填 `[]string`）；替换节点所属 groups |
 | `set_gateway` | `PUT /api/gateway` | `ScopeAdmin` | 否 | `enable_gateway_model`（必填 `bool`）、`target?`；切换 `only_gateway` 运行状态 |
 | `set_ping_check` | `PUT /api/pingCheck` | `ScopeAdmin` | 否 | `enable_ping_check`（必填 `bool`）、`target?`；启停节点 Ping 探测 |
-| `copy_user_between_nodes` | `POST /api/copyUserBetweenNodes` | `ScopeAdmin` | 否 | `src_node?`、`dst_node?`（不可相同）；将源节点用户复制到目标节点 |
 | `update_node_binary` | `POST /api/update` | `ScopeAdmin` | **是** | `version_tag?`（默认 `"latest"`）、`target?`；下载更新代理内核二进制并触发重启，高危操作 |
 
 ---

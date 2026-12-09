@@ -15,9 +15,8 @@ const (
 	Inbounds       = "api/inbounds"
 	InboundsGroups = "api/inbounds/groups"
 
-	CopyUserBetweenNodes = "api/copyUserBetweenNodes"
-	User                 = "api/user"
-	UserReset            = "api/user/reset"
+	User      = "api/user"
+	UserReset = "api/user/reset"
 
 	Update = "api/update"
 

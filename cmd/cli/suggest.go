@@ -229,17 +229,6 @@ var (
 		Default:     int(0),
 	}
 
-	srcNodeSuggest = prompt.Suggest{
-		Text:        "src_node",
-		Description: "src node name",
-		Default:     "",
-	}
-	dstNodeSuggest = prompt.Suggest{
-		Text:        "dst_node",
-		Description: "dst node name",
-		Default:     "",
-	}
-
 	userNameSuggest = prompt.Suggest{
 		Text:        "user",
 		Description: "user name",
@@ -463,9 +452,7 @@ func GetSuggest(h *prompt.HandlerInfo, input string) ([]prompt.Suggest, error) {
 }
 
 func isInputNodeName(lastFlag, suggestPrefix string) bool {
-	return lastFlag == suggestPrefix+srcNodeSuggest.Text ||
-		lastFlag == suggestPrefix+dstNodeSuggest.Text ||
-		lastFlag == suggestPrefix+targetSuggest.Text ||
+	return lastFlag == suggestPrefix+targetSuggest.Text ||
 		lastFlag == suggestPrefix+chainNodeSuggest.Text
 }
 

@@ -3,7 +3,9 @@ package client
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -390,6 +392,9 @@ func ReqGetCerts(ctx context.Context, reqData []byte, endNodeAccessClient proto.
 	if err != nil {
 		return nil, err
 	}
+	if rsp.GetCode() != 0 {
+		return nil, fmt.Errorf("%s", rsp.GetMsg())
+	}
 	return rsp.GetCerts(), nil
 }
 
@@ -484,7 +489,17 @@ func (c *EndNodeClient) ReqToMultiEndNodeServer(ctx context.Context, reqType Req
 		return
 	}
 	for _, node := range c.nodes {
+		if node == nil {
+			continue
+		}
 		if reqType != RegisterNodeType && !node.RegisteredRemote() {
+			nodeKey := node.GetName()
+			if nodeKey == "" && node.Node != nil {
+				nodeKey = net.JoinHostPort(node.GetHost(), strconv.Itoa(int(node.GetPort())))
+			}
+			lock.Lock()
+			failedList[nodeKey] = "node not registered with cluster yet"
+			lock.Unlock()
 			continue
 		}
 		ch <- struct{}{}
@@ -689,6 +704,9 @@ func ReqResetAuthToken(ctx context.Context, reqData []byte, endNodeAccessClient 
 	rsp, err := endNodeAccessClient.ResetAuthToken(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
 	if err != nil {
 		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, fmt.Errorf("%s", rsp.GetMsg())
 	}
 	return rsp, nil
 }

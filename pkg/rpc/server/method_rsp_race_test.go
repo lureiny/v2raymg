@@ -1,13 +1,18 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/cluster"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/encoding/protojson"
+	pb "google.golang.org/protobuf/proto"
 )
 
 // stubClusterState implements ClusterState for authRemoteNode tests.
@@ -115,5 +120,116 @@ func TestAuthRemoteNode_NoCrossTalk(t *testing.T) {
 	close(errs)
 	for e := range errs {
 		t.Error(e)
+	}
+}
+
+func TestAuthRemoteNode_GetCertsFailure_AndNilNode_NoPanic(t *testing.T) {
+	saved := localNode.Token
+	localNode.Token = "local-secret"
+	defer func() { localNode.Token = saved }()
+
+	s := &EndNodeServer{Name: "self-node", clusterState: stubClusterState{}}
+
+	t.Run("GetCerts auth failure populates Code=400 and Msg without panic", func(t *testing.T) {
+		req := &proto.GetCertsReq{
+			NodeAuthInfo: &proto.NodeAuthInfo{
+				Node:  &proto.Node{Host: "10.0.0.2", Port: 9090, Name: "peer-a"},
+				Token: "wrong-token",
+			},
+		}
+		ok, rsp, _ := s.authRemoteNode(req, "/proto.EndNodeAccess/GetCerts")
+		if ok {
+			t.Fatal("expected auth failure")
+		}
+		r, isGetCerts := rsp.(*proto.GetCertsRsp)
+		if !isGetCerts || r == nil {
+			t.Fatalf("expected *proto.GetCertsRsp, got %T", rsp)
+		}
+		if r.GetCode() != 400 {
+			t.Fatalf("expected Code=400, got %d", r.GetCode())
+		}
+		if !strings.Contains(r.GetMsg(), "auth err >") {
+			t.Fatalf("expected Msg to contain 'auth err >', got %q", r.GetMsg())
+		}
+	})
+
+	t.Run("nil NodeAuthInfo.Node does not panic on auth failure or success", func(t *testing.T) {
+		reqFail := &proto.GetCertsReq{
+			NodeAuthInfo: &proto.NodeAuthInfo{
+				Node:  nil,
+				Token: "wrong-token",
+			},
+		}
+		ok, rsp, node := s.authRemoteNode(reqFail, "/proto.EndNodeAccess/GetCerts")
+		if ok || node != nil {
+			t.Fatalf("expected auth failure and nil node, got ok=%v node=%v", ok, node)
+		}
+		r := rsp.(*proto.GetCertsRsp)
+		if r.GetCode() != 400 || r.GetMsg() == "" {
+			t.Fatalf("expected Code=400 and non-empty Msg, got code=%d msg=%q", r.GetCode(), r.GetMsg())
+		}
+
+		// Auth success via localNode.Token fallback with nil Node in interceptor
+		interceptor := s.unaryServerInterceptor()
+		reqOK := &proto.GetCertsReq{
+			NodeAuthInfo: &proto.NodeAuthInfo{
+				Node:        nil,
+				Token:       "local-secret",
+				TimestampUs: time.Now().UnixMicro(),
+				Nonce:       []byte("unique-nonce-nil-node-test"),
+				DestMethod:  "/proto.EndNodeAccess/GetCerts",
+			},
+		}
+		gotRsp, err := interceptor(
+			context.Background(),
+			reqOK,
+			&grpc.UnaryServerInfo{FullMethod: "/proto.EndNodeAccess/GetCerts"},
+			func(ctx context.Context, req interface{}) (interface{}, error) {
+				return &proto.GetCertsRsp{Code: 0}, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("interceptor with nil Node unexpected error: %v", err)
+		}
+		if rOK, ok := gotRsp.(*proto.GetCertsRsp); !ok || rOK.GetCode() != 0 {
+			t.Fatalf("unexpected interceptor response: %#v", gotRsp)
+		}
+	})
+}
+
+func TestGetCertsRsp_ProtoAndProtoJSONRoundtrip(t *testing.T) {
+	desc := (&proto.GetCertsRsp{}).ProtoReflect().Descriptor()
+	msgField := desc.Fields().ByName("msg")
+	if msgField == nil || msgField.Number() != 3 {
+		t.Fatalf("expected msg field #3 on GetCertsRsp descriptor, got %v", msgField)
+	}
+
+	in := &proto.GetCertsRsp{
+		Code:  400,
+		Msg:   "auth err > bad token",
+		Certs: []*proto.Cert{{Domain: "example.com", ExpireTime: "2027-01-01"}},
+	}
+	wire, err := pb.Marshal(in)
+	if err != nil {
+		t.Fatalf("proto.Marshal: %v", err)
+	}
+	var out proto.GetCertsRsp
+	if err := pb.Unmarshal(wire, &out); err != nil {
+		t.Fatalf("proto.Unmarshal: %v", err)
+	}
+	if out.GetCode() != 400 || out.GetMsg() != "auth err > bad token" || len(out.GetCerts()) != 1 || out.GetCerts()[0].GetDomain() != "example.com" {
+		t.Fatalf("protobuf roundtrip mismatch: %+v", &out)
+	}
+
+	jsonBytes, err := protojson.Marshal(in)
+	if err != nil {
+		t.Fatalf("protojson.Marshal: %v", err)
+	}
+	var jsonOut proto.GetCertsRsp
+	if err := protojson.Unmarshal(jsonBytes, &jsonOut); err != nil {
+		t.Fatalf("protojson.Unmarshal: %v", err)
+	}
+	if jsonOut.GetCode() != 400 || jsonOut.GetMsg() != "auth err > bad token" || len(jsonOut.GetCerts()) != 1 {
+		t.Fatalf("protojson roundtrip mismatch: %+v", &jsonOut)
 	}
 }

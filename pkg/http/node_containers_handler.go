@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -238,12 +240,15 @@ func (s *HttpServer) setContainerEnabledEndpoint() Endpoint[SetContainerEnabledR
 				}
 				nodeName := n.GetName()
 				if nodeName == "" {
-					nodeName = fmt.Sprintf("%s:%d", n.GetHost(), n.GetPort())
+					nodeName = net.JoinHostPort(n.GetHost(), strconv.Itoa(int(n.GetPort())))
 				}
 				if _, ok := succList[n.Name]; ok {
 					continue
 				}
 				if _, ok := failedList[n.Name]; ok {
+					continue
+				}
+				if _, ok := failedList[nodeName]; ok {
 					continue
 				}
 				failedList[nodeName] = "node not registered with cluster yet"

@@ -316,26 +316,6 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 	return result, err
 }
 
-func CopyUserBetweenNodes(host, token, srcNode, dstNode string) (string, error) {
-	result := ""
-	cb := func(resp *http.Response) error {
-		d, err := readBody(resp)
-		if err != nil {
-			return err
-		}
-		result = string(d)
-		return nil
-	}
-
-	reqUrl := fmt.Sprintf("%s/%s", host, common.CopyUserBetweenNodes)
-	body := map[string]interface{}{
-		"src_node": srcNode,
-		"dst_node": dstNode,
-	}
-	err := DoPostRequest(reqUrl, token, body, getCallBackFunc(cb))
-	return result, err
-}
-
 func AddUser(host, token, target, userName, password string, expire, ttl int,
 	role, group string, uploadBps, downloadBps int64, maxClients, recycleDelaySec, drainSec int) (string, error) {
 	result := ""

@@ -405,6 +405,21 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 		}
 	})
 
+	t.Run("GET /api/node/:name/groups unregistered node returns 500", func(t *testing.T) {
+		unregNode := &cluster.Node{
+			Node:       &proto.Node{Name: "unreg-node", Host: "127.0.0.1", Port: 19999, NodeId: "id-unreg"},
+			CreateTime: time.Now().Unix(),
+		}
+		sUnreg, tsUnreg := setupClusterMCPServer(t, []*cluster.Node{unregNode}, false)
+		resp, body := clusterMCPHTTPGet(t, tsUnreg.URL+"/api/node/unreg-node/groups", map[string]string{"X-Token": sUnreg.token})
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expected 500, got %d body=%s", resp.StatusCode, body)
+		}
+		if !containsStr(string(body), "node not registered with cluster yet") {
+			t.Fatalf("expected error body to contain 'node not registered with cluster yet', got %s", body)
+		}
+	})
+
 	t.Run("GET /api/node/:name/groups empty name returns 400", func(t *testing.T) {
 		_, err := s.nodeGroupsGetEndpoint().Execute(context.Background(), Caller{Role: "admin"}, NodeGroupsGetReq{Name: ""})
 		epErr, ok := err.(*EndpointError)

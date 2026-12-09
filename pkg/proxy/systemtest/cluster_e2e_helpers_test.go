@@ -436,12 +436,12 @@ func (c *e2eCluster) waitConverged(t *testing.T, timeout time.Duration) {
 
 // waitFanoutReady blocks until every node can actually REACH every other node.
 //
-// Directory convergence is not enough: ReqToMultiEndNodeServer silently skips any
+// Directory convergence is not enough: ReqToMultiEndNodeServer refuses to dial any
 // peer for which RegisteredRemote() is false (no out-token yet, or no successful
-// report within NodeTimeOut), and skipped peers are not even reported in the
-// failure list. A node can therefore appear in GET /api/node while a
-// "target=all" call still reaches only the local node — which would make every
-// fan-out assertion in the suite quietly test nothing.
+// report within NodeTimeOut), and records it in the failure list with
+// "node not registered with cluster yet". A node can therefore appear in GET /api/node
+// while a "target=all" call still reaches only the local node — which would make every
+// fan-out assertion in the suite quietly test nothing or fail on unregistered peers.
 //
 // GET /api/status?target=all is the cheapest honest probe: it fans out over the
 // exact same path the mutating endpoints use, and returns one entry per node it

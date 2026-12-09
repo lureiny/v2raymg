@@ -523,6 +523,18 @@ func (c *serializingSpyContainer) FastAddInbound(string, map[string]any) error {
 	c.enterOp(false)
 	return nil
 }
+func (c *serializingSpyContainer) AddInboundNative([]byte) error {
+	c.enterOp(false)
+	return nil
+}
+func (c *serializingSpyContainer) RemoveInboundNative(string) error { return nil }
+func (c *serializingSpyContainer) AddUser(string, contracts.UserSpec) error {
+	return nil
+}
+func (c *serializingSpyContainer) RemoveUser(string, string) error { return nil }
+func (c *serializingSpyContainer) QueryStats(string, bool) (map[string]*contracts.Stats, error) {
+	return nil, nil
+}
 func (c *serializingSpyContainer) SetInboundGroups(string, []string) error {
 	c.enterOp(false)
 	return nil
@@ -591,7 +603,7 @@ func TestEndNodeContainers_ConcurrentDisableAndInboundMutations_Serialized(t *te
 
 		startCh := make(chan struct{})
 		var wg sync.WaitGroup
-		wg.Add(4)
+		wg.Add(5)
 
 		go func() {
 			defer wg.Done()
@@ -602,6 +614,19 @@ func TestEndNodeContainers_ConcurrentDisableAndInboundMutations_Serialized(t *te
 			})
 			require.NoError(t, err)
 			assert.Equal(t, int32(0), rsp.GetCode(), "disable msg=%s", rsp.GetMsg())
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-startCh
+			rsp, err := srv.AddInbound(ctx, &proto.InboundOpReq{
+				InboundInfo: `{"tag":"race-raw-tag"}`,
+			})
+			require.NoError(t, err)
+			if rsp.GetCode() != 0 {
+				assert.Equal(t, int32(600), rsp.GetCode(), "unexpected AddInbound code=%d msg=%s", rsp.GetCode(), rsp.GetMsg())
+				assert.Contains(t, rsp.GetMsg(), "not found or not enabled")
+			}
 		}()
 
 		go func() {

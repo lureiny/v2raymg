@@ -82,6 +82,9 @@ func (s *HttpServer) transferCertEndpoint() Endpoint[TransferCertReq, map[string
 			if len(failedList) != 0 {
 				log.Error("transfer cert failed", "err", joinFailedList(failedList), "target", target)
 			}
+			if len(succList) == 0 && len(failedList) > 0 {
+				return nil, NewEndpointErr(http.StatusInternalServerError, joinFailedList(failedList))
+			}
 			return succList, nil
 		},
 	}

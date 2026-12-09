@@ -78,7 +78,6 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | PUT | `/api/profile/password` | User | 修改密码 |
 | POST | `/api/rotateInboundPort` | User | 指定 inbound 端口轮换 |
 | POST | `/api/rotateAllPorts` | User | 全部端口轮换 |
-| POST | `/api/copyUserBetweenNodes` | Admin | 节点间复制用户 |
 | **Inbound 管理** |
 | GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，含 `chain_ref`，支持按 `container`/`src_tag` 过滤） |
 | POST | `/api/inbound` | Admin | 添加 inbound（raw JSON） |
@@ -552,23 +551,6 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 - `400` "username required for X-Token requests"
 - `403` "only admin can rotate another user's ports"
 - `502` "no available node"
-
----
-
-#### POST /api/copyUserBetweenNodes - 节点间复制用户
-
-**Request:**
-```json
-{
-  "src_node": "源节点",
-  "dst_node": "目标节点"
-}
-```
-
-**Response (200):**
-```json
-{"code": 0, "msg": "ok"}
-```
 
 ---
 
@@ -1624,7 +1606,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
-- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 34 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
+- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 33 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
 - **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
@@ -1679,7 +1661,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 认证中间件 | `pkg/http/auth/` |
 | 登录/登出 | `pkg/http/login_handler.go`, `pkg/http/logout_handler.go` |
 | 用户 CRUD 与资料 | `pkg/http/user_handler.go`, `pkg/http/change_password_handler.go` |
-| 用户设置与节点复制 | `pkg/http/set_user_role_handler.go`, `pkg/http/set_user_bandwidth_handler.go`, `pkg/http/set_user_client_limit_handler.go`, `pkg/http/copy_user_between_nodes_handler.go` |
+| 用户设置 | `pkg/http/set_user_role_handler.go`, `pkg/http/set_user_bandwidth_handler.go`, `pkg/http/set_user_client_limit_handler.go` |
 | 端口轮换 | `pkg/http/rotate_inbound_port.go`, `pkg/http/rotate_all_ports.go` |
 | Inbound 与分组隔离 | `pkg/http/bound_handler.go`, `pkg/http/inbound_list_handler.go`, `pkg/http/fastAddInbound_handler.go` |
 | 链式 URI 解析与准入 | `pkg/proxy/core/chain/`, `pkg/proxy/chainrelay/` |

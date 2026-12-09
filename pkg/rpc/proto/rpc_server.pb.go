@@ -3534,6 +3534,7 @@ type GetCertsRsp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
 	Certs         []*Cert                `protobuf:"bytes,2,rep,name=certs,proto3" json:"certs,omitempty"`
+	Msg           string                 `protobuf:"bytes,3,opt,name=msg,proto3" json:"msg,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3580,6 +3581,13 @@ func (x *GetCertsRsp) GetCerts() []*Cert {
 		return x.Certs
 	}
 	return nil
+}
+
+func (x *GetCertsRsp) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
 }
 
 type DeleteCertReq struct {
@@ -6088,10 +6096,11 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\vexpire_time\x18\x04 \x01(\tR\n" +
 	"expireTime\"H\n" +
 	"\vGetCertsReq\x129\n" +
-	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\"D\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\"V\n" +
 	"\vGetCertsRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12!\n" +
-	"\x05certs\x18\x02 \x03(\v2\v.proto.CertR\x05certs\"b\n" +
+	"\x05certs\x18\x02 \x03(\v2\v.proto.CertR\x05certs\x12\x10\n" +
+	"\x03msg\x18\x03 \x01(\tR\x03msg\"b\n" +
 	"\rDeleteCertReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x16\n" +
 	"\x06domain\x18\x02 \x01(\tR\x06domain\"5\n" +

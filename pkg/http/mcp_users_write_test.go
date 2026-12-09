@@ -51,6 +51,8 @@ type fakeUsersWriteRPCServer struct {
 	resetErrMsg        string
 	resetTrafficErrMsg string
 	resetTokenRPCErr   error
+	resetTokenCode     int32
+	resetTokenErrMsg   string
 }
 
 func (f *fakeUsersWriteRPCServer) resetRecorded() {
@@ -68,6 +70,8 @@ func (f *fakeUsersWriteRPCServer) resetRecorded() {
 	f.resetErrMsg = ""
 	f.resetTrafficErrMsg = ""
 	f.resetTokenRPCErr = nil
+	f.resetTokenCode = 0
+	f.resetTokenErrMsg = ""
 }
 
 func (f *fakeUsersWriteRPCServer) AddUsers(_ context.Context, req *proto.UserOpReq) (*proto.UserOpRsp, error) {
@@ -129,6 +133,12 @@ func (f *fakeUsersWriteRPCServer) ResetAuthToken(_ context.Context, req *proto.R
 	})
 	if f.resetTokenRPCErr != nil {
 		return nil, f.resetTokenRPCErr
+	}
+	if f.resetTokenCode != 0 {
+		return &proto.ResetAuthTokenRsp{
+			Code: f.resetTokenCode,
+			Msg:  f.resetTokenErrMsg,
+		}, nil
 	}
 	return &proto.ResetAuthTokenRsp{
 		Code:      0,
@@ -1060,6 +1070,36 @@ func TestUsersWriteEndpoints_HTTPBackwardsCompatAndMCPExecution(t *testing.T) {
 		}
 		if partialObj["code"] != float64(0) || partialObj["auth_token"] != "[REDACTED]" || !strings.Contains(partialObj["msg"].(string), "disk full") {
 			t.Fatalf("unexpected MCP partial failure payload: %+v", partialObj)
+		}
+
+		// 8. Business error Code != 0 from RPC fails reset-token instead of returning 200 code=0 with unpersisted token.
+		fix.resetNodes()
+		fix.rpcB.mu.Lock()
+		fix.rpcB.resetTokenCode = 300
+		fix.rpcB.resetTokenErrMsg = "user alice not persisted"
+		fix.rpcB.mu.Unlock()
+
+		statusCode, raw = fix.doHTTP(t, http.MethodPost, "/api/user/reset-token", strPtr(`{"target":"node-b"}`), normalHeaders)
+		if statusCode != http.StatusOK {
+			t.Fatalf("expected legacy HTTP 200 envelope on RPC business error, got %d: %s", statusCode, string(raw))
+		}
+		var bizErrMap map[string]any
+		if err := json.Unmarshal(raw, &bizErrMap); err != nil {
+			t.Fatalf("unmarshal business error body: %v", err)
+		}
+		if bizErrMap["code"] != float64(300) || !strings.Contains(bizErrMap["msg"].(string), "user alice not persisted") {
+			t.Fatalf("expected {code:300 msg:*user alice not persisted*}, got %+v", bizErrMap)
+		}
+		if _, leakedTok := bizErrMap["auth_token"]; leakedTok {
+			t.Fatalf("failed reset-token must NOT return unpersisted auth_token, got %+v", bizErrMap)
+		}
+
+		mcpBizFail, err := normalSess.CallTool(ctx, &mcp.CallToolParams{
+			Name:      "reset_auth_token",
+			Arguments: map[string]any{"target": "node-b"},
+		})
+		if err != nil || !mcpBizFail.IsError || !strings.Contains(extractText(t, mcpBizFail), "user alice not persisted") {
+			t.Fatalf("expected MCP IsError 'user alice not persisted', err=%v res=%+v", err, mcpBizFail)
 		}
 	})
 }

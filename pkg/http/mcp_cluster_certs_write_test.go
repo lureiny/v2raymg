@@ -247,7 +247,6 @@ func setupClusterCertsWriteServer(t *testing.T, localName string, nodes []*clust
 	registerEndpoint(s, adminGroup, s.nodeGroupsSetEndpoint())
 	registerEndpoint(s, adminGroup, s.setGatewayEndpoint())
 	registerEndpoint(s, adminGroup, s.setPingCheckEndpoint())
-	registerEndpoint(s, adminGroup, s.copyUserBetweenNodesEndpoint())
 	registerEndpoint(s, adminGroup, s.updateNodeEndpoint())
 
 	RegisterMCP(s)
@@ -360,7 +359,7 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 	s, ts := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{localNode, peerNode, errNode}, cr, false)
 	adminHeaders := map[string]string{"X-Token": s.token}
 
-	t.Run("normal JWT forbidden on all 8 admin HTTP routes", func(t *testing.T) {
+	t.Run("normal JWT forbidden on all 7 admin HTTP routes", func(t *testing.T) {
 		normalJWT := makeJWT(t, s, "alice", "normal")
 		userHeaders := map[string]string{"Authorization": "Bearer " + normalJWT}
 		routes := []struct {
@@ -373,7 +372,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			{http.MethodPut, "/api/node/node-peer/groups"},
 			{http.MethodPut, "/api/gateway"},
 			{http.MethodPut, "/api/pingCheck"},
-			{http.MethodPost, "/api/copyUserBetweenNodes"},
 			{http.MethodPost, "/api/update"},
 		}
 		for _, rt := range routes {
@@ -478,6 +476,25 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			t.Fatalf("unexpected peer transferred cert: %+v", peerRPC.transferredCerts)
 		}
 		peerRPC.mu.Unlock()
+
+		// 500 all target nodes fail (RPC failure) -> returns 500 instead of 200 {}
+		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/cert/transfer", `{"target":"node-err","domain":"example.com"}`, adminHeaders)
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expected 500 when all nodes fail TransferCert, got %d body=%s", resp.StatusCode, body)
+		}
+		assertClusterCertsWriteErrJSON(t, body, 500, "disk full")
+
+		// 500 unregistered target peer -> returns 500 instead of 200 {}
+		unregPeer := &cluster.Node{
+			Node:       &proto.Node{Name: "node-unreg", Host: "127.0.0.1", Port: 19999, NodeId: "id-unreg"},
+			CreateTime: time.Now().Unix(),
+		}
+		sUnreg, tsUnreg := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{unregPeer}, cr, false)
+		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, tsUnreg.URL+"/api/cert/transfer", `{"target":"node-unreg","domain":"example.com"}`, map[string]string{"X-Token": sUnreg.token})
+		if resp.StatusCode != http.StatusInternalServerError {
+			t.Fatalf("expected 500 for unregistered peer TransferCert, got %d body=%s", resp.StatusCode, body)
+		}
+		assertClusterCertsWriteErrJSON(t, body, 500, "node not registered with cluster yet")
 
 		// 500 certReader == nil
 		sNoCR, tsNoCR := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{peerNode}, nil, false)
@@ -631,82 +648,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 		}
 	})
 
-	t.Run("POST /api/copyUserBetweenNodes copy_user_between_nodes", func(t *testing.T) {
-		// 400 invalid JSON
-		resp, _ := clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", "bad", adminHeaders)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %d", resp.StatusCode)
-		}
-		// 400 same src & dst (explicit and both empty -> both default to node-local)
-		for _, payload := range []string{`{"src_node":"node-peer","dst_node":"node-peer"}`, `{}`} {
-			resp, body := clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", payload, adminHeaders)
-			if resp.StatusCode != http.StatusBadRequest {
-				t.Fatalf("payload=%s: expected 400, got %d body=%s", payload, resp.StatusCode, body)
-			}
-			assertClusterCertsWriteErrJSON(t, body, 400, "is same with dst target")
-		}
-		// 502 missing src
-		resp, body := clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", `{"src_node":"missing","dst_node":"node-peer"}`, adminHeaders)
-		if resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("expected 502, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteErrJSON(t, body, 502, "no available src node")
-		// 502 missing dst
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", `{"src_node":"node-local","dst_node":"missing"}`, adminHeaders)
-		if resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("expected 502, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteErrJSON(t, body, 502, "no available dst node")
-		// 500 src RPC failure
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", `{"src_node":"node-err","dst_node":"node-peer"}`, adminHeaders)
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Fatalf("expected 500, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteErrJSON(t, body, 500, "get src node user list err")
-		// 500 dst RPC failure
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", `{"src_node":"node-local","dst_node":"node-err"}`, adminHeaders)
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Fatalf("expected 500, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteErrJSON(t, body, 500, "dst add err")
-		// 200 success: traffic reset to 0
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", `{"dst_node":"node-peer"}`, adminHeaders)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteOKJSON(t, body)
-		peerRPC.mu.Lock()
-		if len(peerRPC.addedUsersBatches) != 1 || len(peerRPC.addedUsersBatches[0]) != 2 {
-			t.Fatalf("expected 1 batch of 2 users on peer, got %+v", peerRPC.addedUsersBatches)
-		}
-		for _, u := range peerRPC.addedUsersBatches[0] {
-			if u.Uplink != 0 || u.Downlink != 0 {
-				t.Fatalf("expected copied user %s traffic reset to 0, got up=%d down=%d", u.Name, u.Uplink, u.Downlink)
-			}
-		}
-		peerRPC.mu.Unlock()
-		// 200 success when src has 0 users (typed nil []*proto.User slice must not panic or error)
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", `{"src_node":"node-peer","dst_node":"node-local"}`, adminHeaders)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200 copying empty user list, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteOKJSON(t, body)
-
-		// Safe guard when succList has no entry for srcNode (valid node with CreateTime=now
-		// that is not yet RegisteredRemote -> skipped by ReqToMultiEndNodeServer -> no panic!)
-		now := time.Now().Unix()
-		unregSrc := &cluster.Node{
-			Node:       &proto.Node{Name: "unreg-src", Host: "127.0.0.1", Port: 1, NodeId: "id-unreg"},
-			CreateTime: now,
-		}
-		sGuard, tsGuard := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{unregSrc, peerNode}, cr, false)
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPost, tsGuard.URL+"/api/copyUserBetweenNodes", `{"src_node":"unreg-src","dst_node":"node-peer"}`, map[string]string{"X-Token": sGuard.token})
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Fatalf("expected 500 without panic when succList missing src entry, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteErrJSON(t, body, 500, "empty response")
-	})
-
 	t.Run("POST /api/update update_node_binary", func(t *testing.T) {
 		resp, _ := clusterCertsWriteHTTPDo(t, http.MethodPost, ts.URL+"/api/update", "bad", adminHeaders)
 		if resp.StatusCode != http.StatusBadRequest {
@@ -756,7 +697,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			{"PUT /node/:name/groups", http.MethodPut, "/node/node-local/groups", `{"groups":["g1"]}`, &NodeGroupsSetHandler{}},
 			{"PUT /gateway", http.MethodPut, "/gateway", `{"target":"node-local","enable_gateway_model":false}`, &GatewayHandler{}},
 			{"PUT /pingCheck", http.MethodPut, "/pingCheck", `{"target":"node-local","enable_ping_check":false}`, &PingCheckHandler{}},
-			{"POST /copyUserBetweenNodes", http.MethodPost, "/copyUserBetweenNodes", `{"src_node":"node-local","dst_node":"node-peer"}`, &CopyUserBetweenNodesHandler{}},
 			{"POST /update", http.MethodPost, "/update", `{"target":"node-local","version_tag":"latest"}`, &UpdateHandler{}},
 		}
 		for _, ch := range checks {
@@ -804,7 +744,8 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 	}
 	peerRPC := &clusterCertsWriteFakeRPCServer{}
 	errRPC := &clusterCertsWriteFakeRPCServer{
-		obtainCertErr: "rpc boom",
+		obtainCertErr:   "rpc boom",
+		transferCertErr: "transfer err",
 	}
 
 	localNode := startClusterCertsWriteFakeNode(t, "node-local", "id-node-local", localRPC)
@@ -813,9 +754,8 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 
 	ctx := context.Background()
 
-	all8Tools := []string{
+	all7Tools := []string{
 		"apply_cert",
-		"copy_user_between_nodes",
 		"delete_cert",
 		"set_gateway",
 		"set_node_groups",
@@ -824,7 +764,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 		"update_node_binary",
 	}
 
-	t.Run("MCPReadOnly=true hides all 8 write tools from admin and normal user", func(t *testing.T) {
+	t.Run("MCPReadOnly=true hides all 7 write tools from admin and normal user", func(t *testing.T) {
 		sRO, tsRO := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{localNode, peerNode}, cr, true)
 
 		adminSess := connectMCPClient(t, tsRO.URL, map[string]string{"X-Token": sRO.token})
@@ -833,7 +773,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			t.Fatalf("admin ListTools failed: %v", err)
 		}
 		if len(adminList.Tools) != 0 {
-			t.Fatalf("MCPReadOnly=true must hide all 8 write tools from admin, got %v", toolNames(adminList.Tools))
+			t.Fatalf("MCPReadOnly=true must hide all 7 write tools from admin, got %v", toolNames(adminList.Tools))
 		}
 
 		normalJWT := makeJWT(t, sRO, "alice", "normal")
@@ -843,42 +783,40 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			t.Fatalf("user ListTools failed: %v", err)
 		}
 		if len(userList.Tools) != 0 {
-			t.Fatalf("MCPReadOnly=true must hide all 8 write tools from normal user, got %v", toolNames(userList.Tools))
+			t.Fatalf("MCPReadOnly=true must hide all 7 write tools from normal user, got %v", toolNames(userList.Tools))
 		}
 	})
 
-	t.Run("MCPReadOnly=false exposes all 8 to admin, hides all 8 from normal JWT, verifies annotations & execution", func(t *testing.T) {
+	t.Run("MCPReadOnly=false exposes all 7 to admin, hides all 7 from normal JWT, verifies annotations & execution", func(t *testing.T) {
 		s, ts := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{localNode, peerNode, errNode}, cr, false)
 
-		// 1. Admin sees all 8 tools with exact annotations and descriptions.
+		// 1. Admin sees all 7 tools with exact annotations and descriptions.
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
 		adminList, err := adminSess.ListTools(ctx, &mcp.ListToolsParams{})
 		if err != nil {
 			t.Fatalf("admin ListTools failed: %v", err)
 		}
-		if got := toolNames(adminList.Tools); !reflect.DeepEqual(got, all8Tools) {
-			t.Fatalf("admin tools mismatch: got %v, want %v", got, all8Tools)
+		if got := toolNames(adminList.Tools); !reflect.DeepEqual(got, all7Tools) {
+			t.Fatalf("admin tools mismatch: got %v, want %v", got, all7Tools)
 		}
 
 		wantDestructive := map[string]bool{
-			"apply_cert":              false,
-			"transfer_cert":           false,
-			"delete_cert":             true,
-			"set_node_groups":         false,
-			"set_gateway":             false,
-			"set_ping_check":          false,
-			"copy_user_between_nodes": false,
-			"update_node_binary":      true,
+			"apply_cert":         false,
+			"transfer_cert":      false,
+			"delete_cert":        true,
+			"set_node_groups":    false,
+			"set_gateway":        false,
+			"set_ping_check":     false,
+			"update_node_binary": true,
 		}
 		wantRequired := map[string][]string{
-			"apply_cert":              {"domain"},
-			"transfer_cert":           {"domain"},
-			"delete_cert":             {"domain"},
-			"set_node_groups":         {"groups", "name"},
-			"set_gateway":             {"enable_gateway_model"},
-			"set_ping_check":          {"enable_ping_check"},
-			"copy_user_between_nodes": nil,
-			"update_node_binary":      nil,
+			"apply_cert":         {"domain"},
+			"transfer_cert":      {"domain"},
+			"delete_cert":        {"domain"},
+			"set_node_groups":    {"groups", "name"},
+			"set_gateway":        {"enable_gateway_model"},
+			"set_ping_check":     {"enable_ping_check"},
+			"update_node_binary": nil,
 		}
 
 		for _, tl := range adminList.Tools {
@@ -920,7 +858,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			}
 		}
 
-		// 2. Normal JWT sees 0 tools and cannot invoke any of the 8 admin tools.
+		// 2. Normal JWT sees 0 tools and cannot invoke any of the 7 admin tools.
 		normalJWT := makeJWT(t, s, "alice", "normal")
 		userSess := connectMCPClient(t, ts.URL, map[string]string{"Authorization": "Bearer " + normalJWT})
 		userList, err := userSess.ListTools(ctx, &mcp.ListToolsParams{})
@@ -930,7 +868,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 		if len(userList.Tools) != 0 {
 			t.Fatalf("normal user must see 0 admin write tools, got %v", toolNames(userList.Tools))
 		}
-		for _, toolName := range all8Tools {
+		for _, toolName := range all7Tools {
 			_, err := userSess.CallTool(ctx, &mcp.CallToolParams{
 				Name:      toolName,
 				Arguments: map[string]any{},
@@ -940,7 +878,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			}
 		}
 
-		// 3. Admin executes all 8 tools via MCP.
+		// 3. Admin executes all 7 tools via MCP.
 		callOK := func(name string, args map[string]any) string {
 			t.Helper()
 			res, err := adminSess.CallTool(ctx, &mcp.CallToolParams{
@@ -969,7 +907,6 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("set_node_groups", map[string]any{"name": "node-peer", "groups": []string{"vip", "sg"}})))
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("set_gateway", map[string]any{"target": "node-peer", "enable_gateway_model": true})))
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("set_ping_check", map[string]any{"target": "node-peer", "enable_ping_check": true})))
-		assertClusterCertsWriteOKJSON(t, []byte(callOK("copy_user_between_nodes", map[string]any{"src_node": "node-local", "dst_node": "node-peer"})))
 		// update_node_binary with omitted version_tag defaults to "latest", and explicit tag is passed through.
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("update_node_binary", map[string]any{"target": "node-peer"})))
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("update_node_binary", map[string]any{"target": "node-peer", "version_tag": "v2.9.9"})))
@@ -1000,15 +937,13 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			{"apply_cert rpc err", "apply_cert", map[string]any{"target": "node-err", "domain": "a.com"}, "rpc boom"},
 			{"transfer_cert 404", "transfer_cert", map[string]any{"target": "node-peer", "domain": "nope.com"}, "can't find domain's[nope.com] cert"},
 			{"transfer_cert self filtered 502", "transfer_cert", map[string]any{"target": "node-local", "domain": "mcp.example.com"}, "no available node"},
+			{"transfer_cert all fail 500", "transfer_cert", map[string]any{"target": "node-err", "domain": "mcp.example.com"}, "transfer err"},
 			{"delete_cert empty domain", "delete_cert", map[string]any{"domain": ""}, "domain is required"},
 			{"delete_cert no node", "delete_cert", map[string]any{"target": "missing", "domain": "a.com"}, "no available node"},
 			{"set_node_groups empty name", "set_node_groups", map[string]any{"name": "", "groups": []string{"g"}}, "name is required"},
 			{"set_node_groups no node", "set_node_groups", map[string]any{"name": "missing", "groups": []string{"g"}}, "no available node"},
 			{"set_gateway no node", "set_gateway", map[string]any{"target": "missing", "enable_gateway_model": false}, "no available node"},
 			{"set_ping_check no node", "set_ping_check", map[string]any{"target": "missing", "enable_ping_check": false}, "no available node"},
-			{"copy_user same src/dst", "copy_user_between_nodes", map[string]any{"src_node": "node-peer", "dst_node": "node-peer"}, "is same with dst target"},
-			{"copy_user no src", "copy_user_between_nodes", map[string]any{"src_node": "missing", "dst_node": "node-peer"}, "no available src node"},
-			{"copy_user no dst", "copy_user_between_nodes", map[string]any{"src_node": "node-local", "dst_node": "missing"}, "no available dst node"},
 			{"update_node_binary no node", "update_node_binary", map[string]any{"target": "missing"}, "no available node"},
 		}
 		for _, tc := range errorCases {

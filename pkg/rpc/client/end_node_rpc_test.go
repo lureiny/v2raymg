@@ -3,9 +3,11 @@ package client
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/lureiny/v2raymg/pkg/cluster"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 	"google.golang.org/grpc"
 	pb "google.golang.org/protobuf/proto"
@@ -340,5 +342,98 @@ func TestChainRelayClientRPC_AndDeleteConflict602(t *testing.T) {
 	}
 	if _, err := ReqDeleteInboundByName(context.Background(), delReqBytes, mcDel, auth, "tok"); err == nil || err.Error() != conflictMsg {
 		t.Fatalf("expected conflict message %q, got %v", conflictMsg, err)
+	}
+}
+
+type mockCertAndTokenEndNodeAccessClient struct {
+	proto.EndNodeAccessClient
+	getCertsRsp   *proto.GetCertsRsp
+	getCertsErr   error
+	resetTokenRsp *proto.ResetAuthTokenRsp
+	resetTokenErr error
+}
+
+func (m *mockCertAndTokenEndNodeAccessClient) GetCerts(ctx context.Context, in *proto.GetCertsReq, opts ...grpc.CallOption) (*proto.GetCertsRsp, error) {
+	return m.getCertsRsp, m.getCertsErr
+}
+
+func (m *mockCertAndTokenEndNodeAccessClient) ResetAuthToken(ctx context.Context, in *proto.ResetAuthTokenReq, opts ...grpc.CallOption) (*proto.ResetAuthTokenRsp, error) {
+	return m.resetTokenRsp, m.resetTokenErr
+}
+
+func TestReqGetCerts_And_ReqResetAuthToken_CheckCode(t *testing.T) {
+	auth := NewNodeAuthInfo("tok", &proto.Node{Name: "n1"}, &proto.Node{Name: "dst"})
+
+	getCertsReq, _ := pb.Marshal(&proto.GetCertsReq{})
+	// Code != 0 returns error with Msg
+	mcFail := &mockCertAndTokenEndNodeAccessClient{
+		getCertsRsp: &proto.GetCertsRsp{Code: 400, Msg: "auth err > bad token"},
+	}
+	if _, err := ReqGetCerts(context.Background(), getCertsReq, mcFail, auth, "tok"); err == nil || err.Error() != "auth err > bad token" {
+		t.Fatalf("expected 'auth err > bad token', got %v", err)
+	}
+	// Code == 0 returns certs
+	mcOK := &mockCertAndTokenEndNodeAccessClient{
+		getCertsRsp: &proto.GetCertsRsp{Code: 0, Certs: []*proto.Cert{{Domain: "a.example.com"}}},
+	}
+	res, err := ReqGetCerts(context.Background(), getCertsReq, mcOK, auth, "tok")
+	if err != nil {
+		t.Fatalf("ReqGetCerts unexpected err: %v", err)
+	}
+	certs, ok := res.([]*proto.Cert)
+	if !ok || len(certs) != 1 || certs[0].GetDomain() != "a.example.com" {
+		t.Fatalf("unexpected certs: %#v", res)
+	}
+	// Transport error propagates
+	mcNet := &mockCertAndTokenEndNodeAccessClient{getCertsErr: errors.New("dial fail")}
+	if _, err := ReqGetCerts(context.Background(), getCertsReq, mcNet, auth, "tok"); err == nil || err.Error() != "dial fail" {
+		t.Fatalf("expected dial fail, got %v", err)
+	}
+
+	// ReqResetAuthToken Code != 0 returns error with Msg
+	resetReq, _ := pb.Marshal(&proto.ResetAuthTokenReq{Username: "alice", NewToken: "tok-1"})
+	mcResetFail := &mockCertAndTokenEndNodeAccessClient{
+		resetTokenRsp: &proto.ResetAuthTokenRsp{Code: 300, Msg: "user alice not found"},
+	}
+	if _, err := ReqResetAuthToken(context.Background(), resetReq, mcResetFail, auth, "tok"); err == nil || err.Error() != "user alice not found" {
+		t.Fatalf("expected 'user alice not found', got %v", err)
+	}
+	// Code == 0 succeeds
+	mcResetOK := &mockCertAndTokenEndNodeAccessClient{
+		resetTokenRsp: &proto.ResetAuthTokenRsp{Code: 0, AuthToken: "tok-1"},
+	}
+	resetRes, err := ReqResetAuthToken(context.Background(), resetReq, mcResetOK, auth, "tok")
+	if err != nil {
+		t.Fatalf("ReqResetAuthToken unexpected err: %v", err)
+	}
+	if rsp, ok := resetRes.(*proto.ResetAuthTokenRsp); !ok || rsp.GetAuthToken() != "tok-1" {
+		t.Fatalf("unexpected ResetAuthTokenRsp: %#v", resetRes)
+	}
+}
+
+func TestReqToMultiEndNodeServer_UnregisteredRecordedInFailedList(t *testing.T) {
+	namedUnreg := &cluster.Node{
+		Node:       &proto.Node{Name: "peer-unreg", Host: "127.0.0.1", Port: 19991, NodeId: "id-u1"},
+		CreateTime: time.Now().Unix(),
+	}
+	anonUnreg := &cluster.Node{
+		Node:       &proto.Node{Host: "::1", Port: 19992},
+		CreateTime: time.Now().Unix(),
+	}
+	local := &cluster.LocalNode{Node: proto.Node{Name: "self", Host: "127.0.0.1", Port: 19000, NodeId: "id-self"}}
+	c := NewEndNodeClient([]*cluster.Node{namedUnreg, anonUnreg}, local)
+
+	succ, failed, err := c.ReqToMultiEndNodeServer(context.Background(), AddUsersReqType, &proto.UserOpReq{}, "tok")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(succ) != 0 {
+		t.Fatalf("expected empty succList, got %+v", succ)
+	}
+	if failed["peer-unreg"] != "node not registered with cluster yet" {
+		t.Fatalf("expected peer-unreg in failedList, got %+v", failed)
+	}
+	if failed["[::1]:19992"] != "node not registered with cluster yet" {
+		t.Fatalf("expected [::1]:19992 in failedList for unnamed node, got %+v", failed)
 	}
 }

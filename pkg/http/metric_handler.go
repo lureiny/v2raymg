@@ -2,6 +2,7 @@ package http
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"time"
 
@@ -18,29 +19,44 @@ const metricsScrapeTimeout = 3 * time.Second
 type MetricHandler struct{ HttpHandlerImp }
 
 func prometheusHandler(metricHandler *MetricHandler) gin.HandlerFunc {
-	// create prometheus desc registe
-	reg := prometheus.NewRegistry()
-	trafficDesc := prometheusdesc.NewV2raymgTrafficDesc()
-	pingDesc := prometheusdesc.NewPingDesc()
-	nodeMetricDesc := prometheusdesc.NewNodeMetricDesc()
-
-	reg.Register(trafficDesc)
-	reg.Register(pingDesc)
-	reg.Register(nodeMetricDesc)
-
-	promHandler := promhttp.HandlerFor(reg,
-		promhttp.HandlerOpts{
-			ErrorHandling: promhttp.ContinueOnError,
-		})
 	return func(c *gin.Context) {
 		parasMap := metricHandler.parseParam(c)
 		nodes := metricHandler.getHttpServer().GetTargetNodes(parasMap["target"])
-		if nodes == nil {
-			log.Error("no avaliable node for metrics")
+		if len(nodes) == 0 {
+			log.Error("no available node for metrics")
+			c.JSON(http.StatusBadGateway, gin.H{"code": http.StatusBadGateway, "msg": "no available node"})
 			return
 		}
 		token := metricHandler.getHttpServer().GetClusterToken()
 		rpcClient := client.NewEndNodeClient(nodes, metricHandler.getHttpServer().GetLocalNode())
+		if rpcClient == nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "msg": "local node not initialized"})
+			return
+		}
+
+		// Build a fresh registry and collectors per scrape so concurrent requests
+		// (e.g. distinct ?target= queries) cannot clobber each other's metrics or
+		// drop drained traffic deltas.
+		reg := prometheus.NewRegistry()
+		trafficDesc := prometheusdesc.NewV2raymgTrafficDesc()
+		pingDesc := prometheusdesc.NewPingDesc()
+		nodeMetricDesc := prometheusdesc.NewNodeMetricDesc()
+		if err := reg.Register(trafficDesc); err != nil {
+			log.Error("register traffic metric desc failed", "err", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "msg": err.Error()})
+			return
+		}
+		if err := reg.Register(pingDesc); err != nil {
+			log.Error("register ping metric desc failed", "err", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "msg": err.Error()})
+			return
+		}
+		if err := reg.Register(nodeMetricDesc); err != nil {
+			log.Error("register node metric desc failed", "err", err)
+			c.JSON(http.StatusInternalServerError, gin.H{"code": http.StatusInternalServerError, "msg": err.Error()})
+			return
+		}
+
 		ctx, cancel := context.WithTimeout(c.Request.Context(), metricsScrapeTimeout)
 		defer cancel()
 		wg := &sync.WaitGroup{}
@@ -59,7 +75,10 @@ func prometheusHandler(metricHandler *MetricHandler) gin.HandlerFunc {
 		}()
 		wg.Wait()
 
-		promHandler.ServeHTTP(c.Writer, c.Request)
+		promhttp.HandlerFor(reg,
+			promhttp.HandlerOpts{
+				ErrorHandling: promhttp.ContinueOnError,
+			}).ServeHTTP(c.Writer, c.Request)
 	}
 }
 

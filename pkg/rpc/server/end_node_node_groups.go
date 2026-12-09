@@ -7,7 +7,7 @@ import (
 )
 
 // GetNodeGroups returns the node group assignments for this node.
-// If no groups are stored, ["default"] is returned.
+// An empty slice [] is preserved (fail-closed in cluster mode when no inbound overrides).
 func (s *EndNodeServer) GetNodeGroups(ctx context.Context, req *proto.GetNodeGroupsReq) (*proto.GetNodeGroupsRsp, error) {
 	rsp := &proto.GetNodeGroupsRsp{}
 
@@ -23,9 +23,8 @@ func (s *EndNodeServer) GetNodeGroups(ctx context.Context, req *proto.GetNodeGro
 		rsp.Msg = err.Error()
 		return rsp, nil
 	}
-
-	if len(groups) == 0 {
-		groups = []string{"default"}
+	if groups == nil {
+		groups = []string{}
 	}
 
 	rsp.Groups = groups
@@ -33,7 +32,7 @@ func (s *EndNodeServer) GetNodeGroups(ctx context.Context, req *proto.GetNodeGro
 }
 
 // SetNodeGroups atomically replaces the node group assignments for this node.
-// If req.Groups is empty, ["default"] is written.
+// An empty slice [] is preserved as-is (fail-closed in cluster mode).
 func (s *EndNodeServer) SetNodeGroups(ctx context.Context, req *proto.SetNodeGroupsReq) (*proto.SetNodeGroupsRsp, error) {
 	rsp := &proto.SetNodeGroupsRsp{}
 
@@ -44,9 +43,6 @@ func (s *EndNodeServer) SetNodeGroups(ctx context.Context, req *proto.SetNodeGro
 	}
 
 	groups := req.GetGroups()
-	if len(groups) == 0 {
-		groups = []string{"default"}
-	}
 
 	if err := s.userMgr.SetNodeGroups(groups); err != nil {
 		rsp.Code = 500

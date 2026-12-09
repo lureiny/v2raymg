@@ -169,7 +169,7 @@ func TestUpsertClusterUsers_PeerSync_Tombstone(t *testing.T) {
 // GetNodeGroups / SetNodeGroups
 // ---------------------------------------------------------------------------
 
-func TestGetNodeGroups_EmptyStore_ReturnDefault(t *testing.T) {
+func TestGetNodeGroups_EmptyStore_PreservesEmpty(t *testing.T) {
 	s := newClusterEnabledServer(newTestNGStore()) // empty groups
 
 	rsp, err := s.GetNodeGroups(context.Background(), &proto.GetNodeGroupsReq{})
@@ -179,8 +179,33 @@ func TestGetNodeGroups_EmptyStore_ReturnDefault(t *testing.T) {
 	if rsp.Code != 0 {
 		t.Fatalf("expected code=0, got %d", rsp.Code)
 	}
-	if len(rsp.Groups) != 1 || rsp.Groups[0] != "default" {
-		t.Errorf("expected [default], got %v", rsp.Groups)
+	if len(rsp.Groups) != 0 {
+		t.Errorf("expected empty groups [], got %v", rsp.Groups)
+	}
+}
+
+func TestSetNodeGroups_EmptyPreservesFailClosed(t *testing.T) {
+	ngStore := newTestNGStore("default", "hk")
+	s := newClusterEnabledServer(ngStore)
+
+	rsp, err := s.SetNodeGroups(context.Background(), &proto.SetNodeGroupsReq{Groups: []string{}})
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if rsp.Code != 0 {
+		t.Fatalf("expected code=0, got %d msg=%s", rsp.Code, rsp.Msg)
+	}
+
+	groups, _ := ngStore.List()
+	if len(groups) != 0 {
+		t.Errorf("expected empty groups stored, got %v", groups)
+	}
+	getRsp, err := s.GetNodeGroups(context.Background(), &proto.GetNodeGroupsReq{})
+	if err != nil {
+		t.Fatalf("GetNodeGroups error: %v", err)
+	}
+	if len(getRsp.Groups) != 0 {
+		t.Errorf("expected GetNodeGroups [] after empty SetNodeGroups, got %v", getRsp.Groups)
 	}
 }
 

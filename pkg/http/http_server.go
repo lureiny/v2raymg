@@ -3,6 +3,7 @@ package http
 import (
 	"fmt"
 	"net"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/lureiny/v2raymg/pkg/cluster"
@@ -134,9 +135,10 @@ func (s *HttpServer) getContainerMgr() *container.ContainerMgr {
 // instead of being swallowed by gin's Engine.Run running in a goroutine (which
 // discarded its error, leaving a management-plane-less zombie node).
 func (s *HttpServer) Listen() (net.Listener, error) {
-	lis, err := net.Listen("tcp", fmt.Sprintf("%s:%d", s.Host, s.Port))
+	addr := net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+	lis, err := net.Listen("tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("http listen %s:%d: %w", s.Host, s.Port, err)
+		return nil, fmt.Errorf("http listen %s: %w", addr, err)
 	}
 	return lis, nil
 }

@@ -354,7 +354,7 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		}
 	})
 
-	t.Run("User CRUD + CopyUserBetweenNodes handles group", func(t *testing.T) {
+	t.Run("User CRUD handles group", func(t *testing.T) {
 		// POST /api/user with group
 		reqAdd, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/user", strings.NewReader(`{"user":"bob","pwd":"pw","group":"vip"}`))
 		reqAdd.Header.Set("X-Token", s.token)
@@ -379,25 +379,11 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 		respSet, _ := http.DefaultClient.Do(reqUpdSet)
 		respSet.Body.Close()
 
-		// POST /api/copyUserBetweenNodes preserves group
-		reqCopy, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copyUserBetweenNodes", strings.NewReader(`{"src_node":"node-a","dst_node":"node-b"}`))
-		reqCopy.Header.Set("X-Token", s.token)
-		reqCopy.Header.Set("Content-Type", "application/json")
-		respCopy, err := http.DefaultClient.Do(reqCopy)
-		if err != nil || respCopy.StatusCode != http.StatusOK {
-			t.Fatalf("copyUserBetweenNodes failed: %v", err)
-		}
-		respCopy.Body.Close()
-
 		rpcA.mu.Lock()
 		addedBob := rpcA.addUserReqs[0].GetUsers()[0]
 		keptBob := rpcA.updateUserReqs[0].GetUsers()[0]
 		setBob := rpcA.updateUserReqs[1].GetUsers()[0]
-		copyGetUsersReq := rpcA.getUsersReqs[0]
 		rpcA.mu.Unlock()
-		if !copyGetUsersReq.GetIncludeAll() {
-			t.Fatalf("copyUserBetweenNodes must request GetUsers with IncludeAll=true, got %+v", copyGetUsersReq)
-		}
 		if addedBob.GetGroup() != "vip" {
 			t.Fatalf("AddUsers group=%q, want vip", addedBob.GetGroup())
 		}
@@ -408,17 +394,13 @@ func TestChainHTTPAndMCP_InboundsContainersUsers(t *testing.T) {
 			t.Fatalf("explicit group update must set Group=hk, got %+v", setBob)
 		}
 
-		rpcB.mu.Lock()
-		copiedAlice := rpcB.addUserReqs[0].GetUsers()[0]
-		rpcB.mu.Unlock()
-		if copiedAlice.GetGroup() != "vip" {
-			t.Fatalf("copied user lost group: %+v", copiedAlice)
-		}
-
 		// Admin GET /api/user returns group and no inbound_tags
 		reqList, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/user?target=node-a", nil)
 		reqList.Header.Set("X-Token", s.token)
-		respList, _ := http.DefaultClient.Do(reqList)
+		respList, err := http.DefaultClient.Do(reqList)
+		if err != nil {
+			t.Fatalf("GET /api/user: %v", err)
+		}
 		defer respList.Body.Close()
 		var usersMap map[string][]map[string]any
 		if err := json.NewDecoder(respList.Body).Decode(&usersMap); err != nil {

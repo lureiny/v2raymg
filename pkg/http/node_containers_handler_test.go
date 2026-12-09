@@ -749,4 +749,37 @@ func TestNodeContainersHandler_PUT_RollingUpgradeUnimplemented(t *testing.T) {
 	})
 }
 
+func TestNodeContainersHandler_PUT_UnnamedIPv6UnregisteredNoDuplicateKey(t *testing.T) {
+	srv := &containerTestFakeRPCServer{}
+	regNode := startContainerTestNode(t, "node-reg", "id-node-reg", srv)
+	unregIPv6Node := &cluster.Node{
+		Node: &proto.Node{
+			Host: "::1",
+			Port: 19999,
+		},
+		CreateTime: time.Now().Unix(),
+	}
+
+	s, ts := setupContainerHandlerTestServer(t, "node-reg", []*cluster.Node{regNode, unregIPv6Node}, false)
+	adminHdr := map[string]string{"X-Token": s.token}
+
+	resp, body := doJSONReq(t, http.MethodPut, ts.URL+"/api/containers/mihomo", adminHdr, map[string]any{
+		"target":  "all",
+		"enabled": true,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on mixed cluster, got %d body=%s", resp.StatusCode, body)
+	}
+	var parsed SetContainerEnabledResp
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		t.Fatalf("unmarshal response: %v (%s)", err, body)
+	}
+	if len(parsed.Nodes) != 1 || !parsed.Nodes["node-reg"].Enabled {
+		t.Fatalf("expected node-reg enabled, got %+v", parsed.Nodes)
+	}
+	if len(parsed.Failed) != 1 || parsed.Failed["[::1]:19999"] != "node not registered with cluster yet" {
+		t.Fatalf("expected single failed entry keyed by [::1]:19999 without ::1:19999 duplicate, got %+v", parsed.Failed)
+	}
+}
+
 func boolPtr(b bool) *bool { return &b }

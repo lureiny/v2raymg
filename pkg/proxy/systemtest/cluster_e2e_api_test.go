@@ -237,8 +237,9 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 	c.waitConverged(t, 60*time.Second)
 	// Directory convergence only means the nodes KNOW each other; fan-out also
 	// needs mutual registration to have completed, and ReqToMultiEndNodeServer
-	// silently skips peers that are not there yet. Without this every target=all
-	// assertion below could pass while reaching only the local node.
+	// does not dial peers that are not registered yet (recording them in
+	// failedList instead). Without this every target=all assertion below could
+	// pass while reaching only the local node.
 	c.waitFanoutReady(t, 60*time.Second)
 
 	nodeA, nodeB, nodeC := c.ends[0], c.ends[1], c.ends[2]
@@ -1215,13 +1216,6 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 	})
 
 	// ------------------------------------------------------------ misc admin
-
-	t.Run("POST_copyUserBetweenNodes", func(t *testing.T) {
-		code, body, err := nodeA.apiPost("/api/copyUserBetweenNodes", map[string]any{
-			"src_node": nodeA.name, "dst_node": nodeB.name,
-		})
-		requireRouted(t, "POST /api/copyUserBetweenNodes", code, body, err)
-	})
 
 	t.Run("POST_update", func(t *testing.T) {
 		// Self-update must not be attempted for real; an unknown tag exercises the
