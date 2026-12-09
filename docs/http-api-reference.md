@@ -211,7 +211,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 **统一 `group` 访问控制校验说明:**
 - **覆盖与继承规则**：当入站 `groups` **非空**时，覆盖节点 `groups` 默认配置（只要用户有效且 `user.group ∈ inbound.groups` 即可访问，即使 `user.group` 不在 `node.groups` 中）；当入站 `groups` **为空（`[]`）**时，继承节点 `groups` 默认可见性。
 - **集群模式严格校验与 Fail-Closed**：集群模式下若用户 `group` 为空/纯空白始终直接拒绝（Fail-Closed）并输出警告日志；当入站继承节点 `groups` 时，节点 `groups` 为空同样严格 Fail-Closed（必须非空且 `user.group ∈ node.groups`）。单机模式下空 `inbound.groups` 对活跃用户放行，非空时要求 `user.group` 非空且包含在 `inbound.groups` 中。
-- 普通用户视图（需 JWT 认证；`X-Token` 为 admin 角色，返回 Admin 视图）中 `inbounds` 仅返回通过上述访问控制校验并已分配 Forward 端口的入站；管理员控制面可通过 `GET /api/inbounds` 查看全量入站。
+- 普通用户视图（需 JWT 认证；`X-Token` 为 admin 角色，返回 Admin 视图）中 `inbounds` 仅返回通过上述访问控制校验并已分配 Forward 端口的入站；若用户在某个节点上没有任何可用入站，响应中会省略该节点；管理员控制面可通过 `GET /api/inbounds` 查看全量入站。
 
 ---
 
@@ -219,7 +219,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 **Query:** `?target=节点名`（省略或为空时默认 `"all"`）
 
-需要 JWT 认证（使用 `X-Token` 请求无用户上下文，返回 `401 "JWT required"`）。所有角色返回完整资料（含 `inbounds`、流量详情），格式同上面的普通用户视图；其中 `inbounds` 同样受统一分组规则过滤（非空入站 `groups` 覆盖节点 `groups`，空入站 `groups` 继承节点 `groups`；集群模式下空 `user.group` 与空 `node.groups` 均 Fail-Closed）。
+需要 JWT 认证（使用 `X-Token` 请求无用户上下文，返回 `401 "JWT required"`）。所有角色返回完整资料（含 `inbounds`、流量详情），格式同上面的普通用户视图；其中 `inbounds` 同样受统一分组规则过滤（非空入站 `groups` 覆盖节点 `groups`，空入站 `groups` 继承节点 `groups`；集群模式下空 `user.group` 与空 `node.groups` 均 Fail-Closed），若用户在某个节点上已无任何可用入站，响应 map 中会直接省略该节点（全部节点均无入站时返回 `{}`）。
 
 ---
 

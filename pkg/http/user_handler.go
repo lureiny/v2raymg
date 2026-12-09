@@ -691,6 +691,7 @@ func (s *HttpServer) userListEndpoint() Endpoint[UserListReq, map[string][]gin.H
 // execUserProfile is the shared logic for returning a user's own profile.
 // Used by both userListEndpoint (GET /user for normal users)
 // and profileEndpoint (GET /profile for any role).
+// Nodes where the user has no accessible inbounds are omitted.
 func (s *HttpServer) execUserProfile(ctx context.Context, caller Caller, target string) (map[string][]gin.H, error) {
 	if caller.Username == "" {
 		return nil, NewEndpointErr(401, "JWT required")
@@ -717,10 +718,10 @@ func (s *HttpServer) execUserProfile(ctx context.Context, caller Caller, target 
 	result := map[string][]gin.H{}
 	for nodeName, v := range succList {
 		rsp, ok := v.(*proto.GetProfileRsp)
-		if !ok || rsp.GetUsername() == "" {
+		if !ok || rsp.GetUsername() == "" || len(rsp.GetInbounds()) == 0 {
 			continue
 		}
-		var inbounds []gin.H
+		inbounds := make([]gin.H, 0, len(rsp.GetInbounds()))
 		for _, ib := range rsp.GetInbounds() {
 			inbounds = append(inbounds, gin.H{
 				"node":      nodeName,

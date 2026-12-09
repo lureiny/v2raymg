@@ -178,6 +178,9 @@ func setupUsersEndpointsTestServer(t *testing.T, readOnly bool) *usersEndpointTe
 				Uplink:        2048,
 				ProxyPassword: "",
 				TrafficLimit:  2097152,
+				Inbounds: []*proto.ProfileInbound{
+					{Tag: "vmess-in", Container: "xray", Port: 8444},
+				},
 			},
 		},
 	)
@@ -709,6 +712,165 @@ func TestUsersEndpoints_HTTPVerbatimVsMCPRedacted(t *testing.T) {
 		rProfile.ServeHTTP(w3, req3)
 		if w3.Code != http.StatusUnauthorized || !strings.Contains(w3.Body.String(), "JWT required") {
 			t.Fatalf("ProfileHandler X-Token 401 failed: code=%d body=%s", w3.Code, w3.Body.String())
+		}
+	})
+}
+
+func TestProfile_OmitsNodesWithoutInbounds(t *testing.T) {
+	nodeWithInbounds := startFakeUsersNode(t, "node-with-inbounds",
+		nil,
+		map[string]*proto.GetProfileRsp{
+			"alice": {
+				Code:          0,
+				Username:      "alice",
+				Role:          "normal",
+				ExpireTime:    1893456000,
+				Downlink:      1024,
+				Uplink:        512,
+				ProxyPassword: "alice-secret-password",
+				TrafficLimit:  1048576,
+				Inbounds: []*proto.ProfileInbound{
+					{Tag: "vless-in", Container: "xray", Port: 443},
+				},
+			},
+			"no-inbounds-anywhere": {
+				Code:         0,
+				Username:     "no-inbounds-anywhere",
+				Role:         "normal",
+				Downlink:     200,
+				Uplink:       100,
+				TrafficLimit: 1024,
+				Inbounds:     nil,
+			},
+		},
+	)
+
+	nodeEmpty := startFakeUsersNode(t, "node-empty",
+		nil,
+		map[string]*proto.GetProfileRsp{
+			"alice": {
+				Code:          0,
+				Username:      "alice",
+				Role:          "normal",
+				ExpireTime:    1893456000,
+				Downlink:      4096,
+				Uplink:        2048,
+				ProxyPassword: "alice-secret-password",
+				TrafficLimit:  2097152,
+				Inbounds:      nil,
+			},
+			"no-inbounds-anywhere": {
+				Code:         0,
+				Username:     "no-inbounds-anywhere",
+				Role:         "normal",
+				Downlink:     50,
+				Uplink:       25,
+				TrafficLimit: 1024,
+				Inbounds:     []*proto.ProfileInbound{},
+			},
+		},
+	)
+
+	s := newTestHttpServer(nil)
+	s.Name = "node-with-inbounds"
+	s.localNode = &cluster.LocalNode{
+		Node: proto.Node{
+			Name:   "local-node",
+			NodeId: "local-node-id",
+		},
+	}
+	s.clusterNodes = &staticUsersClusterNodes{
+		nodes: []*cluster.Node{nodeWithInbounds, nodeEmpty},
+		token: testUsersClusterToken,
+	}
+
+	userGroup := s.RestfulServer.Group("/api", auth.AuthMiddleware(s.token, s.jwtSecret))
+	registerEndpoint(s, userGroup, s.userListEndpoint())
+	registerEndpoint(s, userGroup, s.profileEndpoint())
+	RegisterMCP(s)
+
+	ts := httptest.NewServer(s.RestfulServer)
+	t.Cleanup(ts.Close)
+
+	httpClient := ts.Client()
+	aliceJWT := makeJWT(t, s, "alice", "normal")
+	emptyUserJWT := makeJWT(t, s, "no-inbounds-anywhere", "normal")
+	ctx := context.Background()
+	aliceMCP := connectMCPClient(t, ts.URL, map[string]string{"Authorization": "Bearer " + aliceJWT})
+
+	doGetProfileMap := func(t *testing.T, path, jwt string) map[string][]map[string]any {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
+		if err != nil {
+			t.Fatalf("new request %s: %v", path, err)
+		}
+		req.Header.Set("Authorization", "Bearer "+jwt)
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("do request %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%d, want 200", path, resp.StatusCode)
+		}
+		var out map[string][]map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode GET %s: %v", path, err)
+		}
+		return out
+	}
+
+	t.Run("GET /api/profile omits node with zero inbounds", func(t *testing.T) {
+		got := doGetProfileMap(t, "/api/profile", aliceJWT)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 node in /api/profile, got %d: %+v", len(got), got)
+		}
+		if _, ok := got["node-empty"]; ok {
+			t.Fatalf("node-empty with 0 inbounds must be omitted from /api/profile: %+v", got)
+		}
+		if _, ok := got["node-with-inbounds"]; !ok {
+			t.Fatalf("node-with-inbounds missing from /api/profile: %+v", got)
+		}
+	})
+
+	t.Run("normal user GET /api/user omits node with zero inbounds", func(t *testing.T) {
+		got := doGetProfileMap(t, "/api/user", aliceJWT)
+		if len(got) != 1 {
+			t.Fatalf("expected 1 node in normal GET /api/user, got %d: %+v", len(got), got)
+		}
+		if _, ok := got["node-empty"]; ok {
+			t.Fatalf("node-empty with 0 inbounds must be omitted from GET /api/user: %+v", got)
+		}
+	})
+
+	t.Run("MCP get_profile omits node with zero inbounds", func(t *testing.T) {
+		res, err := aliceMCP.CallTool(ctx, &mcp.CallToolParams{Name: "get_profile"})
+		if err != nil || res.IsError {
+			t.Fatalf("MCP get_profile failed: err=%v res=%+v", err, res)
+		}
+		var got map[string][]map[string]any
+		if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
+			t.Fatalf("unmarshal MCP get_profile: %v", err)
+		}
+		if len(got) != 1 {
+			t.Fatalf("expected 1 node in MCP get_profile, got %d: %+v", len(got), got)
+		}
+		if _, ok := got["node-empty"]; ok {
+			t.Fatalf("node-empty with 0 inbounds must be omitted from MCP get_profile: %+v", got)
+		}
+		if got["node-with-inbounds"][0]["auth_token"] != "[REDACTED]" {
+			t.Fatalf("expected auth_token=[REDACTED], got %#v", got["node-with-inbounds"][0]["auth_token"])
+		}
+	})
+
+	t.Run("targeted empty node and user with zero inbounds everywhere return empty map", func(t *testing.T) {
+		gotTargeted := doGetProfileMap(t, "/api/profile?target=node-empty", aliceJWT)
+		if len(gotTargeted) != 0 {
+			t.Fatalf("expected empty map for ?target=node-empty, got %+v", gotTargeted)
+		}
+		gotAllEmpty := doGetProfileMap(t, "/api/profile", emptyUserJWT)
+		if len(gotAllEmpty) != 0 {
+			t.Fatalf("expected empty map when user has no inbounds on any node, got %+v", gotAllEmpty)
 		}
 	})
 }

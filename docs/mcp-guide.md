@@ -249,8 +249,8 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | MCP 工具名 | 对应 HTTP 路由 | 权限 | 参数说明 | 功能与注意事项 |
 |---|---|---|---|---|
 | `get_node_status` | `GET /api/status` | `ScopeUser` | `target?`（默认 `"all"`） | 查询节点内存、CPU、网络收发/速率、TCP 连接数、Goroutine 与版本 |
-| `list_users` | `GET /api/user` | `ScopeUser` | `target?`（默认 `"all"`） | Admin 返回全量用户（含 `group`，`auth_token` 已脱敏为 `"[REDACTED]"`）；普通用户仅返回自身（`inbounds` 仅含通过统一分组校验——inbound `groups` 非空时覆盖 `node.groups`，为空时继承 `node.groups` 且集群空 `node.groups` 为 Fail-Closed——并分配端口的入站，`auth_token` 已脱敏） |
-| `get_profile` | `GET /api/profile` | `ScopeUser`（需 JWT） | `target?`（默认 `"all"`） | 返回当前登录用户的完整 profile 与已授权 inbound 端口（受 inbound `groups` 覆盖/继承 `node.groups` 过滤，集群模式严格要求 `user.group` 匹配且空 `node.groups` 为 Fail-Closed；`auth_token` 已脱敏） |
+| `list_users` | `GET /api/user` | `ScopeUser` | `target?`（默认 `"all"`） | Admin 返回全量用户（含 `group`，`auth_token` 已脱敏为 `"[REDACTED]"`）；普通用户仅返回自身（`inbounds` 仅含通过统一分组校验——inbound `groups` 非空时覆盖 `node.groups`，为空时继承 `node.groups` 且集群空 `node.groups` 为 Fail-Closed——并分配端口的入站，无可用入站的节点会被省略，`auth_token` 已脱敏） |
+| `get_profile` | `GET /api/profile` | `ScopeUser`（需 JWT） | `target?`（默认 `"all"`） | 返回当前登录用户的完整 profile 与已授权 inbound 端口（受 inbound `groups` 覆盖/继承 `node.groups` 过滤，集群模式严格要求 `user.group` 匹配且空 `node.groups` 为 Fail-Closed；若用户在某节点已无任何可用 inbound，响应中会省略该节点；`auth_token` 已脱敏） |
 | `list_nodes` | `GET /api/node` | `ScopeAdmin` | 无 | 获取集群节点目录（含 `node_id`、`duplicate_name`、`groups`） |
 | `list_containers` | `GET /api/containers` | `ScopeAdmin` | `target?`（默认 `"all"`）、`include_disabled?`（默认 `false`） | 获取目标节点已启用的 container 类型（`nodes`，始终仅含已启用项，如 `xray`/`mihomo`/`singbox`/`hysteria`/`snell`）及能力/状态详情（`details.<node>[]` 含 `type`、`supports_chain`、`enabled`、`state`、`version`、`source`；`include_disabled=true` 时包含已禁用/未加载容器） |
 | `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户分组过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`groups`、`remark`、`chain_ref?`（集群内联动出口拓扑与 `relay_id`）及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
