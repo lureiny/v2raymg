@@ -75,6 +75,8 @@ func persistenceServer(t *testing.T, store NodeStore) *EndNodeServer {
 
 func registeredPeer(name, id string, port int32) *cluster.Node {
 	n := &cluster.Node{Node: &proto.Node{Name: name, Host: "10.0.0.9", Port: port, NodeId: id}}
+	n.SetInToken("in-" + id)
+	n.SetOutToken("out-" + id)
 	n.SetRecvHeartBeatTime(time.Now().Unix())
 	n.SetReportHeartBeatTime(time.Now().Unix())
 	return n
@@ -118,6 +120,8 @@ func TestReconcileNodeStore_SkipsSelfAndStaticPeers(t *testing.T) {
 	// Give it an identity and make it look fully registered, so only the isLocal
 	// check can exclude it.
 	if n, ok := s.clusterState.AdoptIdentity("10.0.0.7", 3003, "static-id", "static-peer"); ok {
+		n.SetInToken("in-static")
+		n.SetOutToken("out-static")
 		n.SetRecvHeartBeatTime(time.Now().Unix())
 		n.SetReportHeartBeatTime(time.Now().Unix())
 	} else {
@@ -140,6 +144,8 @@ func TestReconcileNodeStore_SkipsPeersWithoutIdentity(t *testing.T) {
 	s := persistenceServer(t, store)
 
 	anon := &cluster.Node{Node: &proto.Node{Host: "10.0.0.6", Port: 3010}}
+	anon.SetInToken("in-anon")
+	anon.SetOutToken("out-anon")
 	anon.SetRecvHeartBeatTime(time.Now().Unix())
 	anon.SetReportHeartBeatTime(time.Now().Unix())
 	s.clusterState.Add(anon)
@@ -197,6 +203,7 @@ func TestReconcileNodeStore_RenameKeepsOneRow(t *testing.T) {
 	if res.Outcome != cluster.ResolveMoved {
 		t.Fatalf("outcome = %v, want moved", res.Outcome)
 	}
+	res.Node.SetOutToken("out-stable-id")
 	res.Node.SetReportHeartBeatTime(time.Now().Unix())
 
 	s.reconcileNodeStore()
@@ -254,7 +261,7 @@ func TestReconcileNodeStore_NilStoreIsNoop(t *testing.T) {
 // TestLoadedNodeIsNotTreatedAsRegistered is the trap this design most easily falls
 // into. A node loaded from the database must be retryable — IsValid true, so the
 // heartbeat round dials it — but must NOT look authenticated: IsCompleteRegister
-// checks the two heartbeat timestamps and verifies no token at all, so stamping
+// requires both non-empty tokens and fresh heartbeat timestamps, so stamping
 // those at load time would put a peer this process has never spoken to straight
 // into the set it advertises to everyone else.
 func TestLoadedNodeIsNotTreatedAsRegistered(t *testing.T) {

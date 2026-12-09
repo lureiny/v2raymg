@@ -138,6 +138,8 @@ func TestComputeNodesSum_SkipsNilEntries(t *testing.T) {
 // completeNode builds a node that satisfies IsCompleteRegister().
 func completeNode(name, host string, port int32) *cluster.Node {
 	n := &cluster.Node{Node: protoNode(name, host, port)}
+	n.SetInToken("in-" + name)
+	n.SetOutToken("out-" + name)
 	n.SetRecvHeartBeatTime(time.Now().Unix())
 	n.SetReportHeartBeatTime(time.Now().Unix())
 	return n
@@ -188,8 +190,15 @@ func TestGetAdvertisedNodes_ExcludesIncompleteRegistration(t *testing.T) {
 
 	// Only one direction of the registration completed.
 	halfway := &cluster.Node{Node: protoNode("node-b", "10.0.0.2", 2001)}
+	halfway.SetInToken("in-b")
 	halfway.SetRecvHeartBeatTime(time.Now().Unix())
 	c.Add(halfway)
+
+	// Fresh timestamps without tokens must also stay excluded.
+	noTokens := &cluster.Node{Node: protoNode("node-d", "10.0.0.4", 2003)}
+	noTokens.SetRecvHeartBeatTime(time.Now().Unix())
+	noTokens.SetReportHeartBeatTime(time.Now().Unix())
+	c.Add(noTokens)
 
 	// Never registered at all.
 	c.Add(&cluster.Node{Node: protoNode("node-c", "10.0.0.3", 2002)})

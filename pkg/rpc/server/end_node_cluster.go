@@ -311,6 +311,8 @@ func (s *EndNodeServer) registerToEndNode(node *cluster.Node, wg *sync.WaitGroup
 		case 100:
 			log.Error("peer rejected our own address as invalid; check end_node.proxy_host and end_node.name",
 				"err", errMsg, "dst_host", node.Host, "dst_port", node.Port, "dst_name", node.Name)
+		case 102:
+			// Repeated register: peer already holds a valid session and returned the token in Data.
 		default:
 			// Includes 105 from a pre-2.8 peer, which still refuses a changed
 			// address. Keep retrying; its stale entry ages out within NodeTimeOut.
@@ -319,10 +321,12 @@ func (s *EndNodeServer) registerToEndNode(node *cluster.Node, wg *sync.WaitGroup
 				"dst_host", node.Host, "dst_port", node.Port, "dst_name", node.Name)
 		}
 	}
-	if len(registerRsp.GetData()) != 0 {
+	if (registerRsp.GetCode() == 0 || registerRsp.GetCode() == 102) && len(registerRsp.GetData()) != 0 {
 		token := string(registerRsp.GetData())
 		node.SetOutToken(token)
 		node.SetReportHeartBeatTime(time.Now().Unix())
+	} else if registerRsp.GetCode() != 0 && registerRsp.GetCode() != 102 {
+		node.SetOutToken("")
 	}
 }
 
@@ -496,12 +500,13 @@ func (s *EndNodeServer) heartbeatToEndNode(node *cluster.Node, wg *sync.WaitGrou
 	}
 	if heartBeatRsp.GetCode() != 0 {
 		node.SetOutToken("")
-		node.SetReportHeartBeatTime(time.Now().Unix())
 		log.Error("heartbeat to end node failed",
 			"err", heartBeatRsp.GetMsg(), "dst_host", node.Host, "dst_port", node.Port, "dst_name", node.Name,
 		)
 	} else {
-		node.SetReportHeartBeatTime(time.Now().Unix())
+		if node.GetOutToken() != "" {
+			node.SetReportHeartBeatTime(time.Now().Unix())
+		}
 		// Empty in steady state; populated when the peer is answering a reconcile
 		// heartbeat or still treats us as legacy.
 		mergeRemoteNodes(heartBeatRsp.GetNodesMap(), s, "End")
@@ -645,10 +650,7 @@ func (s *EndNodeServer) registerOrHeartBeatToEndNode(stopCh <-chan struct{}) {
 		if node.IsSelf() {
 			continue
 		}
-		if node.IsLocal() {
-			node.SetReportHeartBeatTime(time.Now().Unix())
-		}
-		if !node.IsValid() {
+		if !node.IsValid() && !node.IsLocal() {
 			// Skip only this invalid node; using return here (finding #7)
 			// aborted the whole round, so a single stale peer silently
 			// starved every subsequent node of heartbeat/registration.

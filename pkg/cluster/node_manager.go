@@ -335,6 +335,18 @@ func findByAddrLocked(nodes *map[string]*Node, host string, port int32, exceptKe
 	return nil
 }
 
+func findProvisionalByAddrLocked(nodes *map[string]*Node, host string, port int32) *Node {
+	for _, n := range *nodes {
+		if n.isSelf || n.GetNodeId() != "" {
+			continue
+		}
+		if n.GetHost() == host && n.GetPort() == port {
+			return n
+		}
+	}
+	return nil
+}
+
 // LookupPeer finds the directory entry a peer's self-description refers to.
 //
 // Resolution order is deliberate:
@@ -530,7 +542,9 @@ func (nm *NodeManager) ResolveRegistration(claim *proto.Node, freshToken string,
 
 	if inc == nil {
 		n := nodeFromClaim(claim, freshToken, now, false, now)
-		nm.absorbAddrLocked(&res, claim.GetHost(), claim.GetPort(), DirectoryKey(n))
+		if nm.absorbAddrLocked(&res, claim.GetHost(), claim.GetPort(), DirectoryKey(n)) {
+			n.isLocal = true
+		}
 		(*nm.nodes)[DirectoryKey(n)] = n
 		res.Outcome, res.Node = ResolveNew, n
 		nm.clearDirtyLocked(n.GetNodeId())
@@ -540,7 +554,7 @@ func (nm *NodeManager) ResolveRegistration(claim *proto.Node, freshToken string,
 	res.PrevName, res.PrevHost, res.PrevPort = inc.GetName(), inc.GetHost(), inc.GetPort()
 	res.PrevNodeID = inc.GetNodeId()
 
-	addrChanged := inc.GetHost() != claim.GetHost() || inc.GetPort() != claim.GetPort()
+	addrChanged := inc.GetHost() != claim.GetHost() || inc.GetPort() != claim.GetPort() || inc.GetTls() != claim.GetTls()
 	nameChanged := inc.GetName() != claim.GetName()
 	// An id is only "changed" when both sides actually have one. An empty id on
 	// either side is the normal state for a static seed, a replayed database row
@@ -548,13 +562,14 @@ func (nm *NodeManager) ResolveRegistration(claim *proto.Node, freshToken string,
 	idChanged := claim.GetNodeId() != "" && inc.GetNodeId() != "" && claim.GetNodeId() != inc.GetNodeId()
 	idLearned := claim.GetNodeId() != "" && inc.GetNodeId() == ""
 
-	// Nothing identity-bearing changed. Note this is also the path an id-less
-	// (pre-2.8) repeat from an already-identified peer takes: such a claim can
-	// only have matched by ADDRESS, and with the same name and address there is
-	// nothing to apply — so an identity we already learned is preserved here by
-	// construction, without any special case, and a single legacy exchange cannot
-	// strip identity off the directory.
-	if !addrChanged && !nameChanged && !idChanged && !idLearned {
+	// Nothing identity-bearing changed (and no unabsorbed provisional seed at this
+	// address). Note this is also the path an id-less (pre-2.8) repeat from an
+	// already-identified peer takes: such a claim can only have matched by
+	// ADDRESS, and with the same name and address there is nothing to apply —
+	// so an identity we already learned is preserved here by construction, without
+	// any special case, and a single legacy exchange cannot strip identity off
+	// the directory.
+	if !addrChanged && !nameChanged && !idChanged && !idLearned && findProvisionalByAddrLocked(nm.nodes, claim.GetHost(), claim.GetPort()) == nil {
 		if inc.RegisteredLocal() {
 			res.Outcome, res.Token, res.Repeat = ResolveSame, inc.GetInToken(), true
 		} else {
@@ -598,7 +613,12 @@ func (nm *NodeManager) ResolveRegistration(claim *proto.Node, freshToken string,
 		// dropping out of each other's advertised sets and churning the digest —
 		// purely to record a field that changes nothing about reachability.
 		inc.handOffRuntimeTo(repl)
-		repl.inToken = freshToken
+		if !nameChanged && !idLearned && inc.RegisteredLocal() {
+			res.Token, res.Repeat = inc.GetInToken(), true
+			repl.inToken = inc.GetInToken()
+		} else {
+			repl.inToken = freshToken
+		}
 		repl.recvHeartBeatTime = now
 	}
 	delete(*nm.nodes, DirectoryKey(inc))
@@ -612,11 +632,13 @@ func (nm *NodeManager) ResolveRegistration(claim *proto.Node, freshToken string,
 	case nameChanged:
 		res.Outcome = ResolveRenamed
 	default:
-		res.Outcome = ResolveSame // pure id learn
+		res.Outcome = ResolveSame // pure id learn or seed absorption
 	}
 
 	newKey := DirectoryKey(repl)
-	nm.absorbAddrLocked(&res, claim.GetHost(), claim.GetPort(), newKey)
+	if nm.absorbAddrLocked(&res, claim.GetHost(), claim.GetPort(), newKey) {
+		repl.isLocal = true
+	}
 	(*nm.nodes)[newKey] = repl
 	res.Node = repl
 	nm.clearDirtyLocked(repl.GetNodeId())
@@ -633,8 +655,10 @@ func (nm *NodeManager) ResolveRegistration(claim *proto.Node, freshToken string,
 //
 // It never touches the heartbeat timestamps, so an entry adopted this way still
 // looks un-registered until a real handshake completes. Stamping them here would
-// be the classic trap: IsCompleteRegister verifies no token, so a peer we have
-// merely phoned would be advertised to the cluster as authenticated.
+// be the classic trap: IsCompleteRegister requires both tokens and fresh
+// heartbeat timestamps, and an adopted entry may already hold one direction's
+// token — stamping timestamps here would advertise a peer before bidirectional
+// auth completed.
 //
 // Returns the entry now on file and whether anything changed.
 func (nm *NodeManager) AdoptIdentity(host string, port int32, nodeID, name string) (*Node, bool) {
@@ -643,10 +667,15 @@ func (nm *NodeManager) AdoptIdentity(host string, port int32, nodeID, name strin
 	}
 	nm.lock.Lock()
 
-	inc := findByAddrLocked(nm.nodes, host, port, "")
-	if inc == nil || inc.GetNodeId() != "" {
+	inc := findProvisionalByAddrLocked(nm.nodes, host, port)
+	if inc == nil {
+		inc = findByAddrLocked(nm.nodes, host, port, "")
 		nm.lock.Unlock()
 		return inc, false
+	}
+	if existing := (*nm.nodes)[nodeID]; existing != nil && existing.isSelf {
+		nm.lock.Unlock()
+		return existing, false
 	}
 
 	repl := &Node{
@@ -660,7 +689,17 @@ func (nm *NodeManager) AdoptIdentity(host string, port int32, nodeID, name strin
 
 	delete(*nm.nodes, DirectoryKey(inc))
 	var swept ResolveResult
-	nm.absorbAddrLocked(&swept, host, port, nodeID)
+	if existing := (*nm.nodes)[nodeID]; existing != nil {
+		if existing.IsLocal() {
+			repl.isLocal = true
+		}
+		if conn := existing.takeConn(); conn != nil {
+			swept.RetiredConns = append(swept.RetiredConns, conn)
+		}
+	}
+	if nm.absorbAddrLocked(&swept, host, port, nodeID) {
+		repl.isLocal = true
+	}
 	(*nm.nodes)[nodeID] = repl
 	delete(nm.dirty, nodeID)
 	nm.lock.Unlock()
@@ -732,7 +771,8 @@ func pickName(reported, configured string) string {
 // still actively registered is NOT removed: two live nodes on one address is a
 // misconfiguration worth shouting about, but deleting a peer that is
 // demonstrably talking to us would be worse than leaving the duplicate.
-func (nm *NodeManager) absorbAddrLocked(res *ResolveResult, host string, port int32, keepKey string) {
+func (nm *NodeManager) absorbAddrLocked(res *ResolveResult, host string, port int32, keepKey string) bool {
+	absorbedLocal := false
 	for key, other := range *nm.nodes {
 		if key == keepKey || other.isSelf {
 			continue
@@ -744,6 +784,9 @@ func (nm *NodeManager) absorbAddrLocked(res *ResolveResult, host string, port in
 			res.LiveAddrRivals = append(res.LiveAddrRivals, key)
 			continue
 		}
+		if other.IsLocal() {
+			absorbedLocal = true
+		}
 		if conn := other.takeConn(); conn != nil {
 			res.RetiredConns = append(res.RetiredConns, conn)
 		}
@@ -751,6 +794,7 @@ func (nm *NodeManager) absorbAddrLocked(res *ResolveResult, host string, port in
 		res.Absorbed = append(res.Absorbed, key)
 		nm.tombstoneLocked(res, other.GetNodeId(), time.Now().Unix())
 	}
+	return absorbedLocal
 }
 
 func (nm *NodeManager) tombstoneLocked(res *ResolveResult, nodeID string, now int64) {

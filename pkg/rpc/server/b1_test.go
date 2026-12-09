@@ -101,12 +101,66 @@ func TestCheckReplay_RegisterNodeIsExemptFromIdentityBinding(t *testing.T) {
 		t.Errorf("RegisterNode was rejected for carrying a stale destination identity: %v", err)
 	}
 
-	// The name binding still applies to RegisterNode, as do nonce and timestamp.
+	// Both destination identity AND name bindings are exempted on RegisterNode so
+	// a peer holding a stale cached name/id (after rename or same-IP replacement)
+	// can still reach RegisterNode and learn the responder's real identity/name.
+	// Nonce and timestamp replay protections still apply.
 	other := authReq("b1-register-wrong-name", "someone-else", "tok")
-	if err := checkReplay(other, "self", "its-new-identity", true); err == nil {
-		t.Error("the destination NAME binding must still apply to RegisterNode")
+	other.NodeAuthInfo.DestNodeId = "old-cached-id"
+	if err := checkReplay(other, "self", "its-new-identity", true); err != nil {
+		t.Errorf("RegisterNode was rejected for carrying a differing cached dest_node: %v", err)
 	}
 	if err := checkReplay(r, "self", "its-new-identity", true); err == nil {
 		t.Error("nonce replay protection must still apply to RegisterNode")
+	}
+}
+
+// TestCheckReplay_RenameWithMatchingDestNodeID verifies D6-3: when both
+// dest_node_id and selfID are non-empty and match, a stale dest_node name (due
+// to peer rename) is allowed on non-register RPCs so HeartBeat can proceed and
+// return the new ResponderName for RefreshName.
+func TestCheckReplay_RenameWithMatchingDestNodeID(t *testing.T) {
+	r := authReq("b1-rename-hb", "old-peer-name", "tok")
+	r.NodeAuthInfo.DestNodeId = "peer-stable-id"
+	if err := checkReplay(r, "new-peer-name", "peer-stable-id", false); err != nil {
+		t.Errorf("non-register RPC with matching dest_node_id and stale dest_node was rejected: %v", err)
+	}
+
+	// Mismatched dest_node_id must still be rejected even if dest_node happens
+	// to match selfName.
+	rBad := authReq("b1-rename-wrong-id", "new-peer-name", "tok")
+	rBad.NodeAuthInfo.DestNodeId = "other-id"
+	if err := checkReplay(rBad, "new-peer-name", "peer-stable-id", false); err == nil {
+		t.Error("mismatched dest_node_id must still be rejected when dest_node matches")
+	}
+}
+
+// TestCheckReplay_LegacyEmptyIDFallback verifies D6-3: when either
+// dest_node_id or selfID is empty, checkReplay falls back to dest_node == selfName
+// and rejects mismatched destination names.
+func TestCheckReplay_LegacyEmptyIDFallback(t *testing.T) {
+	// Empty dest_node_id + mismatched dest_node -> rejected
+	r1 := authReq("b1-legacy-empty-destid", "wrong-name", "tok")
+	if err := checkReplay(r1, "self", "self-id", false); err == nil {
+		t.Error("expected rejection when dest_node_id is empty and dest_node mismatches")
+	}
+
+	// Empty selfID + mismatched dest_node -> rejected
+	r2 := authReq("b1-legacy-empty-selfid", "wrong-name", "tok")
+	r2.NodeAuthInfo.DestNodeId = "some-id"
+	if err := checkReplay(r2, "self", "", false); err == nil {
+		t.Error("expected rejection when selfID is empty and dest_node mismatches")
+	}
+
+	// Empty both IDs + mismatched dest_node -> rejected
+	r3 := authReq("b1-legacy-both-empty", "wrong-name", "tok")
+	if err := checkReplay(r3, "self", "", false); err == nil {
+		t.Error("expected rejection when both IDs are empty and dest_node mismatches")
+	}
+
+	// Empty dest_node_id + empty dest_node (unconfirmed static seed) -> allowed
+	r4 := authReq("b1-legacy-unconfirmed-seed", "", "tok")
+	if err := checkReplay(r4, "self", "self-id", false); err != nil {
+		t.Errorf("unconfirmed seed without dest_node should pass: %v", err)
 	}
 }

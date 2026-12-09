@@ -17,8 +17,8 @@ type authInfoCarrier interface {
 // nonceCache remembers recently-seen request nonces to reject duplicates within
 // the accepted timestamp window. Entries older than 2x the window are swept.
 type nonceCache struct {
-	mu       sync.Mutex
-	seen     map[string]int64 // nonce -> first-seen unix micros
+	mu        sync.Mutex
+	seen      map[string]int64 // nonce -> first-seen unix micros
 	lastSwept int64
 }
 
@@ -53,23 +53,25 @@ var serverNonceCache = newNonceCache()
 // the drift window, a destination binding (so a frame captured for another node
 // cannot be replayed here), and a non-duplicate nonce.
 //
-// The destination is checked against this node's identity first and its name
-// second. Both are tolerant of an empty value on the wire — a sender that has
-// not learned our id yet, or a peer older than the field — but a mismatched
-// non-empty value is rejected. The id check is the one that still holds when two
-// nodes are misconfigured with the same name, which the identity-keyed directory
-// permits rather than refusing outright.
-// isRegister exempts RegisterNode from the identity binding. That call is
-// precisely the one that REPAIRS a stale identity: a peer whose database was
-// rebuilt comes back with a new id, so everyone still holding the old one
-// addresses it by that old id. Enforcing the binding here would reject the
-// repair at the interceptor, the response carrying the responder's real identity
-// would never come back, and the tombstone path could never fire — the mechanism
-// would be unreachable in exactly the scenario it was written for.
+// When both the wire dest_node_id and selfID are non-empty, identity is the
+// authoritative destination binding: dest_node_id == selfID suffices and the
+// mutable dest_node name check is skipped so a peer holding a stale cached name
+// can still reach a renamed node (and learn its new name from ResponderName).
+// The dest_node name check is kept only as a fallback when either dest_node_id
+// or selfID is empty (legacy peers or unconfirmed seeds).
+//
+// isRegister exempts RegisterNode from both destination identity and name
+// bindings. That call is precisely the one that REPAIRS a stale identity or
+// cached name: a peer whose database was rebuilt (or another node replacing a
+// decommissioned IP under a new name and id) comes back with a new id/name, so
+// callers still holding the old entry address RegisterNode to it. Enforcing
+// either binding here would reject the repair at the interceptor, the response
+// carrying the responder's real identity and name would never come back, and the
+// tombstone/rename path could never fire.
 //
 // The exemption is narrow: RegisterNodeReq carries no payload beyond the auth
 // info, the request is still encrypted under the cluster token, and the nonce,
-// timestamp, dest_node name and dest_method bindings all still apply.
+// timestamp, and dest_method bindings all still apply.
 func checkReplay(req interface{}, selfName, selfID string, isRegister bool) error {
 	carrier, ok := req.(authInfoCarrier)
 	if !ok || carrier.GetNodeAuthInfo() == nil {
@@ -90,11 +92,15 @@ func checkReplay(req interface{}, selfName, selfID string, isRegister bool) erro
 		return fmt.Errorf("request timestamp out of window (drift %dms)", drift/1000)
 	}
 
-	if destID := ai.GetDestNodeId(); !isRegister && destID != "" && selfID != "" && destID != selfID {
-		return fmt.Errorf("request destined for node_id %q, not this node %q", destID, selfID)
-	}
-	if dest := ai.GetDestNode(); dest != "" && selfName != "" && dest != selfName {
-		return fmt.Errorf("request destined for %q, not this node %q", dest, selfName)
+	if !isRegister {
+		destID := ai.GetDestNodeId()
+		if destID != "" && selfID != "" {
+			if destID != selfID {
+				return fmt.Errorf("request destined for node_id %q, not this node %q", destID, selfID)
+			}
+		} else if dest := ai.GetDestNode(); dest != "" && selfName != "" && dest != selfName {
+			return fmt.Errorf("request destined for %q, not this node %q", dest, selfName)
+		}
 	}
 
 	if len(ai.GetNonce()) == 0 {

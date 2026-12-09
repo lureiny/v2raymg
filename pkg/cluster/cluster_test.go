@@ -55,11 +55,83 @@ func TestNode_IsValid_Expired(t *testing.T) {
 
 func TestNode_IsCompleteRegister_Both(t *testing.T) {
 	n := makeNode("n1", "10.0.0.1", 2000, "c1")
+	n.SetInToken("in-tok")
+	n.SetOutToken("out-tok")
 	n.SetRecvHeartBeatTime(time.Now().Unix())
 	n.SetReportHeartBeatTime(time.Now().Unix())
 	if !n.IsCompleteRegister() {
 		t.Error("expected complete register")
 	}
+}
+
+func TestNode_IsCompleteRegister_MissingTokens(t *testing.T) {
+	now := time.Now().Unix()
+	cases := []struct {
+		name     string
+		inToken  string
+		outToken string
+		recvTime int64
+		repTime  int64
+	}{
+		{"missing both tokens", "", "", now, now},
+		{"missing inToken", "", "out-tok", now, now},
+		{"missing outToken", "in-tok", "", now, now},
+		{"expired recvTime", "in-tok", "out-tok", now - cluster.NodeTimeOut - 1, now},
+		{"expired reportTime", "in-tok", "out-tok", now, now - cluster.NodeTimeOut - 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := makeNode("n1", "10.0.0.1", 2000, "c1")
+			n.SetInToken(tc.inToken)
+			n.SetOutToken(tc.outToken)
+			n.SetRecvHeartBeatTime(tc.recvTime)
+			n.SetReportHeartBeatTime(tc.repTime)
+			if n.IsCompleteRegister() {
+				t.Errorf("expected IsCompleteRegister() == false for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestNode_AuthAndTouch_RejectsEmptyTokens(t *testing.T) {
+	t.Run("node with empty inToken rejects empty incoming token", func(t *testing.T) {
+		n := makeNode("n1", "10.0.0.1", 2000, "c1")
+		if err := n.AuthAndTouch(""); err == nil {
+			t.Fatal("expected error when both node inToken and incoming token are empty")
+		}
+		if got := n.GetRecvHeartBeatTime(); got != 0 {
+			t.Errorf("recvHeartBeatTime = %d, want 0 after failed auth", got)
+		}
+	})
+
+	t.Run("node with non-empty inToken rejects empty incoming token", func(t *testing.T) {
+		n := makeNode("n1", "10.0.0.1", 2000, "c1")
+		n.SetInToken("secret")
+		if err := n.AuthAndTouch(""); err == nil {
+			t.Fatal("expected error for empty incoming token")
+		}
+		if got := n.GetRecvHeartBeatTime(); got != 0 {
+			t.Errorf("recvHeartBeatTime = %d, want 0 after failed auth", got)
+		}
+	})
+
+	t.Run("node with empty inToken rejects non-empty incoming token", func(t *testing.T) {
+		n := makeNode("n1", "10.0.0.1", 2000, "c1")
+		if err := n.AuthAndTouch("secret"); err == nil {
+			t.Fatal("expected error when node inToken is empty")
+		}
+	})
+
+	t.Run("matching non-empty token succeeds and touches recvHeartBeatTime", func(t *testing.T) {
+		n := makeNode("n1", "10.0.0.1", 2000, "c1")
+		n.SetInToken("secret")
+		if err := n.AuthAndTouch("secret"); err != nil {
+			t.Fatalf("expected success, got %v", err)
+		}
+		if got := n.GetRecvHeartBeatTime(); got == 0 {
+			t.Error("expected recvHeartBeatTime to be updated on success")
+		}
+	})
 }
 
 func TestNode_IsCompleteRegister_OnlyOne(t *testing.T) {

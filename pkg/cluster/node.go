@@ -144,9 +144,12 @@ func (n *Node) SetReportHeartBeatTime(t int64) {
 // write lock, so the check-then-act cannot race with a concurrent token/heartbeat
 // update on the same node.
 func (n *Node) AuthAndTouch(inToken string) error {
+	if inToken == "" {
+		return fmt.Errorf("wrong token")
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.inToken != inToken {
+	if n.inToken == "" || n.inToken != inToken {
 		return fmt.Errorf("wrong token")
 	}
 	if n.recvHeartBeatTime != 0 && n.recvHeartBeatTime+int64(HeartBeatTimeout) < time.Now().Unix() {
@@ -264,9 +267,8 @@ func (n *Node) CloseConn() {
 // closed.
 //
 // Deliberately NOT a general-purpose copy: the caller must not use it to fake
-// heartbeat timestamps onto an entry that has not actually completed a
-// handshake, since IsCompleteRegister verifies no token and would then admit an
-// unauthenticated peer into the advertised set.
+// tokens or heartbeat timestamps onto an entry that has not actually completed
+// a handshake.
 func (n *Node) handOffRuntimeTo(dst *Node) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -303,7 +305,8 @@ func (node *Node) IsCompleteRegister() bool {
 	currentTime := time.Now().Unix()
 	node.mu.RLock()
 	defer node.mu.RUnlock()
-	return node.recvHeartBeatTime+NodeTimeOut > currentTime &&
+	return node.inToken != "" && node.outToken != "" &&
+		node.recvHeartBeatTime+NodeTimeOut > currentTime &&
 		node.reportHeartBeatTime+NodeTimeOut > currentTime
 }
 

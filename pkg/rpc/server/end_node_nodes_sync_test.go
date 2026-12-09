@@ -60,6 +60,8 @@ func newNodesSyncServer(t *testing.T, selfName string, peers ...string) *EndNode
 	for _, name := range peers {
 		n := &cluster.Node{Node: testProtoNode(name)}
 		// Both directions of the registration done => IsCompleteRegister().
+		n.SetInToken("in-" + name)
+		n.SetOutToken("out-" + name)
 		n.SetRecvHeartBeatTime(time.Now().Unix())
 		n.SetReportHeartBeatTime(time.Now().Unix())
 		mgr.Add(n)
