@@ -307,9 +307,11 @@ func (m *ContainerMgr) instantiateContainer(ct contracts.ContainerType, cfgMap m
 	}
 
 	var newlyClaimed []uint32
-	if pd, ok := cfgObj.(PortDeclarator); ok {
+	var portsToTrack []uint32
+	if pd, ok := cfgObj.(PortDeclarator); ok && m.buildOpts.PortClaimer != nil {
 		unreserver, _ := m.buildOpts.PortClaimer.(PortUnreserver)
 		checker, hasChecker := m.buildOpts.PortClaimer.(interface{ IsPortAllocated(uint32) bool })
+		otherOwned := m.portsOwnedByOtherLocked(ct)
 		for _, p := range pd.FixedInboundPorts() {
 			if p == 0 {
 				continue
@@ -317,25 +319,92 @@ func (m *ContainerMgr) instantiateContainer(ct contracts.ContainerType, cfgMap m
 			if unreserver != nil && unreserver.IsPortReserved(p) {
 				continue
 			}
-			if m.buildOpts.PortClaimer != nil && hasChecker && !checker.IsPortAllocated(p) {
+			if otherOwned[p] {
+				continue
+			}
+			if hasChecker && !checker.IsPortAllocated(p) {
 				if _, err := ClaimInboundPort(m.buildOpts.PortClaimer, p); err != nil {
 					for _, claimed := range newlyClaimed {
 						ReleaseInboundPort(m.buildOpts.PortClaimer, claimed)
 					}
+					if cl, ok := instance.(Closable); ok {
+						cl.Close()
+					}
 					return nil, nil, fmt.Errorf("claim fixed inbound port %d for container %q: %w", p, ct, err)
 				}
 				newlyClaimed = append(newlyClaimed, p)
+				portsToTrack = append(portsToTrack, p)
+			} else if hasChecker {
+				// Already pre-claimed at startup and not owned by another container/relay.
+				portsToTrack = append(portsToTrack, p)
 			}
-			if m.claimedPorts == nil {
-				m.claimedPorts = make(map[contracts.ContainerType]map[uint32]bool)
-			}
-			if m.claimedPorts[ct] == nil {
-				m.claimedPorts[ct] = make(map[uint32]bool)
-			}
+		}
+	}
+	if len(portsToTrack) > 0 {
+		if m.claimedPorts == nil {
+			m.claimedPorts = make(map[contracts.ContainerType]map[uint32]bool)
+		}
+		if m.claimedPorts[ct] == nil {
+			m.claimedPorts[ct] = make(map[uint32]bool)
+		}
+		for _, p := range portsToTrack {
 			m.claimedPorts[ct][p] = true
 		}
 	}
 	return instance, newlyClaimed, nil
+}
+
+// portsOwnedByOtherLocked returns ports claimed by other containers, persisted
+// inbounds of other containers, or persisted chain relays. Caller must hold m.mu.
+func (m *ContainerMgr) portsOwnedByOtherLocked(ct contracts.ContainerType) map[uint32]bool {
+	owned := make(map[uint32]bool)
+	for otherCT, ports := range m.claimedPorts {
+		if otherCT == ct {
+			continue
+		}
+		for p, ok := range ports {
+			if ok {
+				owned[p] = true
+			}
+		}
+	}
+	if m.buildOpts.StoreMgr != nil {
+		if ibStore := m.buildOpts.StoreMgr.InboundStore(); ibStore != nil {
+			if records, err := ibStore.Load(); err == nil {
+				ctOwnPersisted := make(map[uint32]bool)
+				otherPersisted := make(map[uint32]bool)
+				for _, rec := range records {
+					if rec == nil {
+						continue
+					}
+					p, ok := ParsePersistedPort(rec)
+					if !ok || p == 0 {
+						continue
+					}
+					if contracts.NormalizeContainerType(rec.ContainerType) == ct {
+						ctOwnPersisted[p] = true
+					} else {
+						otherPersisted[p] = true
+					}
+				}
+				for p := range otherPersisted {
+					if !ctOwnPersisted[p] {
+						owned[p] = true
+					}
+				}
+			}
+		}
+		if crStore := m.buildOpts.StoreMgr.ChainRelayStore(); crStore != nil {
+			if recs, err := crStore.List(); err == nil {
+				for _, rec := range recs {
+					if rec != nil && rec.BindPort > 0 {
+						owned[rec.BindPort] = true
+					}
+				}
+			}
+		}
+	}
+	return owned
 }
 
 // EnableContainer dynamically enables, starts, restores, and persists a
@@ -585,14 +654,19 @@ func (m *ContainerMgr) EnableContainer(ctx context.Context, rawType string, cfgO
 			m.claimedPorts[ct][p] = true
 		}
 	}
+	otherOwned := m.portsOwnedByOtherLocked(ct)
+	var releaseStale []uint32
 	for _, p := range stalePorts {
 		if m.claimedPorts[ct] != nil {
 			delete(m.claimedPorts[ct], p)
 		}
+		if !otherOwned[p] {
+			releaseStale = append(releaseStale, p)
+		}
 	}
 	m.mu.Unlock()
 
-	for _, p := range stalePorts {
+	for _, p := range releaseStale {
 		ReleaseInboundPort(m.buildOpts.PortClaimer, p)
 	}
 

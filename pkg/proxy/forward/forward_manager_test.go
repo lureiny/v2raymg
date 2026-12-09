@@ -4,8 +4,11 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 )
 
 func newTestManager(t *testing.T) *DefaultForwardManager {
@@ -599,8 +602,8 @@ func TestForwardManager_ClientLimitViaRule(t *testing.T) {
 
 	// Create rule with MaxClients = 2
 	rule := ForwardRule{
-		Username:    "user@test.com",
-		TargetAddr:  "127.0.0.1:8080",
+		Username:   "user@test.com",
+		TargetAddr: "127.0.0.1:8080",
 		MaxClients: 2, // This sets the client limit
 	}
 	_, err := m.AddRule(rule)
@@ -764,5 +767,146 @@ func TestForwardManager_AllocatePort_SharesPoolWithAddRule(t *testing.T) {
 	}
 	if rule.ListenPort != p {
 		t.Errorf("AddRule used wrong port: got %d, want %d", rule.ListenPort, p)
+	}
+}
+
+func TestForwardManager_QueryTrafficStats_FilterBeforeResetAndProtocol(t *testing.T) {
+	m := newTestManager(t)
+	defer m.Close()
+
+	r1, err := m.AddRule(ForwardRule{
+		Username:      "alice",
+		ContainerType: contracts.ContainerXray,
+		InboundTag:    "in-vless",
+		Protocol:      contracts.ProtocolVLess,
+		TargetAddr:    "127.0.0.1:9",
+	})
+	if err != nil {
+		t.Fatalf("AddRule r1: %v", err)
+	}
+	r2, err := m.AddRule(ForwardRule{
+		Username:      "bob",
+		ContainerType: contracts.ContainerSingbox,
+		InboundTag:    "in-trojan",
+		Protocol:      contracts.ProtocolTrojan,
+		TargetAddr:    "127.0.0.1:9",
+	})
+	if err != nil {
+		t.Fatalf("AddRule r2: %v", err)
+	}
+
+	m.mu.RLock()
+	m.rules[r1.RuleKey()].counter.AddUpload(100)
+	m.rules[r1.RuleKey()].counter.AddDownload(200)
+	m.rules[r2.RuleKey()].counter.AddUpload(300)
+	m.rules[r2.RuleKey()].counter.AddDownload(400)
+	m.mu.RUnlock()
+
+	// Query ONLY alice with Reset=true: bob's counters MUST NOT be reset,
+	// and alice's Protocol field MUST be populated.
+	res := m.QueryTrafficStats(TrafficQuery{
+		Username: "alice",
+		Reset:    true,
+	})
+	if len(res.Records) != 1 {
+		t.Fatalf("expected 1 record for alice, got %d", len(res.Records))
+	}
+	rec := res.Records[0]
+	if rec.Protocol != contracts.ProtocolVLess {
+		t.Errorf("Protocol = %q, want %q", rec.Protocol, contracts.ProtocolVLess)
+	}
+	if rec.UplinkBytes != 100 || rec.DownlinkBytes != 200 {
+		t.Errorf("alice bytes = (%d, %d), want (100, 200)", rec.UplinkBytes, rec.DownlinkBytes)
+	}
+	if res.TotalUplink != 100 || res.TotalDownlink != 200 {
+		t.Errorf("totals = (%d, %d), want (100, 200)", res.TotalUplink, res.TotalDownlink)
+	}
+
+	// Verify alice was reset while bob's counters remained intact.
+	aliceAfter := m.QueryTrafficStats(TrafficQuery{Username: "alice", Reset: false})
+	if aliceAfter.TotalUplink != 0 || aliceAfter.TotalDownlink != 0 {
+		t.Errorf("alice should be reset to 0, got (%d, %d)", aliceAfter.TotalUplink, aliceAfter.TotalDownlink)
+	}
+	bobAfter := m.QueryTrafficStats(TrafficQuery{Username: "bob", Reset: false})
+	if len(bobAfter.Records) != 1 || bobAfter.TotalUplink != 300 || bobAfter.TotalDownlink != 400 {
+		t.Errorf("bob counters were wiped by filtered Reset=true query! got %+v", bobAfter)
+	}
+	if bobAfter.Records[0].Protocol != contracts.ProtocolTrojan {
+		t.Errorf("bob Protocol = %q, want %q", bobAfter.Records[0].Protocol, contracts.ProtocolTrojan)
+	}
+}
+
+func TestForwardManager_RemoveRulesByUserAndInbound_SkipsNotFound(t *testing.T) {
+	m := newTestManager(t)
+	defer m.Close()
+
+	r1, err := m.AddRule(ForwardRule{
+		Username:      "alice",
+		ContainerType: "xray",
+		InboundTag:    "in1",
+		TargetAddr:    "127.0.0.1:9",
+	})
+	if err != nil {
+		t.Fatalf("AddRule r1: %v", err)
+	}
+	r2, err := m.AddRule(ForwardRule{
+		Username:      "alice",
+		ContainerType: "xray",
+		InboundTag:    "in2",
+		TargetAddr:    "127.0.0.1:9",
+	})
+	if err != nil {
+		t.Fatalf("AddRule r2: %v", err)
+	}
+
+	// Deterministic test: a stale/missing key in the batch must not abort removal of remaining keys.
+	if err := m.removeRulesByKeys([]string{r1.RuleKey(), "xray:already-gone:alice", r2.RuleKey()}); err != nil {
+		t.Fatalf("removeRulesByKeys returned unexpected error: %v", err)
+	}
+	if len(m.GetRulesByUser("alice")) != 0 {
+		t.Fatalf("expected all remaining rules for alice to be removed, got %d", len(m.GetRulesByUser("alice")))
+	}
+
+	// Concurrent deletion test for RemoveRulesByUser and RemoveRulesByInbound.
+	for round := 0; round < 5; round++ {
+		var keys []string
+		for i := 0; i < 6; i++ {
+			r, err := m.AddRule(ForwardRule{
+				Username:      "carol",
+				ContainerType: contracts.ContainerType(fmt.Sprintf("ct-%d", i)),
+				InboundTag:    "shared-in",
+				TargetAddr:    "127.0.0.1:9",
+			})
+			if err != nil {
+				t.Fatalf("AddRule round %d i=%d: %v", round, i, err)
+			}
+			keys = append(keys, r.RuleKey())
+		}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		var batchErr error
+		go func() {
+			defer wg.Done()
+			if round%2 == 0 {
+				batchErr = m.RemoveRulesByUser("carol")
+			} else {
+				batchErr = m.RemoveRulesByInbound("shared-in")
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for i := 0; i < len(keys); i += 2 {
+				_ = m.RemoveRule(keys[i])
+			}
+		}()
+		wg.Wait()
+
+		if batchErr != nil {
+			t.Fatalf("round %d: batch remove failed on concurrent RemoveRule: %v", round, batchErr)
+		}
+		if rem := m.GetRulesByUser("carol"); len(rem) != 0 {
+			t.Fatalf("round %d: expected 0 remaining rules for carol, got %d", round, len(rem))
+		}
 	}
 }

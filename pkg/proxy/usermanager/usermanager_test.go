@@ -313,8 +313,9 @@ func TestRemoveUser_SoftDelete(t *testing.T) {
 	}
 
 	// Manually add a bind port to simulate GetBindPort
-	user, _ := um.GetUser("testuser")
-	user.BindPorts = append(user.BindPorts, 12345)
+	um.mu.Lock()
+	um.users["testuser"].BindPorts = append(um.users["testuser"].BindPorts, 12345)
+	um.mu.Unlock()
 
 	// Remove the user - should soft delete (mark as deleting)
 	removeReq := RemoveUserRequest{
@@ -326,12 +327,13 @@ func TestRemoveUser_SoftDelete(t *testing.T) {
 	}
 
 	// Verify user is marked as deleting
-	if !user.IsDeleting() {
+	deletingSnapshot := um.GetUserIncludingDeleting("testuser")
+	if deletingSnapshot == nil || !deletingSnapshot.IsDeleting() {
 		t.Error("expected user to be marked as deleting")
 	}
 
 	// Verify port bindings are NOT cleared immediately (soft delete)
-	if len(user.BindPorts) == 0 {
+	if len(deletingSnapshot.BindPorts) == 0 {
 		t.Error("expected bind ports to be preserved for cleanup")
 	}
 
@@ -1021,9 +1023,10 @@ func TestReleaseBindPort_IdempotentWithDeleteState(t *testing.T) {
 		t.Fatalf("AddUser failed: %v", err)
 	}
 
-	// Get the user and add bind port
-	user, _ := um.GetUser("testuser")
-	user.BindPorts = append(user.BindPorts, 12345)
+	// Add bind port to the stored user
+	um.mu.Lock()
+	um.users["testuser"].BindPorts = append(um.users["testuser"].BindPorts, 12345)
+	um.mu.Unlock()
 
 	// Release the same port twice - should be idempotent
 	err = um.ReleaseBindPort(ReleaseBindPortRequest{Username: "testuser", BindPort: 12345})
@@ -1058,9 +1061,10 @@ func TestAddUser_DeletingUserWithRemainingRules(t *testing.T) {
 		t.Fatalf("AddUser failed: %v", err)
 	}
 
-	// Get the user and add bind ports
-	user, _ := um.GetUser("testuser")
-	user.BindPorts = append(user.BindPorts, 12345)
+	// Add bind ports to the stored user
+	um.mu.Lock()
+	um.users["testuser"].BindPorts = append(um.users["testuser"].BindPorts, 12345)
+	um.mu.Unlock()
 
 	// Add a forward rule to the mock (simulating existing rule)
 	mockFM.rules["xray:inbound:12345"] = &forward.ForwardRule{
@@ -1901,9 +1905,10 @@ func TestReleaseBindPort_MultiInbound_OnlyReleasesMatchingPort(t *testing.T) {
 	if err := um.AddUser(AddUserRequest{Username: "u", Password: "p"}); err != nil {
 		t.Fatalf("AddUser: %v", err)
 	}
-	user, _ := um.GetUser("u")
-	user.BindPorts = []uint32{20001, 20002}
-	user.PortMappings = map[uint32]uint32{443: 20001, 8443: 20002}
+	um.mu.Lock()
+	um.users["u"].BindPorts = []uint32{20001, 20002}
+	um.users["u"].PortMappings = map[uint32]uint32{443: 20001, 8443: 20002}
+	um.mu.Unlock()
 
 	rA := &forward.ForwardRule{Username: "u", ContainerType: contracts.ContainerXray, InboundTag: "in-a", ListenPort: 20001, TargetAddr: "127.0.0.1:443"}
 	rB := &forward.ForwardRule{Username: "u", ContainerType: contracts.ContainerXray, InboundTag: "in-b", ListenPort: 20002, TargetAddr: "127.0.0.1:8443"}
@@ -1921,6 +1926,7 @@ func TestReleaseBindPort_MultiInbound_OnlyReleasesMatchingPort(t *testing.T) {
 	if remaining[0].ListenPort != 20002 {
 		t.Errorf("wrong rule survived: ListenPort=%d, want 20002", remaining[0].ListenPort)
 	}
+	user, _ := um.GetUser("u")
 	if _, ok := user.PortMappings[8443]; !ok {
 		t.Error("PortMappings for the surviving inbound was dropped")
 	}

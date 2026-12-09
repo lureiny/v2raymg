@@ -31,10 +31,12 @@ func newMultiRelay(children []relayChild) *multiRelay {
 	return &multiRelay{children: children}
 }
 
-// Start starts each child in order. A required child failing rolls back every
-// already-started child and returns the error. An optional child failing is
-// logged and skipped (e.g. binding [::] on an IPv6-disabled host). Start
-// succeeds as long as at least one child came up.
+// Start starts each child in order. A required child failing (or any child
+// failing with EADDRINUSE, even if optional) rolls back every already-started
+// child and returns the error so AddRule can retry on another port instead of
+// leaving a half-bound dual-stack listener. An optional child failing for any
+// other reason is logged and skipped (e.g. binding [::] on an IPv6-disabled
+// host). Start succeeds as long as at least one child came up.
 //
 // When every child is optional and every one fails, the returned error WRAPS all
 // of them. That matters beyond diagnostics: AddRule decides whether to retry on a
@@ -46,7 +48,7 @@ func (m *multiRelay) Start() error {
 	var optionalErrs []error
 	for _, c := range m.children {
 		if err := c.relay.Start(); err != nil {
-			if c.optional {
+			if c.optional && !isAddrInUse(err) {
 				log.Warn("[ForwardManager] optional listener unavailable, skipping",
 					"addr", c.relay.ListenAddr(), "err", err)
 				optionalErrs = append(optionalErrs, fmt.Errorf("%s: %w", c.relay.ListenAddr(), err))

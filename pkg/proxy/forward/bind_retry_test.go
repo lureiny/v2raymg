@@ -233,3 +233,34 @@ func TestMultiRelay_TotalFailureWrapsChildErrors(t *testing.T) {
 			"both depend on it surviving: %v", err)
 	}
 }
+
+// TestAddRule_RetriesOnSingleStackAddrInUse verifies D2-3: when only one half
+// of a dual-stack port (e.g. tcp4 0.0.0.0:p) is occupied, multiRelay.Start treats
+// EADDRINUSE as fatal instead of leaving a half-bound listener, allowing AddRule
+// to retry onto a completely free port.
+func TestAddRule_RetriesOnSingleStackAddrInUse(t *testing.T) {
+	const base = 28850
+	for round := 0; round < 5; round++ {
+		minPort := uint32(base + round*10)
+		maxPort := minPort + 2
+		freePort := maxPort
+
+		t.Run(fmt.Sprintf("round%d", round), func(t *testing.T) {
+			for p := minPort; p < freePort; p++ {
+				ln, err := net.Listen("tcp4", fmt.Sprintf("0.0.0.0:%d", p))
+				if err != nil {
+					t.Skipf("cannot occupy tcp4 port %d: %v", p, err)
+				}
+				t.Cleanup(func() { _ = ln.Close() })
+			}
+			m := newRetryTestManager(t, minPort, maxPort)
+			got, err := m.AddRule(retryTestRule("single-stack-conflict"))
+			if err != nil {
+				t.Fatalf("AddRule should have retried past single-stack conflicts onto %d: %v", freePort, err)
+			}
+			if got.ListenPort != freePort {
+				t.Fatalf("bound port %d, want %d (must not settle for half-bound dual-stack listener)", got.ListenPort, freePort)
+			}
+		})
+	}
+}

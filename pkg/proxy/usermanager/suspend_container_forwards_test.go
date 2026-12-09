@@ -163,6 +163,10 @@ func TestSuspendContainerForwards_PreservesPortMappingsAndReallocatesSamePort(t 
 	if r := fwdMgr.GetRule("xray:xray-vless:alice"); r == nil || r.ListenPort != xrayPort {
 		t.Fatalf("expected recreated rule on %d, got %+v", xrayPort, r)
 	}
+	u, err = um.GetUser("alice")
+	if err != nil {
+		t.Fatalf("GetUser after resume: %v", err)
+	}
 	if len(u.BindPorts) != 2 {
 		t.Fatalf("expected 2 BindPorts after re-allocation, got %v", u.BindPorts)
 	}

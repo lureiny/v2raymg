@@ -217,3 +217,118 @@ func TestTCPRelay_AcceptExitsOnPermanentError(t *testing.T) {
 		t.Fatal("accept loop did not exit on a permanent error (busy loop)")
 	}
 }
+
+// TestTCPRelay_MaxClientsDisabled_HalfCloseSurvives verifies D2-1: when
+// MaxClients <= 0 (client limit disabled), a half-closed TCP connection must NOT
+// be terminated on 0s or SingleDirectionDrainSec timeout.
+func TestTCPRelay_MaxClientsDisabled_HalfCloseSurvives(t *testing.T) {
+	// Target reads until client half-closes (CloseWrite), waits 350ms, then writes response.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	const wantPayload = "delayed-half-close-response"
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, _ = io.ReadAll(c)
+				time.Sleep(350 * time.Millisecond)
+				_, _ = c.Write([]byte(wantPayload))
+			}(conn)
+		}
+	}()
+
+	t.Run("MaxClients=0 with zero drain/recycle config via SetConfig", func(t *testing.T) {
+		limiter := newRemoteIPClientLimiter(ClientLimitConfig{
+			MaxClients:              1,
+			RecycleDelaySec:         60,
+			SingleDirectionDrainSec: 2,
+		})
+		// Simulates UserManager updating config with MaxClients=0 and 0/0 defaults.
+		limiter.SetConfig(ClientLimitConfig{
+			MaxClients:              0,
+			RecycleDelaySec:         0,
+			SingleDirectionDrainSec: 0,
+		})
+
+		relay := NewTCPRelay(TCPRelayConfig{
+			ListenAddr:    "127.0.0.1:0",
+			TargetAddr:    ln.Addr().String(),
+			ClientLimiter: limiter,
+		})
+		if err := relay.Start(); err != nil {
+			t.Fatalf("relay start: %v", err)
+		}
+		defer relay.Stop()
+
+		c, err := net.DialTimeout("tcp", relay.ListenAddr(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer c.Close()
+
+		_, _ = c.Write([]byte("request"))
+		if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatalf("CloseWrite: %v", err)
+		}
+
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got, err := io.ReadAll(c)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if string(got) != wantPayload {
+			t.Fatalf("half-closed response = %q, want %q", string(got), wantPayload)
+		}
+	})
+
+	t.Run("MaxClients=1 with SetConfig(DrainSec=0) backfills 2s and keeps working", func(t *testing.T) {
+		limiter := newRemoteIPClientLimiter(ClientLimitConfig{
+			MaxClients:              1,
+			RecycleDelaySec:         60,
+			SingleDirectionDrainSec: 2,
+		})
+		limiter.SetConfig(ClientLimitConfig{
+			MaxClients:              1,
+			RecycleDelaySec:         0,
+			SingleDirectionDrainSec: 0,
+		})
+
+		relay := NewTCPRelay(TCPRelayConfig{
+			ListenAddr:    "127.0.0.1:0",
+			TargetAddr:    ln.Addr().String(),
+			ClientLimiter: limiter,
+		})
+		if err := relay.Start(); err != nil {
+			t.Fatalf("relay start: %v", err)
+		}
+		defer relay.Stop()
+
+		c, err := net.DialTimeout("tcp", relay.ListenAddr(), 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial: %v", err)
+		}
+		defer c.Close()
+
+		_, _ = c.Write([]byte("request"))
+		if err := c.(*net.TCPConn).CloseWrite(); err != nil {
+			t.Fatalf("CloseWrite: %v", err)
+		}
+
+		_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		got, err := io.ReadAll(c)
+		if err != nil {
+			t.Fatalf("ReadAll: %v", err)
+		}
+		if string(got) != wantPayload {
+			t.Fatalf("half-closed response = %q, want %q", string(got), wantPayload)
+		}
+	})
+}

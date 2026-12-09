@@ -150,13 +150,14 @@ func (m *Manager) Provision(req ProvisionRequest) (*ProvisionResult, error) {
 
 		network := normalizeRelayNetwork(spec.Network)
 		relayID := uuid.NewString()
+		relayUser := RelayUsername(relayID)
 		var authToken string
 		if spec.NeedsAuthToken {
 			authToken = uuid.NewString()
 		}
 
 		added, err := m.fm.AddRule(forward.ForwardRule{
-			Username:      RelayUsername(relayID),
+			Username:      relayUser,
 			ContainerType: ct,
 			InboundTag:    inboundTag,
 			Protocol:      spec.Protocol,
@@ -165,16 +166,22 @@ func (m *Manager) Provision(req ProvisionRequest) (*ProvisionResult, error) {
 			ListenPort:    0,
 		})
 		if err != nil {
+			m.fm.DropUser(relayUser)
 			return fmt.Errorf("chainrelay: add forward rule: %w", err)
+		}
+
+		rollbackForward := func() {
+			_ = m.fm.RemoveRule(added.RuleKey())
+			m.fm.DropUser(relayUser)
 		}
 
 		outboundURI, err := provider.BuildRelayURI(inboundTag, host, added.ListenPort, authToken, req.Remark)
 		if err != nil {
-			_ = m.fm.RemoveRule(added.RuleKey())
+			rollbackForward()
 			return fmt.Errorf("chainrelay: build relay URI: %w", err)
 		}
 		if strings.TrimSpace(outboundURI) == "" {
-			_ = m.fm.RemoveRule(added.RuleKey())
+			rollbackForward()
 			return fmt.Errorf("chainrelay: build relay URI returned empty URI")
 		}
 
@@ -201,7 +208,7 @@ func (m *Manager) Provision(req ProvisionRequest) (*ProvisionResult, error) {
 		}
 		m.mu.Unlock()
 		if err != nil {
-			_ = m.fm.RemoveRule(added.RuleKey())
+			rollbackForward()
 			return fmt.Errorf("chainrelay: persist relay record: %w", err)
 		}
 
@@ -244,10 +251,11 @@ func (m *Manager) revokeLocked(relayID string) (*store.ChainRelayRecord, error) 
 		}
 	}
 
+	relayUser := RelayUsername(relayID)
 	var removeErrs []error
 	removedPorts := make(map[uint32]bool)
 	if m.fm != nil {
-		for _, r := range m.fm.GetRulesByUser(RelayUsername(relayID)) {
+		for _, r := range m.fm.GetRulesByUser(relayUser) {
 			if r == nil {
 				continue
 			}
@@ -268,6 +276,9 @@ func (m *Manager) revokeLocked(relayID string) (*store.ChainRelayRecord, error) 
 
 	if len(removeErrs) > 0 {
 		return nil, errors.Join(removeErrs...)
+	}
+	if m.fm != nil {
+		m.fm.DropUser(relayUser)
 	}
 
 	if m.store != nil {

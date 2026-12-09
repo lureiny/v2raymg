@@ -1779,3 +1779,106 @@ func TestContainerMgr_WithContainerAndNonStarvingLifecycleOps(t *testing.T) {
 		}
 	})
 }
+
+func TestContainerMgr_InstantiateContainer_PortOwnershipAndClosableRollback(t *testing.T) {
+	t.Run("does not record another container port in own claimedPorts", func(t *testing.T) {
+		const ctA contracts.ContainerType = "singbox-owner-a"
+		const ctB contracts.ContainerType = "singbox-owner-b"
+
+		fm := newDynForwardManager(t, 25800, 25820)
+		sm := openDynTestStore(t)
+
+		fA := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctA, cfg), nil
+		}}
+		fB := &dynTestFactory{newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+			return newDynTestContainer(ctB, cfg), nil
+		}}
+		defer registerMgrFactory(ctA, fA)()
+		defer registerMgrFactory(ctB, fB)()
+
+		mgr := NewContainerMgr(sm, BuildOptions{PortClaimer: fm})
+		if err := mgr.LoadFromConfig(ContainerMgrConfig{
+			Containers: []ContainerEntry{
+				{
+					Type:    ctA,
+					Enabled: true,
+					Config:  map[string]any{"fixed_port": 25801},
+				},
+				{
+					Type:    ctB,
+					Enabled: true,
+					Config:  map[string]any{"fixed_port": 25801, "fixed_port_2": 25802},
+				},
+			},
+		}); err != nil {
+			t.Fatalf("LoadFromConfig: %v", err)
+		}
+
+		if !mgr.claimedPorts[ctA][25801] {
+			t.Fatalf("expected ctA to own 25801 in claimedPorts, got %+v", mgr.claimedPorts[ctA])
+		}
+		if mgr.claimedPorts[ctB][25801] {
+			t.Fatalf("ctB must NOT record ctA's port 25801 in its claimedPorts: %+v", mgr.claimedPorts[ctB])
+		}
+		if !mgr.claimedPorts[ctB][25802] {
+			t.Fatalf("expected ctB to own its newly claimed 25802, got %+v", mgr.claimedPorts[ctB])
+		}
+
+		// Disabling and re-enabling ctB with a different port must NOT release ctA's 25801.
+		if _, err := mgr.DisableContainer(context.Background(), string(ctB)); err != nil {
+			t.Fatalf("DisableContainer(ctB): %v", err)
+		}
+		if _, err := mgr.EnableContainer(context.Background(), string(ctB), map[string]any{
+			"fixed_port":   25803,
+			"fixed_port_2": 0,
+		}); err != nil {
+			t.Fatalf("EnableContainer(ctB): %v", err)
+		}
+		if err := fm.AllocateSpecificPort(25801); err == nil {
+			t.Fatal("ctA port 25801 was wrongly released by ctB re-enable")
+		}
+	})
+
+	t.Run("claim failure rolls back newly claimed ports and closes Closable container", func(t *testing.T) {
+		const ctFail contracts.ContainerType = "singbox-init-claim-fail"
+
+		fm := newDynForwardManager(t, 25830, 25840)
+		var created *dynTestContainer
+		f := &dynTestFactory{
+			newFn: func(_ BuildOptions, cfg *dynTestConfig) (Container, error) {
+				c := newDynTestContainer(ctFail, cfg)
+				created = c
+				return c, nil
+			},
+		}
+		defer registerMgrFactory(ctFail, f)()
+
+		mgr := NewContainerMgr(nil, BuildOptions{PortClaimer: fm})
+		// 25831 is valid and newly claimed first; port 80 is outside bindable range [1024, 65535] so ClaimInboundPort fails.
+		err := mgr.LoadFromConfig(ContainerMgrConfig{
+			Containers: []ContainerEntry{
+				{
+					Type:    ctFail,
+					Enabled: true,
+					Config: map[string]any{
+						"fixed_port":   25831,
+						"fixed_port_2": 80,
+					},
+				},
+			},
+		})
+		if err == nil {
+			t.Fatal("expected LoadFromConfig to fail on unbindable fixed_port_2=80")
+		}
+		if created == nil || created.closed.Load() != 1 {
+			t.Fatalf("expected Closable.Close() to be called on claim failure, created=%v", created)
+		}
+		if mgr.claimedPorts[ctFail][25831] {
+			t.Fatalf("failed container must not retain 25831 in claimedPorts: %+v", mgr.claimedPorts[ctFail])
+		}
+		if err := fm.AllocateSpecificPort(25831); err != nil {
+			t.Fatalf("expected newly claimed port 25831 to be released on failure: %v", err)
+		}
+	})
+}

@@ -2,7 +2,9 @@ package forward
 
 import (
 	"errors"
+	"net"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -101,4 +103,51 @@ func TestMultiRelay_RequiredFailureRollsBack(t *testing.T) {
 	if strings.TrimSpace(mr.ListenAddr()) != "" {
 		t.Errorf("ListenAddr should be empty after a failed Start, got %q", mr.ListenAddr())
 	}
+}
+
+// EADDRINUSE on an optional child is still fatal: it rolls back already-started
+// children and surfaces the conflict so AddRule retries on another port.
+func TestMultiRelay_OptionalAddrInUseRollsBackAndFails(t *testing.T) {
+	inUseErr := &net.OpError{Op: "listen", Net: "tcp6", Err: syscall.EADDRINUSE}
+
+	t.Run("second optional child fails with EADDRINUSE", func(t *testing.T) {
+		v4 := &fakeRelay{addr: "0.0.0.0:9000"}
+		v6 := &fakeRelay{addr: "[::]:9000", startErr: inUseErr}
+		mr := newMultiRelay([]relayChild{
+			{relay: v4, optional: true},
+			{relay: v6, optional: true},
+		})
+		err := mr.Start()
+		if err == nil {
+			t.Fatal("Start must fail when an optional child gets EADDRINUSE")
+		}
+		if !isAddrInUse(err) {
+			t.Fatalf("expected isAddrInUse(err)=true, got %v", err)
+		}
+		if !v4.stopped {
+			t.Error("already-started IPv4 half must be stopped on rollback")
+		}
+		if strings.TrimSpace(mr.ListenAddr()) != "" {
+			t.Errorf("ListenAddr must be empty after rollback, got %q", mr.ListenAddr())
+		}
+	})
+
+	t.Run("first optional child fails with EADDRINUSE", func(t *testing.T) {
+		v4 := &fakeRelay{addr: "0.0.0.0:9000", startErr: inUseErr}
+		v6 := &fakeRelay{addr: "[::]:9000"}
+		mr := newMultiRelay([]relayChild{
+			{relay: v4, optional: true},
+			{relay: v6, optional: true},
+		})
+		err := mr.Start()
+		if err == nil {
+			t.Fatal("Start must fail when first optional child gets EADDRINUSE")
+		}
+		if !isAddrInUse(err) {
+			t.Fatalf("expected isAddrInUse(err)=true, got %v", err)
+		}
+		if v6.started {
+			t.Error("second child must not be started after EADDRINUSE")
+		}
+	})
 }

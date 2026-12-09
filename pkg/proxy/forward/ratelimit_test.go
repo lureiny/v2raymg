@@ -577,3 +577,80 @@ func TestNoopLimiter_WaitN(t *testing.T) {
 		t.Errorf("NoopLimiter.WaitN returned %v", err)
 	}
 }
+
+// TestTokenBucketLimiter_WaitN_RefundsPartialOnTimeout verifies D2-2: when WaitN
+// times out after consuming a subset of the requested tokens, the consumed tokens
+// are refunded back to the bucket (capped at burst).
+func TestTokenBucketLimiter_WaitN_RefundsPartialOnTimeout(t *testing.T) {
+	l := NewTokenBucketLimiter(10*1024, 10*1024) // 10 KB/s, burst 64 KB
+	l.mu.Lock()
+	l.tokens = 500
+	l.last = time.Now()
+	l.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel()
+
+	// Needs 1200 tokens, only ~550 available in 5ms -> must time out and refund.
+	if err := l.WaitN(ctx, 1200); err == nil {
+		t.Fatal("expected WaitN to time out")
+	}
+
+	l.mu.Lock()
+	after := l.tokens
+	l.mu.Unlock()
+	if after < 500 {
+		t.Fatalf("partial tokens were lost on timeout: tokens=%.1f, want >= 500", after)
+	}
+
+	// Verify refund is capped at burst when n > burst.
+	l.mu.Lock()
+	l.tokens = l.burst
+	l.last = time.Now()
+	burstCap := l.burst
+	l.mu.Unlock()
+
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 5*time.Millisecond)
+	defer cancel2()
+	if err := l.WaitN(ctx2, int(burstCap)+100*1024); err == nil {
+		t.Fatal("expected WaitN(>burst) to time out")
+	}
+
+	l.mu.Lock()
+	capped := l.tokens
+	l.mu.Unlock()
+	if capped > burstCap {
+		t.Fatalf("refund exceeded burst cap: tokens=%.1f, burst=%.1f", capped, burstCap)
+	}
+}
+
+// TestTokenBucketLimiter_WaitN_LowRateShortTimeoutTransfersPackets verifies D2-2:
+// at low bandwidth rates (e.g. 30 KB/s) where a single 10ms timeout window
+// cannot refill a full 1200B packet, repeated packet attempts accumulate refunded
+// tokens and transfer data instead of starving 100% of packets.
+func TestTokenBucketLimiter_WaitN_LowRateShortTimeoutTransfersPackets(t *testing.T) {
+	const rate = 30 * 1024 // 30 KB/s (~307 bytes per 10ms)
+	const pktSize = 1200
+	l := NewTokenBucketLimiter(rate, rate)
+
+	// Start with an empty bucket (burst exhausted).
+	l.mu.Lock()
+	l.tokens = 0
+	l.last = time.Now()
+	l.mu.Unlock()
+
+	succeeded := 0
+	deadline := time.Now().Add(600 * time.Millisecond)
+	for time.Now().Before(deadline) && succeeded < 5 {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+		err := l.WaitN(ctx, pktSize)
+		cancel()
+		if err == nil {
+			succeeded++
+		}
+	}
+
+	if succeeded < 5 {
+		t.Fatalf("low-rate (30 KB/s) WaitN with 10ms timeout starved: succeeded=%d packets, want >= 5", succeeded)
+	}
+}

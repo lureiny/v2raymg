@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/chainrelay"
@@ -586,5 +587,149 @@ func TestManager_RestoreLogsAndContinuesOnAddRuleOrResolveFailure(t *testing.T) 
 	// ValidateAuthToken lazy sync / cache check for tok-ok.
 	if id, ok := mgr.ValidateAuthToken(ct, "good-inbound", "tok-ok"); !ok || id != "relay-ok" {
 		t.Fatalf("ValidateAuthToken = (%q, %v), want (relay-ok, true)", id, ok)
+	}
+}
+
+type dropUserSpyFM struct {
+	*forward.DefaultForwardManager
+	mu           sync.Mutex
+	droppedUsers []string
+}
+
+func (s *dropUserSpyFM) DropUser(username string) bool {
+	s.mu.Lock()
+	s.droppedUsers = append(s.droppedUsers, username)
+	s.mu.Unlock()
+	return s.DefaultForwardManager.DropUser(username)
+}
+
+func (s *dropUserSpyFM) wasDropped(username string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, u := range s.droppedUsers {
+		if u == username {
+			return true
+		}
+	}
+	return false
+}
+
+type failingCreateChainRelayStore struct {
+	store.ChainRelayStore
+	createErr error
+}
+
+func (s *failingCreateChainRelayStore) Create(rec *store.ChainRelayRecord) error {
+	if s.createErr != nil {
+		return s.createErr
+	}
+	return s.ChainRelayStore.Create(rec)
+}
+
+func TestManager_RevokeAndRollback_DropUserCalledAndNoLeak(t *testing.T) {
+	const ct contracts.ContainerType = "cr-test-dropuser"
+
+	sm, err := store.NewStoreManager(filepath.Join(t.TempDir(), "dropuser.db"), migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	baseFM, err := forward.NewDefaultForwardManager(forward.PortAllocatorConfig{
+		MinPort: 28240,
+		MaxPort: 28260,
+	})
+	if err != nil {
+		t.Fatalf("NewDefaultForwardManager: %v", err)
+	}
+	t.Cleanup(func() { _ = baseFM.Close() })
+
+	spyFM := &dropUserSpyFM{DefaultForwardManager: baseFM}
+	cm := container.NewContainerMgr(sm, container.BuildOptions{PortClaimer: spyFM})
+
+	rc := newRelayTestContainer(ct)
+	rc.targets["in-1"] = &container.RelayTargetSpec{
+		ContainerType:  ct,
+		InboundTag:     "in-1",
+		Protocol:       contracts.ProtocolVLess,
+		TargetPort:     29850,
+		Network:        "tcp",
+		NeedsAuthToken: false,
+	}
+	cm.SetForTest(ct, rc)
+
+	// 1. Revoke calls DropUser and leaves no per-user state in ForwardManager.
+	mgr := chainrelay.NewManager(sm.ChainRelayStore(), spyFM, cm, spyFM)
+	res, err := mgr.Provision(chainrelay.ProvisionRequest{
+		ContainerType: string(ct),
+		InboundTag:    "in-1",
+		Host:          "203.0.113.10",
+	})
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	relayUser := chainrelay.RelayUsername(res.RelayID)
+
+	if err := mgr.Revoke(res.RelayID); err != nil {
+		t.Fatalf("Revoke: %v", err)
+	}
+	if !spyFM.wasDropped(relayUser) {
+		t.Fatalf("expected DropUser(%q) to be called during Revoke", relayUser)
+	}
+	if baseFM.DropUser(relayUser) {
+		t.Fatalf("ForwardManager still retained per-user state for %q after Revoke", relayUser)
+	}
+
+	// 2. BuildRelayURI failure rollback calls DropUser and leaves no state.
+	rc.buildErr = errors.New("uri boom")
+	_, err = mgr.Provision(chainrelay.ProvisionRequest{
+		ContainerType: string(ct),
+		InboundTag:    "in-1",
+		Host:          "203.0.113.10",
+	})
+	if err == nil {
+		t.Fatal("expected BuildRelayURI failure")
+	}
+	spyFM.mu.Lock()
+	droppedCountAfterBuildFail := len(spyFM.droppedUsers)
+	lastDropped := ""
+	if droppedCountAfterBuildFail > 0 {
+		lastDropped = spyFM.droppedUsers[droppedCountAfterBuildFail-1]
+	}
+	spyFM.mu.Unlock()
+	if droppedCountAfterBuildFail < 2 || !strings.HasPrefix(lastDropped, chainrelay.RelayUsernamePrefix) {
+		t.Fatalf("expected DropUser on BuildRelayURI rollback, dropped=%v", spyFM.droppedUsers)
+	}
+	if baseFM.DropUser(lastDropped) {
+		t.Fatalf("ForwardManager retained per-user state for %q after BuildRelayURI rollback", lastDropped)
+	}
+
+	// 3. store.Create failure rollback calls DropUser and leaves no state.
+	rc.buildErr = nil
+	failStore := &failingCreateChainRelayStore{
+		ChainRelayStore: sm.ChainRelayStore(),
+		createErr:       errors.New("db create boom"),
+	}
+	mgrFailDB := chainrelay.NewManager(failStore, spyFM, cm, spyFM)
+	_, err = mgrFailDB.Provision(chainrelay.ProvisionRequest{
+		ContainerType: string(ct),
+		InboundTag:    "in-1",
+		Host:          "203.0.113.10",
+	})
+	if err == nil {
+		t.Fatal("expected store.Create failure")
+	}
+	spyFM.mu.Lock()
+	droppedCountAfterDBFail := len(spyFM.droppedUsers)
+	lastDroppedDB := ""
+	if droppedCountAfterDBFail > 0 {
+		lastDroppedDB = spyFM.droppedUsers[droppedCountAfterDBFail-1]
+	}
+	spyFM.mu.Unlock()
+	if droppedCountAfterDBFail < 3 || !strings.HasPrefix(lastDroppedDB, chainrelay.RelayUsernamePrefix) {
+		t.Fatalf("expected DropUser on store.Create rollback, dropped=%v", spyFM.droppedUsers)
+	}
+	if baseFM.DropUser(lastDroppedDB) {
+		t.Fatalf("ForwardManager retained per-user state for %q after store.Create rollback", lastDroppedDB)
 	}
 }

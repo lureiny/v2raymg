@@ -421,6 +421,8 @@ func (m *DefaultForwardManager) AddRule(rule ForwardRule) (*ForwardRule, error) 
 	return &result, nil
 }
 
+var errRuleNotFound = errors.New("not found")
+
 // RemoveRule stops the relay and releases the port for the given rule key.
 func (m *DefaultForwardManager) RemoveRule(ruleKey string) error {
 	m.mu.Lock()
@@ -428,7 +430,7 @@ func (m *DefaultForwardManager) RemoveRule(ruleKey string) error {
 
 	mr, ok := m.rules[ruleKey]
 	if !ok {
-		return fmt.Errorf("forward_manager: rule %q not found", ruleKey)
+		return fmt.Errorf("forward_manager: rule %q %w", ruleKey, errRuleNotFound)
 	}
 
 	log.Info("[ForwardManager] rule removed", "key", ruleKey, "port", mr.rule.ListenPort, "user", mr.rule.Username)
@@ -438,6 +440,20 @@ func (m *DefaultForwardManager) RemoveRule(ruleKey string) error {
 	delete(m.rules, ruleKey)
 
 	return nil
+}
+
+func (m *DefaultForwardManager) removeRulesByKeys(keys []string) error {
+	var errs []error
+	for _, key := range keys {
+		if err := m.RemoveRule(key); err != nil {
+			if errors.Is(err, errRuleNotFound) {
+				log.Debug("[ForwardManager] rule already removed during batch delete, skipping", "key", key)
+				continue
+			}
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // RemoveRulesByUser removes all rules for the given username.
@@ -451,12 +467,7 @@ func (m *DefaultForwardManager) RemoveRulesByUser(username string) error {
 	}
 	m.mu.Unlock()
 
-	for _, key := range keysToRemove {
-		if err := m.RemoveRule(key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return m.removeRulesByKeys(keysToRemove)
 }
 
 // RemoveRulesByInbound removes all rules for the given inbound tag.
@@ -471,12 +482,7 @@ func (m *DefaultForwardManager) RemoveRulesByInbound(inboundTag string) error {
 	}
 	m.mu.Unlock()
 
-	for _, key := range keysToRemove {
-		if err := m.RemoveRule(key); err != nil {
-			return err
-		}
-	}
-	return nil
+	return m.removeRulesByKeys(keysToRemove)
 }
 
 // GetRule returns the rule for the given key, or nil if not found.
@@ -597,6 +603,20 @@ func (m *DefaultForwardManager) QueryTrafficStats(query TrafficQuery) TrafficQue
 	var totalUplink, totalDownlink int64
 
 	for key, mr := range m.rules {
+		// Apply filters BEFORE snapshotting/resetting so non-matching rules are not wiped.
+		if query.Username != "" && mr.rule.Username != query.Username {
+			continue
+		}
+		if query.ContainerType != "" && mr.rule.ContainerType != query.ContainerType {
+			continue
+		}
+		if query.InboundTag != "" && mr.rule.InboundTag != query.InboundTag {
+			continue
+		}
+		if query.RuleKey != "" && key != query.RuleKey {
+			continue
+		}
+
 		upload, download, active := mr.counter.Snapshot(query.Reset)
 
 		record := ForwardTrafficRecord{
@@ -604,25 +624,12 @@ func (m *DefaultForwardManager) QueryTrafficStats(query TrafficQuery) TrafficQue
 			Username:          mr.rule.Username,
 			ContainerType:     mr.rule.ContainerType,
 			InboundTag:        mr.rule.InboundTag,
+			Protocol:          mr.rule.Protocol,
 			ListenPort:        mr.rule.ListenPort,
 			TargetAddr:        mr.rule.TargetAddr,
 			UplinkBytes:       upload,
 			DownlinkBytes:     download,
 			ActiveConnections: active,
-		}
-
-		// Apply filters
-		if query.Username != "" && record.Username != query.Username {
-			continue
-		}
-		if query.ContainerType != "" && record.ContainerType != query.ContainerType {
-			continue
-		}
-		if query.InboundTag != "" && record.InboundTag != query.InboundTag {
-			continue
-		}
-		if query.RuleKey != "" && record.RuleKey != query.RuleKey {
-			continue
 		}
 
 		matchingRecords = append(matchingRecords, record)

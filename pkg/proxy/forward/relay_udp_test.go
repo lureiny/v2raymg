@@ -681,7 +681,7 @@ func (s *gateClientLimiter) CleanupExpiredSlots()     { s.inner.CleanupExpiredSl
 func (s *gateClientLimiter) OnSingleDirectionEnd(ip string) time.Time {
 	return s.inner.OnSingleDirectionEnd(ip)
 }
-func (s *gateClientLimiter) RecordActivity(ip string)  { s.inner.RecordActivity(ip) }
+func (s *gateClientLimiter) RecordActivity(ip string)      { s.inner.RecordActivity(ip) }
 func (s *gateClientLimiter) IsDrainExpired(ip string) bool { return s.inner.IsDrainExpired(ip) }
 
 // TestUDPRelay_StopWaitsForOrphanReap locks in the F10 invariant:
@@ -803,5 +803,51 @@ func TestUDPRelay_StopWaitsForOrphanReap(t *testing.T) {
 
 	if n := countUDPRelayGoroutines(); n > baseline {
 		t.Errorf("Stop returned but %d UDPRelay goroutine(s) still live (baseline %d)\n%s", n, baseline, goroutineDump())
+	}
+}
+
+// TestUDPRelay_LowRateTransfersPackets verifies D2-2 end-to-end on UDPRelay:
+// at 60 KB/s with 1200B datagrams and a drained burst, the 10ms WaitN timeout
+// must still let packets through via partial token refunding instead of dropping 100%.
+func TestUDPRelay_LowRateTransfersPackets(t *testing.T) {
+	echoAddr, stopEcho := startUDPEchoServer(t)
+	defer stopEcho()
+
+	lim := NewTokenBucketLimiter(60*1024, 60*1024) // 60 KB/s (< 1200B per 10ms)
+	// Drain initial burst so every packet depends on refill + WaitN.
+	if err := lim.WaitN(context.Background(), 64*1024); err != nil {
+		t.Fatalf("drain burst: %v", err)
+	}
+
+	counter := NewTrafficCounter()
+	relay := NewUDPRelay(UDPRelayConfig{
+		ListenAddr: "127.0.0.1:0",
+		TargetAddr: echoAddr,
+		Counter:    counter,
+		LimiterUp:  lim,
+	})
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay start: %v", err)
+	}
+	defer relay.Stop()
+
+	client := dialUDP(t, relay.ListenAddr())
+	defer client.Close()
+
+	payload := make([]byte, 1200)
+	for i := range payload {
+		payload[i] = byte(i)
+	}
+
+	deadline := time.Now().Add(600 * time.Millisecond)
+	for time.Now().Before(deadline) && counter.Upload() < 3*1200 {
+		if _, err := client.Write(payload); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if got := counter.Upload(); got < 3*1200 {
+		t.Fatalf("UDPRelay at 60 KB/s starved 1200B packets: forwarded=%d bytes, want >= 3600", got)
 	}
 }

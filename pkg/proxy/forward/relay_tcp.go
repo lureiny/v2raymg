@@ -285,9 +285,9 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 		// Pass recordActivity callback - called on each Read to reset drain deadline
 		r.copyWithCount(targetConn, clientConn, true, recordActivity)
 
-		// Signal direction end and start drain
+		// Signal direction end and start drain only when client limit is enabled.
 		drainMu.Lock()
-		if r.clientLimiter != nil && remoteIP != "" {
+		if r.clientLimitEnabled() && remoteIP != "" {
 			r.clientLimiter.OnSingleDirectionEnd(remoteIP) // seeds drainEnd; renewed by RecordActivity
 			drainActive = true
 		}
@@ -307,9 +307,9 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 		// Pass recordActivity callback - called on each Read to reset drain deadline
 		r.copyWithCount(clientConn, targetConn, false, recordActivity)
 
-		// Signal direction end and start drain
+		// Signal direction end and start drain only when client limit is enabled.
 		drainMu.Lock()
-		if r.clientLimiter != nil && remoteIP != "" {
+		if r.clientLimitEnabled() && remoteIP != "" {
 			r.clientLimiter.OnSingleDirectionEnd(remoteIP) // seeds drainEnd; renewed by RecordActivity
 			drainActive = true
 		}
@@ -336,7 +336,7 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 			uploadComplete = true
 			// Check drain timeout
 			drainMu.Lock()
-			if drainActive && r.clientLimiter != nil && r.clientLimiter.IsDrainExpired(remoteIP) {
+			if drainActive && r.clientLimitEnabled() && r.clientLimiter.IsDrainExpired(remoteIP) {
 				drainMu.Unlock()
 				// Drain expired, force close
 				clientConn.Close()
@@ -359,7 +359,7 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 			downloadComplete = true
 			// Check drain timeout
 			drainMu.Lock()
-			if drainActive && r.clientLimiter != nil && r.clientLimiter.IsDrainExpired(remoteIP) {
+			if drainActive && r.clientLimitEnabled() && r.clientLimiter.IsDrainExpired(remoteIP) {
 				drainMu.Unlock()
 				// Drain expired, force close
 				clientConn.Close()
@@ -381,7 +381,7 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 		case <-idleTick.C:
 			// Check drain timeout
 			drainMu.Lock()
-			if drainActive && r.clientLimiter != nil && r.clientLimiter.IsDrainExpired(remoteIP) {
+			if drainActive && r.clientLimitEnabled() && r.clientLimiter.IsDrainExpired(remoteIP) {
 				drainMu.Unlock()
 				clientConn.Close()
 				targetConn.Close()
@@ -398,6 +398,16 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 			return
 		}
 	}
+}
+
+func (r *TCPRelay) clientLimitEnabled() bool {
+	if r.clientLimiter == nil {
+		return false
+	}
+	if checker, ok := r.clientLimiter.(interface{ IsEnabled() bool }); ok {
+		return checker.IsEnabled()
+	}
+	return true
 }
 
 // copyWithCount copies from src to dst, counting bytes and optionally rate-limiting.

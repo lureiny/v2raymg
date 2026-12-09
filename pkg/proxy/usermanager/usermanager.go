@@ -6,6 +6,7 @@ import (
 	stderrors "errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -176,7 +177,7 @@ func NewUserManager(fm forward.ForwardManager, localNodeName string) *UserManage
 		forwardMgr:          fm,
 		localNodeName:       localNodeName,
 		eventCh:             make(chan UserEvent, 100), // Buffered channel
-		statsCollector:      newStatsCollector(fm, time.Second),
+		statsCollector:      newStatsCollector(fm, time.Minute),
 		lastSeenUserTotal:   make(map[string][2]int64),
 		suspendedContainers: make(map[contracts.ContainerType]bool),
 	}
@@ -192,7 +193,7 @@ func NewUserManagerWithStore(fm forward.ForwardManager, storeMgr *store.StoreMan
 		localNodeName:       localNodeName,
 		store:               storeMgr.UserStore(),
 		eventCh:             make(chan UserEvent, 100),
-		statsCollector:      newStatsCollector(fm, time.Second),
+		statsCollector:      newStatsCollector(fm, time.Minute),
 		lastSeenUserTotal:   make(map[string][2]int64),
 		suspendedContainers: make(map[contracts.ContainerType]bool),
 	}
@@ -208,6 +209,9 @@ func NewUserManagerWithStore(fm forward.ForwardManager, storeMgr *store.StoreMan
 	// Migrate legacy auth tokens (non-UUID) to UUID format.
 	// Uses ResetAuthToken which goes through mutateUser (stampVersion + persist + event).
 	for _, u := range m.users {
+		if u.IsDeleting() {
+			continue
+		}
 		if !isValidUUIDv4(u.AuthToken) {
 			oldLen := len(u.AuthToken)
 			if _, err := m.ResetAuthToken(u.Username, ""); err != nil {
@@ -242,6 +246,8 @@ func NewUserManagerWithStore(fm forward.ForwardManager, storeMgr *store.StoreMan
 // SetLoginPasswordHasher injects the function used to hash login passwords.
 // Call this once after construction (e.g., in cmd/server.go) before serving requests.
 func (m *UserManager) SetLoginPasswordHasher(fn func(string) (string, error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.loginPasswordHasher = fn
 }
 
@@ -444,6 +450,16 @@ func (m *UserManager) stampVersion(user *contracts.User) {
 	user.Hash = usync.ComputeHash(user)
 }
 
+// stampVersionMonotonicLocked stamps version fields and guarantees UpdatedAtUs
+// advances strictly past minPrevUpdatedAtUs even under backward clock skew.
+func (m *UserManager) stampVersionMonotonicLocked(user *contracts.User, minPrevUpdatedAtUs int64) {
+	m.stampVersion(user)
+	if user.UpdatedAtUs <= minPrevUpdatedAtUs {
+		user.UpdatedAtUs = minPrevUpdatedAtUs + 1
+		user.Hash = usync.ComputeHash(user)
+	}
+}
+
 // errMutateSkip is a sentinel returned by a mutateUser closure to signal that
 // the mutation should be silently abandoned (no stamp, no persist, no event).
 // mutateUser returns nil to the caller when it sees this sentinel.
@@ -468,7 +484,7 @@ func (m *UserManager) mutateUser(username string, eventType UserEventType, mutat
 	defer m.mu.Unlock()
 
 	user, exists := m.users[username]
-	if !exists {
+	if !exists || user.IsDeleting() {
 		return errors.New(errors.ErrUserNotFound, fmt.Sprintf("user %s not found", username))
 	}
 
@@ -489,7 +505,7 @@ func (m *UserManager) mutateUser(username string, eventType UserEventType, mutat
 
 	evt := UserEvent{Type: eventType, Username: username}
 	if eventType == UserEventRemove {
-		evt.Ports = user.BindPorts
+		evt.Ports = slices.Clone(user.BindPorts)
 	} else {
 		// Snapshot under m.mu: subscribers read evt.User off the lock.
 		evt.User = user.Clone()
@@ -583,47 +599,94 @@ type AddUserRequest struct {
 	Group    string
 }
 
+func normalizeRole(raw string) string {
+	role := strings.TrimSpace(raw)
+	if role == "" {
+		return "normal"
+	}
+	return role
+}
+
+func (m *UserManager) resolveAndValidateAddUserGroupLocked(rawGroup string) (string, error) {
+	group := strings.TrimSpace(rawGroup)
+	defaultGroup := strings.TrimSpace(m.defaultGroup)
+	if group == "" && defaultGroup != "" {
+		group = defaultGroup
+	}
+	if group == "" && m.clusterEnabled {
+		return "", errors.New(errors.ErrInvalidUserSpec, "group cannot be empty")
+	}
+	return group, nil
+}
+
+func (m *UserManager) checkAddUserExistingLocked(username string) error {
+	existing, exists := m.users[username]
+	if !exists {
+		return nil
+	}
+	if existing.IsDeleting() {
+		// User is tombstoned. Allow re-add only if all forward rules
+		// have been cleaned up — otherwise the old inbound state would
+		// conflict with the new user object.
+		if m.forwardMgr != nil {
+			if rules := m.forwardMgr.GetRulesByUser(username); len(rules) > 0 {
+				return errors.New(errors.ErrUserDeletionInProgress,
+					fmt.Sprintf("user %s is being deleted, still has %d forward rules", username, len(rules)))
+			}
+		}
+		return nil
+	}
+	return errors.New(errors.ErrUserAlreadyExists, fmt.Sprintf("user %s already exists", username))
+}
+
 // AddUser adds a new user.
 func (m *UserManager) AddUser(req AddUserRequest) error {
 	if err := m.validateUserCredentials(req.Username, req.Password); err != nil {
 		return err
 	}
 
+	// Pre-check validation/conflicts and read hasher under RLock so fast failures
+	// skip bcrypt and expensive bcrypt runs completely outside m.mu.
+	m.mu.RLock()
+	if _, err := m.resolveAndValidateAddUserGroupLocked(req.Group); err != nil {
+		m.mu.RUnlock()
+		return err
+	}
+	if err := m.checkAddUserExistingLocked(req.Username); err != nil {
+		m.mu.RUnlock()
+		return err
+	}
+	hasher := m.loginPasswordHasher
+	m.mu.RUnlock()
+
+	// Generate login_password outside m.mu so bcrypt never blocks concurrent readers/writers.
+	// A hasher failure is fatal: returning without a login_password would leave the
+	// user unable to authenticate via the frontend.
+	var loginPassword string
+	if hasher != nil {
+		lp, err := hasher(req.Password)
+		if err != nil {
+			return fmt.Errorf("AddUser: hash login_password: %w", err)
+		}
+		loginPassword = lp
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	group := strings.TrimSpace(req.Group)
-	defaultGroup := strings.TrimSpace(m.defaultGroup)
-	if group == "" && defaultGroup != "" {
-		group = defaultGroup
+	group, err := m.resolveAndValidateAddUserGroupLocked(req.Group)
+	if err != nil {
+		return err
 	}
-	if group == "" && m.clusterEnabled {
-		return errors.New(errors.ErrInvalidUserSpec, "group cannot be empty")
-	}
-
-	// Check if user exists (including deleting state)
-	if existing, exists := m.users[req.Username]; exists {
-		if existing.IsDeleting() {
-			// User is tombstoned. Allow re-add only if all forward rules
-			// have been cleaned up — otherwise the old inbound state would
-			// conflict with the new user object.
-			if m.forwardMgr != nil {
-				if rules := m.forwardMgr.GetRulesByUser(req.Username); len(rules) > 0 {
-					return errors.New(errors.ErrUserDeletionInProgress,
-						fmt.Sprintf("user %s is being deleted, still has %d forward rules", req.Username, len(rules)))
-				}
-			}
-			// No remaining rules — fall through to rebuild the user object
-			// below. The old entry in m.users will be overwritten.
-		} else {
-			return errors.New(errors.ErrUserAlreadyExists, fmt.Sprintf("user %s already exists", req.Username))
-		}
+	if err := m.checkAddUserExistingLocked(req.Username); err != nil {
+		return err
 	}
 
 	user := &contracts.User{
-		Username: req.Username,
-		Role:     req.Role,
-		Group:    group,
+		Username:      req.Username,
+		Role:          normalizeRole(req.Role),
+		Group:         group,
+		LoginPassword: loginPassword,
 	}
 	_ = m.setAuthTokenLocked(user, "") // empty → auto-generate unique token
 
@@ -632,17 +695,6 @@ func (m *UserManager) AddUser(req AddUserRequest) error {
 	}
 
 	m.stampVersion(user)
-
-	// Generate login_password so the user can log in immediately via /login.
-	// A hasher failure is fatal: returning without a login_password would leave the
-	// user unable to authenticate via the frontend.
-	if m.loginPasswordHasher != nil {
-		lp, err := m.loginPasswordHasher(req.Password)
-		if err != nil {
-			return fmt.Errorf("AddUser: hash login_password: %w", err)
-		}
-		user.LoginPassword = lp
-	}
 
 	if m.store != nil {
 		if err := m.store.Save(user); err != nil {
@@ -735,7 +787,7 @@ func (m *UserManager) GetUser(username string) (*contracts.User, error) {
 		return nil, errors.New(errors.ErrUserExpired, fmt.Sprintf("user %s has expired", username))
 	}
 
-	return user, nil
+	return user.Clone(), nil
 }
 
 // FindUserByToken looks up an active user by their auth token.
@@ -748,7 +800,7 @@ func (m *UserManager) FindUserByToken(token string) *contracts.User {
 	defer m.mu.RUnlock()
 	for _, user := range m.users {
 		if user.AuthToken == token && !user.IsDeleting() && !user.IsExpired() {
-			return user
+			return user.Clone()
 		}
 	}
 	return nil
@@ -821,7 +873,7 @@ func (m *UserManager) GetUserIncludingDeleting(username string) *contracts.User 
 	if !exists {
 		return nil
 	}
-	return user
+	return user.Clone()
 }
 
 // ListUsers returns all active (non-deleting, non-expired) users visible on this node.
@@ -838,7 +890,7 @@ func (m *UserManager) ListUsers() []*contracts.User {
 		if !m.isUserVisibleLocked(user) {
 			continue
 		}
-		users = append(users, user)
+		users = append(users, user.Clone())
 	}
 	return users
 }
@@ -854,7 +906,7 @@ func (m *UserManager) ListAllUsers() []*contracts.User {
 		if user.IsDeleting() || user.IsExpired() {
 			continue
 		}
-		users = append(users, user)
+		users = append(users, user.Clone())
 	}
 	return users
 }
@@ -879,8 +931,9 @@ func (m *UserManager) ListUsersWithPasswd() map[string]string {
 
 // SetUserRole updates the role of an existing user and persists the change.
 func (m *UserManager) SetUserRole(username, role string) error {
+	normalized := normalizeRole(role)
 	return m.mutateUser(username, UserEventUpdate, func(user *contracts.User) error {
-		user.Role = role
+		user.Role = normalized
 		return nil
 	})
 }
@@ -907,9 +960,12 @@ func (m *UserManager) UpdateUser(username, password string, expireTime int64) er
 
 	// Pre-mutation: compute login_password hash before taking the lock so that
 	// a hasher failure never leaves the user in an inconsistent state.
+	m.mu.RLock()
+	hasher := m.loginPasswordHasher
+	m.mu.RUnlock()
 	var newLoginPassword string
-	if password != "" && m.loginPasswordHasher != nil {
-		lp, err := m.loginPasswordHasher(password)
+	if password != "" && hasher != nil {
+		lp, err := hasher(password)
 		if err != nil {
 			return fmt.Errorf("UpdateUser: hash login_password: %w", err)
 		}
@@ -944,9 +1000,12 @@ func (m *UserManager) UpdateUserPassword(req UpdateUserPasswordRequest) error {
 	}
 
 	// Pre-mutation: hash login_password before taking the lock.
+	m.mu.RLock()
+	hasher := m.loginPasswordHasher
+	m.mu.RUnlock()
 	var newLoginPassword string
-	if m.loginPasswordHasher != nil {
-		lp, err := m.loginPasswordHasher(req.NewPassword)
+	if hasher != nil {
+		lp, err := hasher(req.NewPassword)
 		if err != nil {
 			return fmt.Errorf("UpdateUserPassword: hash login_password: %w", err)
 		}
@@ -995,7 +1054,7 @@ func (m *UserManager) GetBindPort(req GetBindPortRequest) (uint32, error) {
 	defer m.mu.Unlock()
 
 	user, exists := m.users[req.Username]
-	if !exists {
+	if !exists || user.IsDeleting() {
 		return 0, errors.New(errors.ErrUserNotFound, fmt.Sprintf("user %s not found", req.Username))
 	}
 
@@ -1140,6 +1199,7 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 	if username == "" {
 		return 0, errors.New(errors.ErrInvalidUserSpec, "username is required")
 	}
+	containerType = contracts.NormalizeContainerType(string(containerType))
 	if containerType == "" {
 		return 0, errors.New(errors.ErrInvalidUserSpec, "container type is required")
 	}
@@ -1150,10 +1210,18 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 		return 0, errors.New(errors.ErrInternal, "forward manager not available")
 	}
 	suspendedErr := func() error {
-		return errors.New(errors.ErrContainerNotRunning, fmt.Sprintf("container %s forwards are suspended", contracts.NormalizeContainerType(string(containerType))))
+		return errors.New(errors.ErrContainerNotRunning, fmt.Sprintf("container %s forwards are suspended", containerType))
 	}
 	if m.isContainerSuspended(containerType) {
 		return 0, suspendedErr()
+	}
+
+	m.mu.RLock()
+	preUser, preExists := m.users[username]
+	notFound := !preExists || preUser.IsDeleting()
+	m.mu.RUnlock()
+	if notFound {
+		return 0, errors.New(errors.ErrUserNotFound, fmt.Sprintf("user %s not found", username))
 	}
 
 	// Step 1: snapshot existing rule fields needed to rebuild the relay
@@ -1271,7 +1339,10 @@ func (m *UserManager) RotateUserPortForInbound(username string, containerType co
 		return 0, suspendedErr()
 	}
 	user, exists := m.users[username]
-	if !exists {
+	if !exists || user.IsDeleting() {
+		if exists {
+			m.stripUserBindPortLocked(username, oldListenPort)
+		}
 		m.mu.Unlock()
 		_ = m.forwardMgr.RemoveRule(createdFinalRule.RuleKey())
 		return 0, errors.New(errors.ErrUserNotFound, fmt.Sprintf("user %s not found", username))
@@ -1779,6 +1850,9 @@ func (m *UserManager) SuspendContainerForwards(containerType contracts.Container
 		if r == nil {
 			continue
 		}
+		if strings.HasPrefix(r.Username, "__relay:") {
+			continue
+		}
 		if r.ContainerType != containerType && contracts.NormalizeContainerType(string(r.ContainerType)) != ct {
 			continue
 		}
@@ -1857,7 +1931,7 @@ func (m *UserManager) AddUserForTest(username string, bindPorts []uint32) error 
 	user := &contracts.User{
 		Username:  username,
 		AuthToken: generateAuthToken(),
-		BindPorts: bindPorts,
+		BindPorts: slices.Clone(bindPorts),
 	}
 	m.users[username] = user
 	return nil
@@ -1914,17 +1988,32 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 
 	// If local copy exists, check version arbitration.
 	if exists && !usync.IsNewer(incoming, existing) {
-		// Even when the remote version is not newer, adopt LoginPassword
-		// if local is empty and remote has one. This handles the case where
-		// a node upgraded from an old version has a newer timestamp but no
-		// password, while an older-timestamped node already has the password.
-		if existing.LoginPassword == "" && incoming.LoginPassword != "" {
-			existing.LoginPassword = incoming.LoginPassword
-			if m.store != nil {
-				_ = m.store.Save(existing)
+		sameVersion := incoming.UpdatedAtUs == existing.UpdatedAtUs && incoming.OriginNode == existing.OriginNode
+		acceptTieBreak := false
+		if sameVersion && incoming.Hash != existing.Hash {
+			// Same (UpdatedAtUs, OriginNode) with divergent Hash: break ties
+			// deterministically so both nodes converge instead of ping-ponging
+			// every heartbeat. Tombstone takes precedence over active; otherwise
+			// higher Hash wins.
+			if incoming.IsDeleting() != existing.IsDeleting() {
+				acceptTieBreak = incoming.IsDeleting()
+			} else {
+				acceptTieBreak = incoming.Hash > existing.Hash
 			}
 		}
-		return false, nil
+		if !acceptTieBreak {
+			// Even when the remote version is not adopted, backfill LoginPassword
+			// if local is active & empty and remote has one, re-stamping
+			// monotonically so Hash remains consistent and peers converge.
+			if !existing.IsDeleting() && existing.LoginPassword == "" && incoming.LoginPassword != "" {
+				existing.LoginPassword = incoming.LoginPassword
+				m.stampVersionMonotonicLocked(existing, existing.UpdatedAtUs)
+				if m.store != nil {
+					_ = m.store.Save(existing)
+				}
+			}
+			return false, nil
+		}
 	}
 
 	// Case 1: incoming is a tombstone (deleted).
@@ -1969,22 +2058,25 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 		m.emitEvent(UserEvent{
 			Type:     UserEventRemove,
 			Username: existing.Username,
-			Ports:    existing.BindPorts,
+			Ports:    slices.Clone(existing.BindPorts),
 		})
 		return true, nil
 	}
 
 	// Case 2: incoming is an active user.
 	if !exists {
-		// New user from remote. Ensure auth token is valid and unique.
-		if err := m.setAuthTokenLocked(incoming, incoming.AuthToken); err != nil {
+		// New user from remote. Clone so caller's struct is never aliased,
+		// and ensure auth token is valid and unique.
+		stored := incoming.Clone()
+		if err := m.setAuthTokenLocked(stored, stored.AuthToken); err != nil {
 			// Invalid or conflicting token — auto-generate a new one.
-			_ = m.setAuthTokenLocked(incoming, "")
-			m.stampVersion(incoming)
+			_ = m.setAuthTokenLocked(stored, "")
+			stored.Role = normalizeRole(stored.Role)
+			m.stampVersionMonotonicLocked(stored, incoming.UpdatedAtUs)
 		}
-		m.users[incoming.Username] = incoming
+		m.users[stored.Username] = stored
 		if m.store != nil {
-			if err := m.store.Save(incoming); err != nil {
+			if err := m.store.Save(stored); err != nil {
 				return false, fmt.Errorf("SyncUpsertUser: persist new user: %w", err)
 			}
 		}
@@ -1992,25 +2084,26 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 		// cluster sync end up with their bandwidth/client-limit actually
 		// enforced by the forward layer on this node.
 		m.applyRuntimeSideEffects(
-			incoming.Username,
-			incoming.BandwidthUploadBps, incoming.BandwidthDownloadBps,
-			incoming.MaxClients, incoming.ClientRecycleDelaySec, incoming.ClientDrainSec,
+			stored.Username,
+			stored.BandwidthUploadBps, stored.BandwidthDownloadBps,
+			stored.MaxClients, stored.ClientRecycleDelaySec, stored.ClientDrainSec,
 		)
 		m.emitEvent(UserEvent{
 			Type:     UserEventAdd,
-			Username: incoming.Username,
-			User:     incoming.Clone(),
+			Username: stored.Username,
+			User:     stored.Clone(),
 		})
 		return true, nil
 	}
 
-	// Existing user, incoming is newer — update fields.
+	// Existing user, incoming wins — update fields.
 	// Ensure auth token is valid and unique; if invalid or conflicting, regenerate.
 	tokenRegenerated := false
 	if err := m.setAuthTokenLocked(existing, incoming.AuthToken); err != nil {
 		_ = m.setAuthTokenLocked(existing, "")
 		tokenRegenerated = true
 	}
+	prevUpdatedAtUs := existing.UpdatedAtUs
 	existing.ExpiryTime = incoming.ExpiryTime
 	existing.Role = incoming.Role
 	existing.Group = incoming.Group
@@ -2030,21 +2123,12 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 	}
 
 	if tokenRegenerated {
-		// We replaced the conflicting AuthToken locally, so our content now
-		// differs from the remote record. Adopting the remote version triple
-		// would store a Hash that doesn't match our token AND make our heartbeat
-		// digest identical to the origin's, so CompareDigests would never request
-		// a full sync and the split would never heal. Re-stamp with local origin,
-		// a bumped timestamp, and a recomputed Hash so the corrected record
-		// out-versions the origin and the cluster converges on our (unique) token
-		// — the same handling the new-user branch above already applies.
-		//
-		// Under severe clock skew (origin timestamp far in our future) this can
-		// churn — regenerating a fresh token each round until our wall clock
-		// passes the remote timestamp — but it is bounded and self-terminating,
-		// and strictly better than a silent permanent fork. Forks created before
-		// this fix are not retroactively healed (their digests already match).
-		m.stampVersion(existing)
+		minTs := prevUpdatedAtUs
+		if incoming.UpdatedAtUs > minTs {
+			minTs = incoming.UpdatedAtUs
+		}
+		existing.Role = normalizeRole(existing.Role)
+		m.stampVersionMonotonicLocked(existing, minTs)
 	} else {
 		existing.UpdatedAtUs = incoming.UpdatedAtUs
 		existing.OriginNode = incoming.OriginNode
@@ -2100,12 +2184,14 @@ func (m *UserManager) ListDigests() []usync.UserDigest {
 func (m *UserManager) GetUserForSync(username string) *contracts.User {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.users[username]
+	return m.users[username].Clone()
 }
 
 // BackfillClusterFields fills in UpdatedAtUs/OriginNode/Hash for users loaded
-// from a database that predates cluster-sync support (UpdatedAtUs == 0), and
-// assigns defaultGroup to active users loaded with an empty Group.
+// from a database that predates cluster-sync support (UpdatedAtUs == 0),
+// assigns defaultGroup to active users loaded with an empty Group, and heals
+// non-empty Hash mismatches (e.g. after InitLoginPasswords populated
+// login_password on disk).
 func (m *UserManager) BackfillClusterFields() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -2118,15 +2204,16 @@ func (m *UserManager) BackfillClusterFields() {
 			u.Group = defaultGroup
 			needsBackfill = true
 		}
+		if u.Hash != "" && u.Hash != usync.ComputeHash(u) {
+			needsBackfill = true
+		}
 		if !needsBackfill {
 			continue
 		}
-		prevUpdatedAtUs := u.UpdatedAtUs
-		m.stampVersion(u)
-		if u.UpdatedAtUs <= prevUpdatedAtUs {
-			u.UpdatedAtUs = prevUpdatedAtUs + 1
-			u.Hash = usync.ComputeHash(u)
+		if u.Role == "" && !u.IsDeleting() {
+			u.Role = "normal"
 		}
+		m.stampVersionMonotonicLocked(u, u.UpdatedAtUs)
 		if m.store != nil {
 			if err := m.store.Save(u); err != nil {
 				log.Warn("BackfillClusterFields: persist failed", "user", u.Username, "err", err)
@@ -2218,7 +2305,7 @@ type trafficCounter struct {
 
 // newStatsCollector creates a new forward-only stats collector.
 func newStatsCollector(fm forward.ForwardManager, interval time.Duration) *statsCollector {
-	if interval == 0 {
+	if interval <= 0 {
 		interval = time.Minute // Default 1 minute
 	}
 	return &statsCollector{
@@ -2245,17 +2332,62 @@ func (sc *statsCollector) Start() {
 		return
 	}
 
+	if sc.interval <= 0 {
+		sc.interval = time.Minute
+	}
+	interval := sc.interval
 	sc.running = true
 	sc.stopCh = make(chan struct{})
 
-	// Capture stopCh under the lock and pass it to collectLoop so the
-	// goroutine never touches sc.stopCh directly. Stop's write to sc.stopCh
-	// then can't race with collectLoop's read.
+	// Capture stopCh and interval under the lock and pass them to collectLoop
+	// so the goroutine never touches sc.stopCh or sc.interval directly. Stop's
+	// write to sc.stopCh then can't race with collectLoop's read.
 	stopCh := sc.stopCh
 	sc.wg.Add(1)
 	sc.mu.Unlock()
 
-	go sc.collectLoop(stopCh)
+	go sc.collectLoop(stopCh, interval)
+}
+
+// configureAndStart updates the collector's interval and onCollect callback,
+// restarting the collection loop if it is already running with a different interval.
+func (sc *statsCollector) configureAndStart(interval time.Duration, onCollect func(map[string]UserTrafficStats)) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	sc.lifecycleMu.Lock()
+	defer sc.lifecycleMu.Unlock()
+
+	sc.mu.Lock()
+	wasRunning := sc.running
+	if wasRunning {
+		if sc.interval == interval {
+			sc.onCollect = onCollect
+			sc.mu.Unlock()
+			return
+		}
+		sc.running = false
+		if sc.stopCh != nil {
+			close(sc.stopCh)
+			sc.stopCh = nil
+		}
+	}
+	sc.mu.Unlock()
+
+	if wasRunning {
+		sc.wg.Wait()
+	}
+
+	sc.mu.Lock()
+	sc.interval = interval
+	sc.onCollect = onCollect
+	sc.running = true
+	sc.stopCh = make(chan struct{})
+	stopCh := sc.stopCh
+	sc.wg.Add(1)
+	sc.mu.Unlock()
+
+	go sc.collectLoop(stopCh, interval)
 }
 
 // Stop stops the periodic stats collection and waits for collectLoop to exit.
@@ -2279,12 +2411,12 @@ func (sc *statsCollector) Stop() {
 	}
 }
 
-// collectLoop is the main stats collection loop. stopCh is passed in by
-// Start (captured under sc.mu) so this goroutine never reads sc.stopCh —
-// that field is mutated by Stop concurrently.
-func (sc *statsCollector) collectLoop(stopCh <-chan struct{}) {
+// collectLoop is the main stats collection loop. stopCh and interval are passed
+// in by Start (captured under sc.mu) so this goroutine never reads sc.stopCh
+// or sc.interval directly.
+func (sc *statsCollector) collectLoop(stopCh <-chan struct{}, interval time.Duration) {
 	defer sc.wg.Done()
-	ticker := time.NewTicker(sc.interval)
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	// Perform initial collection
@@ -2431,18 +2563,51 @@ func (sc *statsCollector) GetStats() AggregatedStats {
 	return out
 }
 
-// GetUserStats returns stats for a specific user.
+// collectUserStatsLocked aggregates stats across all ByUser entries matching username.
+// Caller must hold sc.mu (RLock when resetDelta == false, Lock when resetDelta == true).
+func (sc *statsCollector) collectUserStatsLocked(username string, resetDelta bool) (*UserTrafficStats, bool) {
+	var agg UserTrafficStats
+	matched := 0
+	for key, v := range sc.stats.ByUser {
+		if v.Username != username {
+			continue
+		}
+		if matched == 0 {
+			agg = v
+		} else {
+			if agg.ContainerType != v.ContainerType {
+				agg.ContainerType = ""
+			}
+			if agg.InboundTag != v.InboundTag {
+				agg.InboundTag = ""
+			}
+			if agg.Protocol != v.Protocol {
+				agg.Protocol = ""
+			}
+			agg.DeltaUplink += v.DeltaUplink
+			agg.DeltaDownlink += v.DeltaDownlink
+			agg.TotalUplink += v.TotalUplink
+			agg.TotalDownlink += v.TotalDownlink
+		}
+		matched++
+		if resetDelta {
+			v.DeltaUplink = 0
+			v.DeltaDownlink = 0
+			sc.stats.ByUser[key] = v
+		}
+	}
+	if matched == 0 {
+		return nil, false
+	}
+	return &agg, true
+}
+
+// GetUserStats returns aggregated stats across all inbounds for a specific user.
 func (sc *statsCollector) GetUserStats(username string) (*UserTrafficStats, bool) {
 	sc.mu.RLock()
 	defer sc.mu.RUnlock()
 
-	// Search through all user stats
-	for _, stats := range sc.stats.ByUser {
-		if stats.Username == username {
-			return &stats, true
-		}
-	}
-	return nil, false
+	return sc.collectUserStatsLocked(username, false)
 }
 
 // GetInboundStats returns stats for a specific inbound.
@@ -2477,35 +2642,13 @@ func (sc *statsCollector) ForceCollect() {
 	go sc.collect()
 }
 
-// resetUserDelta zeroes the DeltaUplink/DeltaDownlink for a specific user across all keys.
-// drainUserDelta returns a copy of the first ByUser entry matching username and
-// zeroes the delta of every entry for that username — read and reset under a
-// single sc.mu section. This is the per-user twin of drainDeltas: it replaces
-// the GetUserStats()+resetUserDelta() two-step, which read and reset under two
-// separate locks so a collect() tick in the gap could zero a delta that was
-// never returned (per-user under-billing). Returns (nil,false) if no entry
-// matches. Match order follows the existing GetUserStats semantics (first entry
-// encountered during map iteration; multiple inbounds per user are all reset).
+// drainUserDelta aggregates DeltaUplink/DeltaDownlink across all ByUser entries
+// matching username and zeroes the delta of every entry for that username — read
+// and reset under a single sc.mu section.
 func (sc *statsCollector) drainUserDelta(username string) (*UserTrafficStats, bool) {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	var found *UserTrafficStats
-	for key, v := range sc.stats.ByUser {
-		if v.Username != username {
-			continue
-		}
-		if found == nil {
-			cp := v // capture the pre-reset delta for the returned snapshot
-			found = &cp
-		}
-		v.DeltaUplink = 0
-		v.DeltaDownlink = 0
-		sc.stats.ByUser[key] = v
-	}
-	if found == nil {
-		return nil, false
-	}
-	return found, true
+	return sc.collectUserStatsLocked(username, true)
 }
 
 // resetAllDeltasLocked zeroes DeltaUplink/DeltaDownlink for all entries. The
@@ -2618,12 +2761,19 @@ func (sc *statsCollector) drainForUserLocked(username string) {
 // ============ UserManager Traffic Stats API ============
 
 // StartTrafficStats starts periodic traffic stats collection from forward layer.
-// interval specifies the collection interval (default 1 minute if 0).
+// interval specifies the collection interval (default 1 minute if <= 0).
 // This is forward-only stats collection - no container registration needed.
 func (m *UserManager) StartTrafficStats(interval time.Duration) {
+	if interval <= 0 {
+		interval = time.Minute
+	}
+	m.mu.Lock()
 	if m.statsCollector == nil {
 		m.statsCollector = newStatsCollector(m.forwardMgr, interval)
 	}
+	sc := m.statsCollector
+	m.mu.Unlock()
+
 	// Register callback to persist TotalUplink/TotalDownlink after each collect cycle.
 	// We track the last-seen statsCollector totals (in m.lastSeenUserTotal, initialised
 	// by the UserManager constructors) so we can compute the delta since the previous
@@ -2638,7 +2788,7 @@ func (m *UserManager) StartTrafficStats(interval time.Duration) {
 	// active users. Future optimisation: copy pending deltas under sc.mu,
 	// release, then persist under a dedicated persistMu that also mutex-locks
 	// against ResetUserTotalTraffic.
-	m.statsCollector.onCollect = func(byUser map[string]UserTrafficStats) {
+	onCollect := func(byUser map[string]UserTrafficStats) {
 		// Aggregate per-username (sum across inbounds)
 		totals := make(map[string][2]int64) // username -> [totalUp, totalDown]
 		for _, v := range byUser {
@@ -2670,7 +2820,7 @@ func (m *UserManager) StartTrafficStats(interval time.Duration) {
 			}
 		}
 	}
-	m.statsCollector.Start()
+	sc.configureAndStart(interval, onCollect)
 }
 
 // StartMaintenance starts background maintenance tasks (expired user cleanup).

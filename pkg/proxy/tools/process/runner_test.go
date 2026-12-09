@@ -250,3 +250,42 @@ func TestRunner_Stop_AfterSelfExit_NoDoubleWait(t *testing.T) {
 		t.Fatalf("Stop after self-exit must be a clean no-op, got: %v", err)
 	}
 }
+
+// TestRunner_Stop_RaceProcessDoneTreatedClean verifies D2-17: when the child
+// exits in the narrow window between exited.Load() returning false and
+// cmd.Process.Signal(os.Interrupt) returning os.ErrProcessDone, Stop() must treat
+// it as a clean exit (return nil) and clear bookkeeping.
+func TestRunner_Stop_RaceProcessDoneTreatedClean(t *testing.T) {
+	r, err := NewRunner(RunnerConfig{BinaryPath: "true"})
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	if err := r.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	r.mu.Lock()
+	done := r.waitDone
+	r.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for child process reaper")
+	}
+
+	// Simulate the race window where Stop checked exited.Load() == false right
+	// before the reaper set exited = true, so Stop proceeds to Signal() on an
+	// already-finished os.Process (which returns os.ErrProcessDone).
+	r.exited.Store(false)
+
+	if err := r.Stop(); err != nil {
+		t.Fatalf("Stop on os.ErrProcessDone race must return nil, got: %v", err)
+	}
+	if r.IsRunning() {
+		t.Fatal("expected IsRunning == false after Stop")
+	}
+	if err := r.Start(); err != nil {
+		t.Fatalf("subsequent Start after Stop must succeed, got: %v", err)
+	}
+	_ = r.Stop()
+}

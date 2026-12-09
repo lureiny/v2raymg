@@ -36,7 +36,8 @@ type clientSlot struct {
 	pendingConns atomic.Int64 // atomic counter for pending connections (dialing, not yet confirmed)
 	recycling    int32        // atomic flag: 1 = slot is being recycled (no active conns, timer running)
 	recycleTimer *time.Timer  // timer for real-time slot recycling
-	mu           sync.Mutex   // for timer and recycling flag operations
+	recycleGen   uint64       // monotonic generation incremented on timer cancel/reset
+	mu           sync.Mutex   // reserved for future per-slot state
 }
 
 // ClientLimiter is the interface for remote_ip based client connection limiting.
@@ -85,6 +86,16 @@ type remoteIPClientLimiter struct {
 	drainEnd map[string]time.Time   // drain deadline for each remote IP (single-direction recovery)
 }
 
+func normalizeClientLimitConfig(config ClientLimitConfig) ClientLimitConfig {
+	if config.RecycleDelaySec <= 0 {
+		config.RecycleDelaySec = 60
+	}
+	if config.SingleDirectionDrainSec <= 0 {
+		config.SingleDirectionDrainSec = 2
+	}
+	return config
+}
+
 // newRemoteIPClientLimiter creates a remoteIPClientLimiter.
 // MaxClients <= 0 means passthrough (unlimited): Acquire still tracks slots
 // so that a later SetConfig(MaxClients>0) can count in-flight sessions toward
@@ -92,17 +103,19 @@ type remoteIPClientLimiter struct {
 // userBandwidthLimiter and lets callers update the policy in-place without
 // swapping the limiter attached to active relays.
 func newRemoteIPClientLimiter(config ClientLimitConfig) *remoteIPClientLimiter {
-	if config.RecycleDelaySec <= 0 {
-		config.RecycleDelaySec = 60
-	}
-	if config.SingleDirectionDrainSec <= 0 {
-		config.SingleDirectionDrainSec = 2
-	}
+	config = normalizeClientLimitConfig(config)
 	return &remoteIPClientLimiter{
 		config:   config,
 		slots:    make(map[string]*clientSlot),
 		drainEnd: make(map[string]time.Time),
 	}
+}
+
+// IsEnabled reports whether client limiting (MaxClients > 0) is active.
+func (l *remoteIPClientLimiter) IsEnabled() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.config.MaxClients > 0
 }
 
 // Acquire attempts to acquire a connection for the given remote IP.
@@ -119,6 +132,7 @@ func (l *remoteIPClientLimiter) Acquire(remoteIP string) bool {
 			slot.recycleTimer.Stop()
 			slot.recycleTimer = nil
 		}
+		slot.recycleGen++
 		// Clear recycling flag
 		atomic.StoreInt32(&slot.recycling, 0)
 		// Increment pending count for this acquire attempt
@@ -163,7 +177,9 @@ func (l *remoteIPClientLimiter) ConfirmAcquire(remoteIP string) {
 		return
 	}
 	// Decrement pending, increment active
-	slot.pendingConns.Add(-1)
+	if p := slot.pendingConns.Add(-1); p < 0 {
+		slot.pendingConns.Store(0)
+	}
 	slot.activeConns.Add(1)
 }
 
@@ -177,13 +193,22 @@ func (l *remoteIPClientLimiter) CancelAcquire(remoteIP string) {
 		return
 	}
 
-	// Decrement pending
-	slot.pendingConns.Add(-1)
+	// Decrement pending with underflow protection
+	pending := slot.pendingConns.Add(-1)
+	if pending < 0 {
+		slot.pendingConns.Store(0)
+		pending = 0
+	}
 
 	// Check if slot has no active or pending connections
 	active := slot.activeConns.Load()
-	pending := slot.pendingConns.Load()
 	if active == 0 && pending == 0 {
+		if slot.recycleTimer != nil {
+			slot.recycleTimer.Stop()
+			slot.recycleTimer = nil
+		}
+		slot.recycleGen++
+		atomic.StoreInt32(&slot.recycling, 0)
 		// Remove the empty slot and its drain deadline together — the client is
 		// fully gone, so any drainEnd entry is stale. Without this the drainEnd
 		// map grew one entry per unique remote IP that ever drained and was never
@@ -211,12 +236,12 @@ func (l *remoteIPClientLimiter) Release(remoteIP string) {
 		newVal = 0
 	}
 
-	// If still has connections, don't start recycling
-	if newVal > 0 {
+	// If still has active or pending connections, don't start recycling
+	if newVal > 0 || slot.pendingConns.Load() > 0 {
 		return
 	}
 
-	// activeConns == 0, start real-time recycle timer
+	// activeConns == 0 && pendingConns == 0, start real-time recycle timer
 	recycleDelay := time.Duration(l.config.RecycleDelaySec) * time.Second
 
 	// Set recycling flag so Acquire knows to skip this slot in count
@@ -225,28 +250,29 @@ func (l *remoteIPClientLimiter) Release(remoteIP string) {
 	// Stop any existing timer first
 	if slot.recycleTimer != nil {
 		slot.recycleTimer.Stop()
+		slot.recycleTimer = nil
 	}
 
-	// Create new timer that will delete the slot after delay
-	// Capture the remoteIP for the callback
+	// Create new timer that will delete the slot after delay.
+	// Capture target slot pointer and generation to reject stale callbacks.
+	slot.recycleGen++
+	gen := slot.recycleGen
+	target := slot
 	ip := remoteIP
 	slot.recycleTimer = time.AfterFunc(recycleDelay, func() {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 
-		// Double-check: only delete if still no active/pending connections
-		s, exists := l.slots[ip]
-		if !exists {
+		// Verify this is still the exact same slot and timer generation.
+		current, exists := l.slots[ip]
+		if !exists || current != target || current.recycleGen != gen {
 			return
 		}
-		active := s.activeConns.Load()
-		pending := s.pendingConns.Load()
-		if active == 0 && pending == 0 {
-			// Safe to delete - stop timer and remove slot (and its stale
+		if current.activeConns.Load() == 0 && current.pendingConns.Load() == 0 {
+			// Safe to delete - clear timer and remove slot (and its stale
 			// drainEnd entry) so neither map grows unbounded under IP churn.
-			if s.recycleTimer != nil {
-				s.recycleTimer.Stop()
-			}
+			current.recycleTimer = nil
+			atomic.StoreInt32(&current.recycling, 0)
 			delete(l.slots, ip)
 			l.clearDrainLocked(ip)
 		}
@@ -273,11 +299,15 @@ func (l *remoteIPClientLimiter) CleanupExpiredSlots() {
 }
 
 // OnSingleDirectionEnd is called when one direction ends.
-// Returns the deadline for the other direction to complete.
+// Returns the deadline for the other direction to complete, or zero time if
+// client limiting is disabled (MaxClients <= 0).
 func (l *remoteIPClientLimiter) OnSingleDirectionEnd(remoteIP string) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.config.MaxClients <= 0 {
+		return time.Time{}
+	}
 	deadline := time.Now().Add(time.Duration(l.config.SingleDirectionDrainSec) * time.Second)
 	l.drainEnd[remoteIP] = deadline
 	return deadline
@@ -288,15 +318,22 @@ func (l *remoteIPClientLimiter) RecordActivity(remoteIP string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.config.MaxClients <= 0 {
+		return
+	}
 	// Reset drain deadline
 	l.drainEnd[remoteIP] = time.Now().Add(time.Duration(l.config.SingleDirectionDrainSec) * time.Second)
 }
 
 // IsDrainExpired checks if the drain deadline has expired for a remote IP.
+// Always returns false when client limiting is disabled (MaxClients <= 0).
 func (l *remoteIPClientLimiter) IsDrainExpired(remoteIP string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	if l.config.MaxClients <= 0 {
+		return false
+	}
 	deadline, exists := l.drainEnd[remoteIP]
 	if !exists {
 		return true // No deadline, treat as expired
@@ -320,6 +357,7 @@ func (l *remoteIPClientLimiter) clearDrainLocked(remoteIP string) {
 
 // SetConfig updates the limiter configuration.
 func (l *remoteIPClientLimiter) SetConfig(config ClientLimitConfig) {
+	config = normalizeClientLimitConfig(config)
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.config = config

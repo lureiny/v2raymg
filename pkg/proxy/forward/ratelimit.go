@@ -142,9 +142,11 @@ func (l *TokenBucketLimiter) refundTokens(k int) {
 		return
 	}
 	l.mu.Lock()
-	l.tokens += float64(k)
-	if l.tokens > l.burst {
-		l.tokens = l.burst
+	if l.rate > 0 {
+		l.tokens += float64(k)
+		if l.tokens > l.burst {
+			l.tokens = l.burst
+		}
 	}
 	l.mu.Unlock()
 }
@@ -266,6 +268,7 @@ func (l *TokenBucketLimiter) WaitN(ctx context.Context, n int) error {
 	remaining := n
 	for remaining > 0 {
 		if err := ctx.Err(); err != nil {
+			l.refundTokens(n - remaining)
 			return err
 		}
 		got, wait := l.reserveTokens(remaining)
@@ -282,6 +285,7 @@ func (l *TokenBucketLimiter) WaitN(ctx context.Context, n int) error {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			l.refundTokens(n - remaining)
 			return ctx.Err()
 		case <-timer.C:
 		}
@@ -332,8 +336,8 @@ func (l *TokenBucketLimiter) reserveTokens(n int) (int, time.Duration) {
 // It is used as a sentinel value to indicate no rate limiting.
 type NoopLimiter struct{}
 
-func (NoopLimiter) LimitReader(r io.Reader) io.Reader { return r }
-func (NoopLimiter) LimitWriter(w io.Writer) io.Writer { return w }
+func (NoopLimiter) LimitReader(r io.Reader) io.Reader    { return r }
+func (NoopLimiter) LimitWriter(w io.Writer) io.Writer    { return w }
 func (NoopLimiter) WaitN(_ context.Context, _ int) error { return nil }
 
 // Verify interface compliance at compile time.

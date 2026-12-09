@@ -3,6 +3,7 @@
 package process
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -158,6 +159,11 @@ func (p *Runner) Stop() error {
 	// Graceful SIGINT; on signal failure, force kill. We wait on the reaper's
 	// done channel rather than calling cmd.Wait() (which the reaper owns).
 	if err := cmd.Process.Signal(os.Interrupt); err != nil {
+		if errors.Is(err, os.ErrProcessDone) {
+			<-done
+			p.clear(cmd)
+			return nil
+		}
 		_ = cmd.Process.Kill()
 		<-done
 		p.clear(cmd)
