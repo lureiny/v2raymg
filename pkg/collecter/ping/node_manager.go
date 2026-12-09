@@ -24,10 +24,12 @@ type NodeManager interface {
 
 // nodeManagerImpl implements NodeManager.
 type nodeManagerImpl struct {
-	mu        sync.RWMutex
-	nodes     map[string]*PingNodeInfo // key: host
-	stopFuncs []func()
-	callbacks []func()
+	mu          sync.RWMutex
+	gen         uint64
+	nodes       map[string]*PingNodeInfo // key: host
+	sourceNodes [][]*PingNodeInfo        // per-source snapshots in source order
+	stopFuncs   []func()
+	callbacks   []func()
 }
 
 // NewNodeManager creates a new NodeManager.
@@ -40,7 +42,7 @@ func NewNodeManager() NodeManager {
 // LoadFromSources loads nodes from all configured sources.
 func (nm *nodeManagerImpl) LoadFromSources(sources []appconfig.PingNodeSource) error {
 	// Extract and stop any prior reloaders outside nm.mu so an in-flight
-	// reload callback calling nm.updateNodes cannot deadlock against wg.Wait.
+	// reload callback calling nm.updateSourceNodes cannot deadlock against wg.Wait.
 	for {
 		nm.mu.Lock()
 		oldStops := nm.stopFuncs
@@ -55,10 +57,14 @@ func (nm *nodeManagerImpl) LoadFromSources(sources []appconfig.PingNodeSource) e
 	}
 	defer nm.mu.Unlock()
 
-	// Clear existing nodes
-	nm.nodes = make(map[string]*PingNodeInfo)
+	nm.gen++
+	expectedGen := nm.gen
 
-	for _, src := range sources {
+	// Clear existing nodes and allocate per-source slots.
+	nm.nodes = make(map[string]*PingNodeInfo)
+	nm.sourceNodes = make([][]*PingNodeInfo, len(sources))
+
+	for idx, src := range sources {
 		var loader NodeLoader
 
 		switch src.Type {
@@ -74,14 +80,16 @@ func (nm *nodeManagerImpl) LoadFromSources(sources []appconfig.PingNodeSource) e
 				continue
 			}
 			loader = NewRemoteLoader(src.Source)
-			// Setup reload if interval specified
-			if src.UpdateInterval > 0 {
+			// Setup reload (defaulting update_interval == 0 to 300s per config docs)
+			intervalSec := src.EffectiveUpdateInterval()
+			if intervalSec > 0 {
 				if rl, ok := loader.(ReloadableLoader); ok {
-					stop := rl.StartReload(time.Duration(src.UpdateInterval)*time.Second, func(nodes []*PingNodeInfo) {
+					sourceIdx := idx
+					stop := rl.StartReload(time.Duration(intervalSec)*time.Second, func(nodes []*PingNodeInfo) {
 						// Only notify (which triggers cleanupStaleResults) when the
 						// node set actually changed; a no-op reload otherwise wiped
 						// and rebuilt every node's 100-sample ring buffer each tick.
-						if nm.updateNodes(nodes) {
+						if nm.updateSourceNodes(expectedGen, sourceIdx, nodes) {
 							nm.notifyChange()
 						}
 					})
@@ -100,10 +108,13 @@ func (nm *nodeManagerImpl) LoadFromSources(sources []appconfig.PingNodeSource) e
 		}
 
 		log.Info("loaded ping nodes", "loader", loader.Name(), "count", len(nodes))
+		nm.sourceNodes[idx] = nodes
 
-		// Merge nodes (later sources override by host)
+		// Merge nodes (later sources override earlier ones by host)
 		for _, node := range nodes {
-			nm.nodes[node.Host] = node
+			if node != nil {
+				nm.nodes[node.Host] = node
+			}
 		}
 	}
 
@@ -113,38 +124,54 @@ func (nm *nodeManagerImpl) LoadFromSources(sources []appconfig.PingNodeSource) e
 	return nil
 }
 
-// updateNodes updates the node map (called from reload callback).
-// updateNodes replaces the node map with newNodes and reports whether the set
-// of hosts actually changed (add or remove), so callers can skip a no-op
-// notify. Field-only updates to an existing host do not count as a change.
+// updateNodes replaces source 0 nodes (kept for single-source callers/tests).
 func (nm *nodeManagerImpl) updateNodes(newNodes []*PingNodeInfo) bool {
+	nm.mu.Lock()
+	gen := nm.gen
+	if len(nm.sourceNodes) == 0 {
+		nm.sourceNodes = [][]*PingNodeInfo{nil}
+	}
+	nm.mu.Unlock()
+	return nm.updateSourceNodes(gen, 0, newNodes)
+}
+
+// updateSourceNodes replaces the nodes snapshot for sourceIdx and rebuilds the
+// merged host map across all sources (later sources override earlier ones).
+// Reports whether the set of hosts actually changed (add or remove).
+func (nm *nodeManagerImpl) updateSourceNodes(expectedGen uint64, sourceIdx int, newNodes []*PingNodeInfo) bool {
 	nm.mu.Lock()
 	defer nm.mu.Unlock()
 
-	// Build set of current hosts
-	newHosts := make(map[string]struct{})
-	for _, n := range newNodes {
-		newHosts[n.Host] = struct{}{}
+	if expectedGen != nm.gen || sourceIdx < 0 || sourceIdx >= len(nm.sourceNodes) {
+		return false
 	}
 
-	changed := false
-
-	// Remove nodes that no longer exist
+	oldHosts := make(map[string]struct{}, len(nm.nodes))
 	for host := range nm.nodes {
-		if _, exists := newHosts[host]; !exists {
-			delete(nm.nodes, host)
-			changed = true
-			log.Debug("removed ping node", "host", host)
+		oldHosts[host] = struct{}{}
+	}
+
+	nm.sourceNodes[sourceIdx] = newNodes
+	merged := make(map[string]*PingNodeInfo)
+	for _, srcNodes := range nm.sourceNodes {
+		for _, node := range srcNodes {
+			if node != nil {
+				merged[node.Host] = node
+			}
 		}
 	}
 
-	// Add/update nodes
-	for _, node := range newNodes {
-		if _, existed := nm.nodes[node.Host]; !existed {
-			changed = true
+	changed := len(oldHosts) != len(merged)
+	if !changed {
+		for host := range merged {
+			if _, existed := oldHosts[host]; !existed {
+				changed = true
+				break
+			}
 		}
-		nm.nodes[node.Host] = node
 	}
+
+	nm.nodes = merged
 
 	// Log updated statistics
 	nm.logStatsLocked()

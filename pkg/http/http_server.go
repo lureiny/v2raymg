@@ -1,9 +1,13 @@
 package http
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net"
+	stdhttp "net/http"
 	"strconv"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 	"github.com/lureiny/v2raymg/pkg/cluster"
@@ -80,10 +84,19 @@ type HttpServer struct {
 	EnableMCP               bool
 	MCPReadOnly             bool
 	mcpRegistrars           []mcpToolRegistrar
+
+	srvMu   sync.Mutex
+	srv     *stdhttp.Server
+	stopped bool
 }
 
 // Init initializes the HttpServer with config and dependencies.
 func (s *HttpServer) Init(cfg HttpServerConfig, localNode *cluster.LocalNode, clusterNodes ClusterNodes, certReader CertReader, userLister UserLister, clusterEnabled bool) {
+	s.srvMu.Lock()
+	s.srv = nil
+	s.stopped = false
+	s.srvMu.Unlock()
+
 	s.Host = cfg.Listen
 	s.Port = cfg.Port
 	s.token = cfg.Token
@@ -145,10 +158,38 @@ func (s *HttpServer) Listen() (net.Listener, error) {
 
 // Serve runs the gin engine on an already-bound listener and blocks.
 func (s *HttpServer) Serve(lis net.Listener) {
+	srv := &stdhttp.Server{
+		Handler: s.RestfulServer,
+	}
+	s.srvMu.Lock()
+	if s.stopped {
+		s.srvMu.Unlock()
+		_ = lis.Close()
+		return
+	}
+	s.srv = srv
+	s.srvMu.Unlock()
+
 	log.Info("http server starting", "host", s.Host, "port", s.Port)
-	if err := s.RestfulServer.RunListener(lis); err != nil {
+	if err := srv.Serve(lis); err != nil && !errors.Is(err, stdhttp.ErrServerClosed) {
 		log.Error("http server exited", "err", err)
 	}
+}
+
+// Shutdown gracefully shuts down the HTTP server without interrupting active
+// connections until ctx expires. Safe to call before Serve or multiple times.
+func (s *HttpServer) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.srvMu.Lock()
+	s.stopped = true
+	srv := s.srv
+	s.srvMu.Unlock()
+	if srv == nil {
+		return nil
+	}
+	return srv.Shutdown(ctx)
 }
 
 // GetTargetNodes returns the nodes to route an HTTP request to based on the target param.

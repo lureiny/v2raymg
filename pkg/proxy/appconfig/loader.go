@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
@@ -130,6 +132,7 @@ func migrateLegacyConfig(old *legacyConfig) *AppConfig {
 func defaultAppConfig() *AppConfig {
 	cfg := &AppConfig{}
 	cfg.Store.DSN = "./v2raymg.db"
+	cfg.CertMgmt.Path = "./certs"
 	cfg.Forward.MinPort = 10000
 	cfg.Forward.MaxPort = 60000
 	cfg.Forward.ListenStack = forward.ListenStackDual
@@ -221,6 +224,11 @@ func applyRuntimeDefaults(cfg *AppConfig) error {
 	if len(cfg.EndNode.Ping.NodeSources) == 0 {
 		cfg.EndNode.Ping.NodeSources = []PingNodeSource{
 			{Type: "file", Source: "./config/ping_nodes.yaml"},
+		}
+	}
+	for i := range cfg.EndNode.Ping.NodeSources {
+		if cfg.EndNode.Ping.NodeSources[i].Type == "remote" && cfg.EndNode.Ping.NodeSources[i].UpdateInterval == 0 {
+			cfg.EndNode.Ping.NodeSources[i].UpdateInterval = DefaultPingRemoteUpdateInterval
 		}
 	}
 	// The secret is only used to sign in-memory session tokens; each restart
@@ -337,6 +345,10 @@ func Validate(cfg *AppConfig) error {
 		}
 	}
 
+	if _, err := cfg.EndNode.ResolveAdvertise(); err != nil {
+		return err
+	}
+
 	// The cluster token is the RPC encryption key (via HKDF). A short token derives
 	// a low-entropy key; require a floor. (Length is not entropy — operators must
 	// still use a random token.)
@@ -435,6 +447,29 @@ func WarnRuntimeConfig(cfg *AppConfig) []string {
 			"end_node.cluster.static_nodes is empty: this node cannot discover any peer "+
 				"on its own. Configure at least one reachable peer unless this is a "+
 				"single-node deployment.")
+	}
+	for _, entry := range cfg.Containers.Containers {
+		if !entry.Enabled || contracts.NormalizeContainerType(string(entry.Type)) != contracts.ContainerMihomo {
+			continue
+		}
+		extCtrl := "127.0.0.1:19090"
+		if raw, ok := entry.Config["external_controller"].(string); ok && strings.TrimSpace(raw) != "" {
+			extCtrl = strings.TrimSpace(raw)
+		}
+		if _, portStr, err := net.SplitHostPort(extCtrl); err == nil {
+			if port, err := strconv.Atoi(strings.TrimSpace(portStr)); err == nil && port > 0 {
+				if cfg.EndNode.RpcPort > 0 && port == cfg.EndNode.RpcPort {
+					warnings = append(warnings, fmt.Sprintf(
+						"containers[mihomo].external_controller port %d collides with end_node.rpc_port (%d)",
+						port, cfg.EndNode.RpcPort))
+				}
+				if cfg.EndNode.HttpPort > 0 && port == cfg.EndNode.HttpPort {
+					warnings = append(warnings, fmt.Sprintf(
+						"containers[mihomo].external_controller port %d collides with end_node.http_port (%d)",
+						port, cfg.EndNode.HttpPort))
+				}
+			}
+		}
 	}
 	return warnings
 }

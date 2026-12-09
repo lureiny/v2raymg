@@ -23,37 +23,43 @@ func WithDNSCredentials(creds map[string]string, fn func() error) error {
 	dnsGlobalMu.Lock()
 	defer dnsGlobalMu.Unlock()
 
-	// Save original values so we can restore them.
-	// +1 for LEGO_DISABLE_CNAME_SUPPORT
-	originals := make(map[string]string, len(creds)+1)
-	for k := range creds {
-		originals[k] = os.Getenv(k)
+	type origEnv struct {
+		val string
+		set bool
 	}
-	originals["LEGO_DISABLE_CNAME_SUPPORT"] = os.Getenv("LEGO_DISABLE_CNAME_SUPPORT")
+
+	// Save original values (including whether each key was set) so we can restore them.
+	// +1 for LEGO_DISABLE_CNAME_SUPPORT
+	originals := make(map[string]origEnv, len(creds)+1)
+	for k := range creds {
+		v, ok := os.LookupEnv(k)
+		originals[k] = origEnv{val: v, set: ok}
+	}
+	v, ok := os.LookupEnv("LEGO_DISABLE_CNAME_SUPPORT")
+	originals["LEGO_DISABLE_CNAME_SUPPORT"] = origEnv{val: v, set: ok}
+
+	// Restore original values on all exit paths (including error and panic).
+	defer func() {
+		for k, orig := range originals {
+			if orig.set {
+				_ = os.Setenv(k, orig.val)
+			} else {
+				_ = os.Unsetenv(k)
+			}
+		}
+	}()
 
 	// Set credentials.
 	for k, v := range creds {
 		if err := os.Setenv(k, v); err != nil {
-			// Restore any already-set variables before returning.
-			for rk, rv := range originals {
-				_ = os.Setenv(rk, rv)
-			}
 			return fmt.Errorf("setenv %q: %w", k, err)
 		}
 	}
 
 	// Disable CNAME following to prevent DNS record deletion bugs.
-	_ = os.Setenv("LEGO_DISABLE_CNAME_SUPPORT", "true")
-
-	// Execute the caller's function.
-	fnErr := fn()
-
-	// Restore original values regardless of fn's outcome.
-	for k, v := range originals {
-		_ = os.Setenv(k, v)
+	if err := os.Setenv("LEGO_DISABLE_CNAME_SUPPORT", "true"); err != nil {
+		return fmt.Errorf("setenv %q: %w", "LEGO_DISABLE_CNAME_SUPPORT", err)
 	}
 
-	return fnErr
+	return fn()
 }
-
-

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -656,4 +657,194 @@ func TestNodeManager_StopDuringConcurrentReloadCallbackNoDeadlock(t *testing.T) 
 		t.Fatalf("third LoadFromSources failed: %v", err)
 	}
 	nm.Stop()
+}
+
+func TestNodeManager_MultiSourceReloadPreservesOtherSources(t *testing.T) {
+	yamlPath := filepath.Join(t.TempDir(), "file_nodes.yaml")
+	yamlBody := "nodes:\n  - host: 10.0.0.1\n    port: 80\n    geo: file\n    isp: f1\n  - host: 10.0.0.2\n    port: 80\n    geo: file\n    isp: f2\n"
+	if err := os.WriteFile(yamlPath, []byte(yamlBody), 0600); err != nil {
+		t.Fatalf("write file yaml: %v", err)
+	}
+
+	var reloadMu sync.Mutex
+	remoteBody := "nodes:\n  - host: 10.0.0.2\n    port: 443\n    geo: remote\n    isp: r_override\n  - host: 10.0.0.3\n    port: 443\n    geo: remote\n    isp: r3\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reloadMu.Lock()
+		body := remoteBody
+		reloadMu.Unlock()
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	nm := NewNodeManager().(*nodeManagerImpl)
+	defer nm.Stop()
+
+	sources := []appconfig.PingNodeSource{
+		{Type: "file", Source: yamlPath},
+		{Type: "remote", Source: srv.URL, UpdateInterval: 300},
+	}
+	if err := nm.LoadFromSources(sources); err != nil {
+		t.Fatalf("LoadFromSources: %v", err)
+	}
+
+	got := map[string]*PingNodeInfo{}
+	for _, n := range nm.ListAll() {
+		got[n.Host] = n
+	}
+	if len(got) != 3 || got["10.0.0.1"].Geo != "file" || got["10.0.0.2"].Geo != "remote" || got["10.0.0.3"].Geo != "remote" {
+		t.Fatalf("unexpected initial merged nodes: %+v", got)
+	}
+
+	// Remote source reloads: drops 10.0.0.2 and 10.0.0.3, adds 10.0.0.4.
+	// File source 10.0.0.1 and 10.0.0.2 MUST remain (10.0.0.2 reverts to file entry).
+	newRemote := []*PingNodeInfo{
+		{Host: "10.0.0.4", Port: 8443, Geo: "remote", ISP: "r4", Usage: []string{"tcp"}},
+	}
+	if !nm.updateSourceNodes(nm.gen, 1, newRemote) {
+		t.Fatal("expected updateSourceNodes to report changed=true")
+	}
+
+	got = map[string]*PingNodeInfo{}
+	for _, n := range nm.ListAll() {
+		got[n.Host] = n
+	}
+	if _, ok := got["10.0.0.3"]; ok {
+		t.Fatal("removed remote host 10.0.0.3 should have been deleted")
+	}
+	if got["10.0.0.1"] == nil || got["10.0.0.1"].Geo != "file" {
+		t.Fatalf("file source host 10.0.0.1 should be preserved, got %+v", got["10.0.0.1"])
+	}
+	if got["10.0.0.2"] == nil || got["10.0.0.2"].Geo != "file" {
+		t.Fatalf("file source host 10.0.0.2 should be preserved after remote drops override, got %+v", got["10.0.0.2"])
+	}
+	if got["10.0.0.4"] == nil || got["10.0.0.4"].Geo != "remote" {
+		t.Fatalf("new remote host 10.0.0.4 should be present, got %+v", got["10.0.0.4"])
+	}
+}
+
+func TestNodeManager_RemoteDefaultUpdateInterval(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("nodes:\n  - host: 1.1.1.1\n    port: 80\n"))
+	}))
+	defer srv.Close()
+
+	nm := NewNodeManager().(*nodeManagerImpl)
+	defer nm.Stop()
+
+	// UpdateInterval == 0 must default to 300s and register a reloader.
+	if err := nm.LoadFromSources([]appconfig.PingNodeSource{{Type: "remote", Source: srv.URL, UpdateInterval: 0}}); err != nil {
+		t.Fatalf("LoadFromSources: %v", err)
+	}
+	nm.mu.RLock()
+	stopCount := len(nm.stopFuncs)
+	nm.mu.RUnlock()
+	if stopCount != 1 {
+		t.Fatalf("expected 1 reloader started for UpdateInterval=0 (default 300s), got %d", stopCount)
+	}
+}
+
+func TestPingResult_StatsAndNoDeadlock(t *testing.T) {
+	// 1. 100% loss must yield MinDelay == 0 (never math.MaxFloat64 / +Inf).
+	lossOnly := NewPingResult("cn", "ct", "1.2.3.4", "icmp_ping")
+	lossOnly.Update(-2)
+	lossOnly.Update(-2)
+	if gotMin := lossOnly.GetMin(); gotMin != 0 {
+		t.Fatalf("100%% loss GetMin = %v, want 0", gotMin)
+	}
+	protoLoss := lossOnly.ConvertToProtoPingResult()
+	if protoLoss.MinDelay != 0 || math.IsInf(float64(protoLoss.MinDelay), 0) {
+		t.Fatalf("100%% loss proto MinDelay = %v, want 0", protoLoss.MinDelay)
+	}
+	if protoLoss.Loss != 100 {
+		t.Fatalf("100%% loss proto Loss = %v, want 100", protoLoss.Loss)
+	}
+
+	// 2. StDev must be sqrt(variance), not raw variance.
+	// Samples [10, 20, 30] -> mean=20, variance=(100+0+100)/3=66.666..., stdev=sqrt(200/3)≈8.1649658.
+	r := NewPingResult("us", "att", "1.2.3.4:80", "tcp_ping")
+	r.Update(10)
+	r.Update(20)
+	r.Update(30)
+	wantStDev := math.Sqrt(200.0 / 3.0)
+	if got := r.GetStDev(); math.Abs(got-wantStDev) > 1e-6 {
+		t.Fatalf("GetStDev = %v, want %v (sqrt of variance)", got, wantStDev)
+	}
+	protoOK := r.ConvertToProtoPingResult()
+	if math.Abs(float64(protoOK.StDevDelay)-wantStDev) > 1e-4 {
+		t.Fatalf("proto StDevDelay = %v, want %v", protoOK.StDevDelay, wantStDev)
+	}
+	if protoOK.MinDelay != 10 || protoOK.MaxDelay != 30 || protoOK.AvgDelay != 20 {
+		t.Fatalf("unexpected proto summary: min=%v max=%v avg=%v", protoOK.MinDelay, protoOK.MaxDelay, protoOK.AvgDelay)
+	}
+
+	// 3. Concurrent Update + ConvertToProtoPingResult must not deadlock (single RLock).
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			r.Update(float64(i%50 + 1))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 500; i++ {
+			_ = r.ConvertToProtoPingResult()
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("ConvertToProtoPingResult deadlocked with concurrent Update")
+	}
+}
+
+func TestTcpPingerInfo_IPv6JoinHostPort(t *testing.T) {
+	// Format check for IPv6 host (even if IPv6 loopback dial isn't available).
+	piFmt := newTcpPingerInfo(&PingNodeInfo{
+		Geo:  "jp",
+		ISP:  "v6",
+		Host: "2001:db8::1",
+		Port: 443,
+	}, "tcp_ping", time.Second, 50*time.Millisecond)
+	resFmt := piFmt.doPing()
+	if resFmt.PingIp != "[2001:db8::1]:443" {
+		t.Fatalf("expected PingIp [2001:db8::1]:443, got %q", resFmt.PingIp)
+	}
+
+	// Live probe over [::1] if supported in the environment.
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	port := int32(ln.Addr().(*net.TCPAddr).Port)
+	pi := newTcpPingerInfo(&PingNodeInfo{
+		Geo:  "local",
+		ISP:  "v6",
+		Host: "::1",
+		Port: port,
+	}, "tcp_ping", time.Second, time.Second)
+	res := pi.doPing()
+	wantAddr := fmt.Sprintf("[::1]:%d", port)
+	if res.PingIp != wantAddr {
+		t.Fatalf("expected PingIp %q, got %q", wantAddr, res.PingIp)
+	}
+	if res.GetLatestDelay() < 0 {
+		t.Fatalf("expected successful IPv6 TCP ping, got delay=%v", res.GetLatestDelay())
+	}
 }

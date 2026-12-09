@@ -19,7 +19,7 @@ func TestMihomoConfig_Decode_Defaults(t *testing.T) {
 	if c.DataDir != "/var/lib/v2raymg/mihomo" {
 		t.Errorf("DataDir default = %q", c.DataDir)
 	}
-	if c.ExternalController != "127.0.0.1:9090" {
+	if c.ExternalController != "127.0.0.1:19090" {
 		t.Errorf("ExternalController default = %q", c.ExternalController)
 	}
 	if c.Secret != "" {
@@ -39,7 +39,7 @@ func TestMihomoConfig_Decode_Overrides(t *testing.T) {
 		"binary_path":         "/opt/mihomo",
 		"config_file_path":    "/opt/mihomo.yaml",
 		"data_dir":            "/var/opt/mihomo",
-		"external_controller": "127.0.0.1:19090",
+		"external_controller": "127.0.0.1:19091",
 		"secret":              "s3cr3t",
 		"release_tag":         "Prerelease-Alpha",
 		"auto_download":       false,
@@ -56,7 +56,7 @@ func TestMihomoConfig_Decode_Overrides(t *testing.T) {
 	if c.DataDir != "/var/opt/mihomo" {
 		t.Errorf("DataDir = %q", c.DataDir)
 	}
-	if c.ExternalController != "127.0.0.1:19090" {
+	if c.ExternalController != "127.0.0.1:19091" {
 		t.Errorf("ExternalController = %q", c.ExternalController)
 	}
 	if c.Secret != "s3cr3t" {

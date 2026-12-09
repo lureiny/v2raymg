@@ -184,3 +184,46 @@ func TestGetUserDeltaTraffic_AtomicReadReset(t *testing.T) {
 		t.Fatalf("second read after reset: got up=%d down=%d, want 0/0", got2.DeltaUplink, got2.DeltaDownlink)
 	}
 }
+
+func TestStopTrafficStats_FlushesFinalDeltaToStore(t *testing.T) {
+	sm := openTestStoreManager(t)
+	mockFM := &mockStatsForwardManager{
+		records: []forward.ForwardTrafficRecord{
+			{RuleKey: "xray:in1:alice", Username: "alice", ContainerType: contracts.ContainerXray, InboundTag: "in1"},
+		},
+	}
+	um, err := NewUserManagerWithStore(mockFM, sm, "test-node")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore: %v", err)
+	}
+	if err := um.AddUser(AddUserRequest{Username: "alice", Password: "pw"}); err != nil {
+		t.Fatalf("AddUser: %v", err)
+	}
+
+	// Long interval so only initial collect (at 0/0) and final StopTrafficStats flush run.
+	um.StartTrafficStats(time.Hour)
+	// Wait briefly for initial collectLoop tick (which sees 0/0) before incrementing.
+	time.Sleep(20 * time.Millisecond)
+
+	mockFM.setRecordTraffic(0, 1234, 5678)
+	um.StopTrafficStats()
+
+	loaded, err := sm.UserStore().Load()
+	if err != nil {
+		t.Fatalf("UserStore.Load: %v", err)
+	}
+	var alice *contracts.User
+	for _, u := range loaded {
+		if u.Username == "alice" {
+			alice = u
+			break
+		}
+	}
+	if alice == nil {
+		t.Fatal("alice not found in store")
+	}
+	if alice.TrafficTotalUplink != 1234 || alice.TrafficTotalDownlink != 5678 {
+		t.Fatalf("expected final flushed traffic up=1234 down=5678, got up=%d down=%d",
+			alice.TrafficTotalUplink, alice.TrafficTotalDownlink)
+	}
+}

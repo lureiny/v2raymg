@@ -74,6 +74,11 @@ type Manager struct {
 	issuer domain.Issuer
 	// domainMu holds a *sync.Mutex per domain to prevent concurrent operations on the same domain.
 	domainMu sync.Map
+
+	renewMu          sync.Mutex
+	renewBackoff     map[string]renewBackoffEntry
+	warnedEmptyChall map[string]bool
+	nowFn            func() time.Time
 }
 
 // NewManager creates a Manager backed by a LegoIssuer.
@@ -106,6 +111,24 @@ func (m *Manager) domainLock(d string) *sync.Mutex {
 	return v.(*sync.Mutex)
 }
 
+// SetNowFuncForTest overrides the clock used by auto-renew backoff and
+// renewal window checks in tests. Passing nil restores time.Now.
+func (m *Manager) SetNowFuncForTest(fn func() time.Time) {
+	m.renewMu.Lock()
+	defer m.renewMu.Unlock()
+	m.nowFn = fn
+}
+
+func (m *Manager) now() time.Time {
+	m.renewMu.Lock()
+	fn := m.nowFn
+	m.renewMu.Unlock()
+	if fn != nil {
+		return fn()
+	}
+	return time.Now()
+}
+
 // Issue obtains a new certificate for the given domains.
 func (m *Manager) Issue(ctx context.Context, domains []string) (*domain.CertificateRecord, error) {
 	if len(domains) == 0 {
@@ -116,7 +139,13 @@ func (m *Manager) Issue(ctx context.Context, domains []string) (*domain.Certific
 	defer mu.Unlock()
 
 	req := m.buildIssueRequest(domains)
-	return m.issuer.Issue(ctx, req)
+	rec, err := m.issuer.Issue(ctx, req)
+	if err == nil {
+		m.renewMu.Lock()
+		delete(m.renewBackoff, domains[0])
+		m.renewMu.Unlock()
+	}
+	return rec, err
 }
 
 // RenewDomain renews the certificate for a single domain if it is close to expiry.
@@ -135,7 +164,7 @@ func (m *Manager) RenewDomain(ctx context.Context, d string) (*domain.Certificat
 	}
 
 	// Check renewal threshold before delegating to the issuer.
-	if time.Until(record.NotAfter) > m.cfg.renewBeforeDuration() {
+	if record.NotAfter.Sub(m.now()) > m.cfg.renewBeforeDuration() {
 		return nil, nil // not yet due
 	}
 

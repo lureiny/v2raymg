@@ -2,11 +2,13 @@ package certmgmtservice
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"strings"
 	"time"
 
-	certmgmtlego "github.com/lureiny/v2raymg/pkg/certmgmt/lego"
 	"github.com/lureiny/v2raymg/pkg/certmgmt/domain"
+	certmgmtlego "github.com/lureiny/v2raymg/pkg/certmgmt/lego"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 )
 
@@ -35,6 +37,9 @@ func (m *Manager) ObtainNewCert(d string) error {
 // auto-renew, but NotAfter keeps GetAllCert/expiry reporting accurate).
 // Implements pkg/rpc/server.CertManager.
 func (m *Manager) AddCertificates(d string, keyData, certData []byte) error {
+	if strings.TrimSpace(d) == "" {
+		return fmt.Errorf("certmgmt: AddCertificates: domain must not be empty")
+	}
 	if len(certData) == 0 || len(keyData) == 0 {
 		return fmt.Errorf("certmgmt: AddCertificates: empty cert or key data")
 	}
@@ -45,6 +50,10 @@ func (m *Manager) AddCertificates(d string, keyData, certData []byte) error {
 	mu := m.domainLock(d)
 	mu.Lock()
 	defer mu.Unlock()
+
+	if _, err := tls.X509KeyPair(certData, keyData); err != nil {
+		return fmt.Errorf("certmgmt: AddCertificates: cert and key mismatch: %w", err)
+	}
 
 	notAfter, err := certmgmtlego.ParseCertNotAfter(certData)
 	if err != nil {

@@ -260,3 +260,35 @@ func TestPingCollector_BootDisabledStartPingEnablesBothCheckers(t *testing.T) {
 			hasICMP, hasTCP, checkerCount)
 	}
 }
+
+func TestExtractHostFromNodeName_IPv6(t *testing.T) {
+	if got := extractHostFromNodeName("us_att_[2001:db8::1]:443", "tcp_ping"); got != "2001:db8::1" {
+		t.Fatalf("tcp_ping IPv6 host = %q, want 2001:db8::1", got)
+	}
+	if got := extractHostFromNodeName("us_att_1.2.3.4:80", "tcp_ping"); got != "1.2.3.4" {
+		t.Fatalf("tcp_ping IPv4 host = %q, want 1.2.3.4", got)
+	}
+	if got := extractHostFromNodeName("cn_ct_2001:db8::1", "icmp_ping"); got != "2001:db8::1" {
+		t.Fatalf("icmp_ping IPv6 host = %q, want 2001:db8::1", got)
+	}
+}
+
+func TestCleanupStaleResults_IPv6TCPNode(t *testing.T) {
+	pc := newTestCollector(map[string]pingResults{
+		"tcp_ping": {
+			"us_att_[2001:db8::1]:443": ping.NewPingResult("us", "att", "[2001:db8::1]:443", "tcp_ping"),
+			"us_att_[2001:db8::2]:443": ping.NewPingResult("us", "att", "[2001:db8::2]:443", "tcp_ping"),
+		},
+	})
+
+	pc.cleanupStaleResults([]*ping.PingNodeInfo{
+		{Host: "2001:db8::1", Geo: "us", ISP: "att", Port: 443},
+	})
+
+	if _, ok := pc.pingResultMap["tcp_ping"]["us_att_[2001:db8::1]:443"]; !ok {
+		t.Fatal("active IPv6 TCP node result was wrongly deleted")
+	}
+	if _, ok := pc.pingResultMap["tcp_ping"]["us_att_[2001:db8::2]:443"]; ok {
+		t.Fatal("removed IPv6 TCP node result should have been deleted")
+	}
+}

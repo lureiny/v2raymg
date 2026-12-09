@@ -328,7 +328,7 @@ func TestFastAddInbound_PreCertValidationAndMetadata(t *testing.T) {
 	})
 
 	t.Run("AllowLoopback=true enforces reserved and allocated ports before cert", func(t *testing.T) {
-		for _, port := range []int{8080, 50051, 62789, 9999, 9090, 41001, 42002} {
+		for _, port := range []int{8080, 50051, 62789, 9999, 9090, 19090, 41001, 42002} {
 			srv, _, _, certs := makeServer(true)
 			rsp, err := srv.FastAddInbound(context.Background(), &proto.FastAddInboundReq{
 				InboundBuilderType: proto.BuilderType_VLESSSettingBuilderType,

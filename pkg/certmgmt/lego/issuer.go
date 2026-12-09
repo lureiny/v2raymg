@@ -6,8 +6,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/certcrypto"
+	"github.com/go-acme/lego/v4/certificate"
 	"github.com/go-acme/lego/v4/lego"
 	"github.com/go-acme/lego/v4/registration"
 	"github.com/lureiny/v2raymg/pkg/certmgmt/domain"
@@ -60,11 +60,13 @@ func (li *LegoIssuer) Issue(ctx context.Context, req domain.IssueRequest) (*doma
 			return nil, fmt.Errorf("ACME registration: %w", regErr)
 		}
 		keyPEM := certcrypto.PEMEncode(key)
-		_ = SaveAccount(li.basePath, caURL, req.Email, &domain.AccountData{
+		if err := SaveAccount(li.basePath, caURL, req.Email, &domain.AccountData{
 			Email:         req.Email,
 			Registration:  reg,
 			PrivateKeyPEM: keyPEM,
-		})
+		}); err != nil {
+			return nil, fmt.Errorf("save ACME account: %w", err)
+		}
 	}
 
 	// 4. Build the client with the registered account.
@@ -135,10 +137,11 @@ func (li *LegoIssuer) Renew(ctx context.Context, record *domain.CertificateRecor
 	if err != nil {
 		return nil, err
 	}
-	var reg *registration.Resource
-	if accountData != nil {
-		reg = accountData.Registration
+	if accountData == nil || accountData.Registration == nil {
+		return nil, fmt.Errorf("%w: no registered ACME account for %q (%s)",
+			domain.ErrACMEAccountNotRegistered, req.Email, caURL)
 	}
+	reg := accountData.Registration
 
 	client, err := NewClient(req, key, reg)
 	if err != nil {

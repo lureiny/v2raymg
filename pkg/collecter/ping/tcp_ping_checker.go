@@ -2,8 +2,8 @@ package ping
 
 import (
 	"context"
-	"fmt"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 
@@ -92,7 +92,7 @@ func (pi *tcpPingerInfo) pingLoop(ch chan<- *PingResult) {
 }
 
 func (pi *tcpPingerInfo) doPing() *PingResult {
-	addr := fmt.Sprintf("%s:%d", pi.nodeInfo.Host, pi.nodeInfo.Port)
+	addr := net.JoinHostPort(pi.nodeInfo.Host, strconv.Itoa(int(pi.nodeInfo.Port)))
 	result := NewPingResult(pi.nodeInfo.Geo, pi.nodeInfo.ISP, addr, pi.pingChecker)
 
 	ctx := pi.ctx
@@ -205,7 +205,7 @@ func (tpc *TcpPingChecker) updatePingers() {
 	// Build address set for current nodes
 	currentAddrs := make(map[string]*PingNodeInfo)
 	for _, node := range nodes {
-		addr := fmt.Sprintf("%s:%d", node.Host, node.Port)
+		addr := net.JoinHostPort(node.Host, strconv.Itoa(int(node.Port)))
 		currentAddrs[addr] = node
 	}
 

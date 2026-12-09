@@ -83,8 +83,41 @@ func TestWithDNSCredentials_SetsUnsetKey(t *testing.T) {
 		t.Errorf("inside fn: got %q, want %q", sawInside, "value")
 	}
 
-	// After the fn the key should be unset again.
-	if v := os.Getenv(key); v != "" {
-		t.Errorf("after fn: key should be unset, got %q", v)
+	// After the fn the key should be genuinely unset, not set to "".
+	if v, ok := os.LookupEnv(key); ok {
+		t.Errorf("after fn: key should be unset, got %q (set=true)", v)
+	}
+}
+
+func TestWithDNSCredentials_PreservesEmptySetAndRestoresOnPanic(t *testing.T) {
+	const unsetKey = "TEST_DNS_CRED_PANIC_UNSET_88888"
+	const emptyKey = "TEST_DNS_CRED_PANIC_EMPTY_88889"
+	os.Unsetenv(unsetKey)
+	os.Unsetenv("LEGO_DISABLE_CNAME_SUPPORT")
+	if err := os.Setenv(emptyKey, ""); err != nil {
+		t.Fatalf("Setenv emptyKey: %v", err)
+	}
+	defer os.Unsetenv(unsetKey)
+	defer os.Unsetenv(emptyKey)
+	defer os.Unsetenv("LEGO_DISABLE_CNAME_SUPPORT")
+
+	func() {
+		defer func() { _ = recover() }()
+		_ = certmgmtlego.WithDNSCredentials(map[string]string{
+			unsetKey: "secret1",
+			emptyKey: "secret2",
+		}, func() error {
+			panic("boom")
+		})
+	}()
+
+	if v, ok := os.LookupEnv(unsetKey); ok {
+		t.Errorf("unsetKey should be unset after panic, got %q", v)
+	}
+	if v, ok := os.LookupEnv("LEGO_DISABLE_CNAME_SUPPORT"); ok {
+		t.Errorf("LEGO_DISABLE_CNAME_SUPPORT should be unset after panic, got %q", v)
+	}
+	if v, ok := os.LookupEnv(emptyKey); !ok || v != "" {
+		t.Errorf("emptyKey should remain set to empty string after panic, got (%q, %v)", v, ok)
 	}
 }

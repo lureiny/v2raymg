@@ -618,7 +618,7 @@ func (s *EndNodeServer) reconcileNodesWithPeer(node *cluster.Node, c proto.EndNo
 		"pushed", len(advertised), "received", len(reconcileRsp.GetNodesMap()))
 }
 
-func (s *EndNodeServer) registerOrHeartBeatToEndNode() {
+func (s *EndNodeServer) registerOrHeartBeatToEndNode(stopCh <-chan struct{}) {
 	ch := make(chan struct{}, 10)
 	wg := sync.WaitGroup{}
 	// One node-directory snapshot for the whole round: the advertised set does not
@@ -633,6 +633,12 @@ func (s *EndNodeServer) registerOrHeartBeatToEndNode() {
 		advertisedSum = nil
 	}
 	for _, node := range s.clusterState.GetAllNode() {
+		select {
+		case <-stopCh:
+			wg.Wait()
+			return
+		default:
+		}
 		// Skip by identity, not by name: a peer misconfigured with our name is
 		// still a different node and must keep being contacted, and our own entry
 		// is the only one flagged isSelf.
@@ -651,7 +657,12 @@ func (s *EndNodeServer) registerOrHeartBeatToEndNode() {
 			)
 			continue
 		}
-		ch <- struct{}{}
+		select {
+		case ch <- struct{}{}:
+		case <-stopCh:
+			wg.Wait()
+			return
+		}
 		wg.Add(1)
 		if !node.RegisteredRemote() {
 			go s.registerToEndNode(node, &wg, ch)
@@ -833,12 +844,25 @@ func protoClusterUserSyncToUser(p *proto.ClusterUserSync) *contracts.User {
 	return u
 }
 
-func (s *EndNodeServer) heartBeatAndRegisterToEndNode() {
+func (s *EndNodeServer) heartBeatAndRegisterToEndNode(stopCh <-chan struct{}) {
+	defer s.loopWg.Done()
 	log.Info("start heartbeat/registration loop to end nodes")
 	defer log.Info("heartbeat and register exit")
 	ticker := time.NewTicker(s.heartbeatInterval())
+	defer ticker.Stop()
 	for {
-		s.registerOrHeartBeatToEndNode()
-		<-ticker.C
+		select {
+		case <-stopCh:
+			return
+		default:
+		}
+		if s.clusterState != nil {
+			s.registerOrHeartBeatToEndNode(stopCh)
+		}
+		select {
+		case <-stopCh:
+			return
+		case <-ticker.C:
+		}
 	}
 }

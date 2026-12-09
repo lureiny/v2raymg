@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -391,11 +392,23 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
 	sig := <-sigCh
+	signal.Stop(sigCh)
 	log.Info("shutting down", "signal", sig.String())
 
 	cancel() // stop auto-renew and other ctx-bound background tasks
+
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	if err := httpServer.Shutdown(shutdownCtx); err != nil {
+		log.Warn("http server shutdown", "err", err)
+	}
+	if err := rpcServer.Shutdown(shutdownCtx); err != nil {
+		log.Warn("rpc server shutdown", "err", err)
+	}
+
 	pingCol.StopPing()
 	containerMgr.StopAll()
+	userMgr.StopTrafficStats()
 }
 
 func convertStaticNodes(nodes []appconfig.StaticNodeConfig) []cluster.StaticNode {
@@ -498,26 +511,37 @@ func loadPersistedNodes(st *store.SQLiteClusterNodesStore, clusterMgr *cluster.E
 	}
 }
 
-// initClusterSync seeds default node groups before enabling cluster sync on
-// UserManager so cachedNodeGroups is populated on a fresh database (empty node
-// groups fail closed for node default visibility in cluster mode).
+// initClusterSync seeds default node groups once on initial cluster setup before
+// enabling cluster sync on UserManager so cachedNodeGroups is populated on a
+// fresh database (empty node groups fail closed for node default visibility in
+// cluster mode), while preserving an operator's explicit node.groups = [] across
+// restarts.
 func initClusterSync(cfg *appconfig.AppConfig, storeMgr *store.StoreManager, userMgr *usermanager.UserManager) {
 	ngStore := store.NewSQLiteNodeGroupsStore(storeMgr.DB())
+	defaultGroup := strings.TrimSpace(cfg.ClusterUser.DefaultGroup)
 
 	if groups, err := ngStore.List(); err != nil {
 		log.Warn("list node groups failed before seeding default group", "err", err)
-	} else if len(groups) == 0 {
-		if err := ngStore.Set([]string{cfg.ClusterUser.DefaultGroup}); err != nil {
-			log.Warn("seed default node group failed", "group", cfg.ClusterUser.DefaultGroup, "err", err)
+	} else {
+		secretStore := store.NewLocalSecretStore(storeMgr.DB())
+		_, created, secretErr := secretStore.GetOrCreate("node_groups_initialized", func() (string, error) {
+			return "1", nil
+		})
+		if secretErr != nil {
+			log.Warn("check node_groups_initialized failed", "err", secretErr)
+		} else if created && len(groups) == 0 && defaultGroup != "" {
+			if err := ngStore.Set([]string{defaultGroup}); err != nil {
+				log.Warn("seed default node group failed", "group", defaultGroup, "err", err)
+			}
 		}
 	}
 
-	userMgr.EnableClusterSync(cfg.ClusterUser.DefaultGroup, ngStore)
+	userMgr.EnableClusterSync(defaultGroup, ngStore)
 
 	// Backfill cluster fields for users loaded before cluster sync was enabled.
 	userMgr.BackfillClusterFields()
 
 	log.Info("cluster sync enabled",
-		"default_group", cfg.ClusterUser.DefaultGroup,
+		"default_group", defaultGroup,
 	)
 }

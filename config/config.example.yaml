@@ -113,7 +113,7 @@ containers:
         binary_path: /usr/local/bin/hysteria
         config_file_path: /etc/v2raymg/hysteria.yaml
         listen: 0.0.0.0
-        port: 443
+        port: 9443
         domain: example.com                 # domain for TLS cert lookup
         cert_file: ""                       # explicit cert file (overrides domain lookup)
         key_file: ""                        # explicit key file (overrides domain lookup)
@@ -137,7 +137,7 @@ containers:
         binary_path: /usr/local/bin/mihomo
         config_file_path: /etc/v2raymg/mihomo.yaml
         data_dir: /var/lib/v2raymg/mihomo
-        external_controller: 127.0.0.1:9090 # mihomo REST API listen address (loopback only)
+        external_controller: 127.0.0.1:19090 # mihomo REST API listen address (loopback only)
         secret: ""                          # REST API bearer token; empty disables auth
         release_tag: latest                 # GitHub release tag used by updater; "latest" = newest stable.
                                             # Set to "Prerelease-Alpha" to track the permanent alpha pre-release.

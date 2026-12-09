@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func openTemp(t *testing.T) *DB {
@@ -157,5 +158,48 @@ func TestWithTx_Rollback(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("expected 0 rows after rollback, got %d", count)
+	}
+}
+
+func TestWithTx_PanicRollsBackAndDoesNotDeadlock(t *testing.T) {
+	db := openTemp(t)
+	sqlDB := db.DB()
+	if _, err := sqlDB.Exec(`CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT)`); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+
+	var recovered any
+	func() {
+		defer func() {
+			recovered = recover()
+		}()
+		_ = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
+			if _, err := tx.Exec(`INSERT INTO kv VALUES ('panic_key', 'panic_val')`); err != nil {
+				return err
+			}
+			panic("boom inside tx")
+		})
+	}()
+	if recovered == nil {
+		t.Fatal("expected panic to propagate out of WithTx")
+	}
+
+	// Because MaxOpenConns=1, a leaked uncommitted tx would deadlock here.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var count int
+	if err := sqlDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM kv`).Scan(&count); err != nil {
+		t.Fatalf("query after panic failed (possible connection leak/deadlock): %v", err)
+	}
+	if count != 0 {
+		t.Fatalf("expected 0 rows after panic rollback, got %d", count)
+	}
+
+	if err := WithTx(ctx, sqlDB, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT INTO kv VALUES ('after', 'ok')`)
+		return err
+	}); err != nil {
+		t.Fatalf("subsequent WithTx after panic failed: %v", err)
 	}
 }

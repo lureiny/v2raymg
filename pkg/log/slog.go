@@ -74,17 +74,23 @@ func shortSource(a slog.Attr) string {
 // No "time=" prefix — time value is printed directly.
 // If prefix is empty, the "[prefix] " part is omitted.
 type v2rayTextHandler struct {
-	mu        sync.Mutex
+	mu        *sync.Mutex
 	w         io.Writer
 	level     slog.Level
 	addSource bool
-	prefix    string     // optional log prefix, e.g. "v2raymg"
+	prefix    string      // optional log prefix, e.g. "v2raymg"
 	preAttrs  []slog.Attr // from WithAttrs
 	groups    []string    // from WithGroup
 }
 
 func newV2rayTextHandler(w io.Writer, level slog.Level, addSource bool, prefix string) *v2rayTextHandler {
-	return &v2rayTextHandler{w: w, level: level, addSource: addSource, prefix: prefix}
+	return &v2rayTextHandler{
+		mu:        &sync.Mutex{},
+		w:         w,
+		level:     level,
+		addSource: addSource,
+		prefix:    prefix,
+	}
 }
 
 func (h *v2rayTextHandler) Enabled(_ context.Context, level slog.Level) bool {
@@ -157,8 +163,10 @@ func (h *v2rayTextHandler) Handle(_ context.Context, r slog.Record) error {
 
 	buf.WriteByte('\n')
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	if h.mu != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+	}
 	_, err := h.w.Write(buf.Bytes())
 	return err
 }

@@ -2194,8 +2194,9 @@ type AggregatedStats struct {
 // Delta can be reset independently (e.g. by Prometheus scrape).
 // Total is never reset automatically; use ResetUserTotalTraffic to reset it.
 type statsCollector struct {
-	mu         sync.RWMutex
-	forwardMgr forward.ForwardManager
+	lifecycleMu sync.Mutex
+	mu          sync.RWMutex
+	forwardMgr  forward.ForwardManager
 	// stats holds the current aggregated view (Delta = since last per-user reset, Total = cumulative)
 	stats AggregatedStats
 	// prevCounters tracks the last seen forward-layer counter values to compute increments
@@ -2203,6 +2204,7 @@ type statsCollector struct {
 	interval     time.Duration
 	stopCh       chan struct{}
 	running      bool
+	wg           sync.WaitGroup
 	// onCollect is called after each collect() cycle with a snapshot of ByUser stats.
 	// Used by UserManager to persist TotalUplink/TotalDownlink.
 	onCollect func(byUser map[string]UserTrafficStats)
@@ -2234,10 +2236,12 @@ func newStatsCollector(fm forward.ForwardManager, interval time.Duration) *stats
 
 // Start starts the periodic stats collection.
 func (sc *statsCollector) Start() {
-	sc.mu.Lock()
-	defer sc.mu.Unlock()
+	sc.lifecycleMu.Lock()
+	defer sc.lifecycleMu.Unlock()
 
+	sc.mu.Lock()
 	if sc.running {
+		sc.mu.Unlock()
 		return
 	}
 
@@ -2248,22 +2252,30 @@ func (sc *statsCollector) Start() {
 	// goroutine never touches sc.stopCh directly. Stop's write to sc.stopCh
 	// then can't race with collectLoop's read.
 	stopCh := sc.stopCh
+	sc.wg.Add(1)
+	sc.mu.Unlock()
+
 	go sc.collectLoop(stopCh)
 }
 
-// Stop stops the periodic stats collection.
+// Stop stops the periodic stats collection and waits for collectLoop to exit.
 func (sc *statsCollector) Stop() {
+	sc.lifecycleMu.Lock()
+	defer sc.lifecycleMu.Unlock()
+
 	sc.mu.Lock()
-	defer sc.mu.Unlock()
-
-	if !sc.running {
-		return
+	wasRunning := sc.running
+	if wasRunning {
+		sc.running = false
+		if sc.stopCh != nil {
+			close(sc.stopCh)
+			sc.stopCh = nil
+		}
 	}
+	sc.mu.Unlock()
 
-	sc.running = false
-	if sc.stopCh != nil {
-		close(sc.stopCh)
-		sc.stopCh = nil
+	if wasRunning {
+		sc.wg.Wait()
 	}
 }
 
@@ -2271,6 +2283,7 @@ func (sc *statsCollector) Stop() {
 // Start (captured under sc.mu) so this goroutine never reads sc.stopCh —
 // that field is mutated by Stop concurrently.
 func (sc *statsCollector) collectLoop(stopCh <-chan struct{}) {
+	defer sc.wg.Done()
 	ticker := time.NewTicker(sc.interval)
 	defer ticker.Stop()
 
@@ -2675,10 +2688,13 @@ func (m *UserManager) StartMaintenance(interval time.Duration) {
 	}()
 }
 
-// StopTrafficStats stops the periodic traffic stats collection.
+// StopTrafficStats stops the periodic traffic stats collection, waits for the
+// loop goroutine to finish, and runs one final synchronous collect() so any
+// traffic deltas accumulated since the last tick are persisted before shutdown.
 func (m *UserManager) StopTrafficStats() {
 	if m.statsCollector != nil {
 		m.statsCollector.Stop()
+		m.statsCollector.collect()
 	}
 }
 

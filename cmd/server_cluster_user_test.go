@@ -196,6 +196,15 @@ func TestInitClusterSync_EmptyNodeGroupsFailClosed(t *testing.T) {
 	}
 	initClusterSync(cfg, sm, mgr)
 
+	ngStore := store.NewSQLiteNodeGroupsStore(sm.DB())
+	groups, err := ngStore.List()
+	if err != nil {
+		t.Fatalf("ngStore.List: %v", err)
+	}
+	if len(groups) != 0 {
+		t.Fatalf("expected empty node_groups (must not seed [\"\"]), got %v", groups)
+	}
+
 	vipUser := &contracts.User{Username: "vip-u", Group: "vip"}
 	if mgr.IsUserVisible(vipUser) {
 		t.Fatal("empty node groups must fail closed for IsUserVisible in cluster mode")
@@ -205,5 +214,114 @@ func TestInitClusterSync_EmptyNodeGroupsFailClosed(t *testing.T) {
 	}
 	if !mgr.CanUserAccessInbound(vipUser, []string{"vip"}) {
 		t.Fatal("explicit inbound groups must still override empty node groups")
+	}
+}
+
+func TestInitClusterSync_OneTimeSeedPreservesExplicitEmptyGroups(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	sm, err := store.NewStoreManager(dsn, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	cfg := &appconfig.AppConfig{
+		ClusterUser: appconfig.ClusterUserConfig{
+			Enabled:      true,
+			DefaultGroup: "default",
+		},
+	}
+
+	// First boot: fresh DB gets seeded once with ["default"].
+	mgr1, err := usermanager.NewUserManagerWithStore(nil, sm, "node-test")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore (boot 1): %v", err)
+	}
+	initClusterSync(cfg, sm, mgr1)
+
+	ngStore := store.NewSQLiteNodeGroupsStore(sm.DB())
+	groups, err := ngStore.List()
+	if err != nil {
+		t.Fatalf("ngStore.List (boot 1): %v", err)
+	}
+	if len(groups) != 1 || groups[0] != "default" {
+		t.Fatalf("expected [default] on first boot, got %v", groups)
+	}
+
+	// Operator explicitly sets node.groups = [] (Fail-Closed).
+	if err := ngStore.Set([]string{}); err != nil {
+		t.Fatalf("ngStore.Set([]): %v", err)
+	}
+
+	// Second boot: node_groups_initialized already exists, so [] must NOT be overwritten.
+	mgr2, err := usermanager.NewUserManagerWithStore(nil, sm, "node-test")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore (boot 2): %v", err)
+	}
+	initClusterSync(cfg, sm, mgr2)
+
+	groups, err = ngStore.List()
+	if err != nil {
+		t.Fatalf("ngStore.List (boot 2): %v", err)
+	}
+	if len(groups) != 0 {
+		t.Fatalf("expected [] preserved across restart, got %v", groups)
+	}
+	if mgr2.IsUserVisible(&contracts.User{Username: "def-user", Group: "default"}) {
+		t.Fatal("explicit empty node_groups must remain fail-closed across restart")
+	}
+}
+
+func TestInitClusterSync_ExistingNonEmptyGroupsUpgradeDoesNotReseedLater(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "test.db")
+	sm, err := store.NewStoreManager(dsn, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	t.Cleanup(func() { _ = sm.Close() })
+
+	// Simulate an upgraded DB that already has ["vip"] before node_groups_initialized existed.
+	ngStore := store.NewSQLiteNodeGroupsStore(sm.DB())
+	if err := ngStore.Set([]string{"vip"}); err != nil {
+		t.Fatalf("ngStore.Set([vip]): %v", err)
+	}
+
+	cfg := &appconfig.AppConfig{
+		ClusterUser: appconfig.ClusterUserConfig{
+			Enabled:      true,
+			DefaultGroup: "default",
+		},
+	}
+
+	mgr1, err := usermanager.NewUserManagerWithStore(nil, sm, "node-test")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore: %v", err)
+	}
+	initClusterSync(cfg, sm, mgr1)
+
+	groups, err := ngStore.List()
+	if err != nil {
+		t.Fatalf("ngStore.List: %v", err)
+	}
+	if len(groups) != 1 || groups[0] != "vip" {
+		t.Fatalf("expected existing [vip] preserved, got %v", groups)
+	}
+
+	// Operator clears node.groups = [], restarts -> must remain [].
+	if err := ngStore.Set([]string{}); err != nil {
+		t.Fatalf("ngStore.Set([]): %v", err)
+	}
+	mgr2, err := usermanager.NewUserManagerWithStore(nil, sm, "node-test")
+	if err != nil {
+		t.Fatalf("NewUserManagerWithStore (boot 2): %v", err)
+	}
+	initClusterSync(cfg, sm, mgr2)
+
+	groups, err = ngStore.List()
+	if err != nil {
+		t.Fatalf("ngStore.List (boot 2): %v", err)
+	}
+	if len(groups) != 0 {
+		t.Fatalf("expected [] preserved after upgrade+clear, got %v", groups)
 	}
 }

@@ -214,10 +214,10 @@ func extractHostFromNodeName(nodeName, checkerName string) string {
 
 	lastPart := parts[len(parts)-1]
 
-	// For TCP checker, the last part is "host:port", extract host
+	// For TCP checker, the last part is "host:port" (or "[ipv6]:port"), extract host
 	if checkerName == "tcp_ping" {
-		if idx := strings.LastIndex(lastPart, ":"); idx > 0 {
-			return lastPart[:idx]
+		if host, _, err := net.SplitHostPort(lastPart); err == nil {
+			return host
 		}
 	}
 

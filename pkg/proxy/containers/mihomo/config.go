@@ -42,7 +42,7 @@ func (c *MihomoConfig) Decode(cfg map[string]any) error {
 	c.BinaryPath = "/usr/local/bin/mihomo"
 	c.ConfigFilePath = "/etc/v2raymg/mihomo.yaml"
 	c.DataDir = "/var/lib/v2raymg/mihomo"
-	c.ExternalController = "127.0.0.1:9090"
+	c.ExternalController = "127.0.0.1:19090"
 	c.Secret = ""
 	c.ReleaseTag = "latest"
 	c.AutoDownload = true

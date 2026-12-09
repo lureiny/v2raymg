@@ -3,6 +3,7 @@ package log_test
 import (
 	"bytes"
 	"strings"
+	"sync"
 	"testing"
 
 	pkglog "github.com/lureiny/v2raymg/pkg/log"
@@ -97,6 +98,25 @@ func TestLogger_With(t *testing.T) {
 	if !strings.Contains(buf.String(), "key=value") {
 		t.Errorf("expected key=value in output, got: %s", buf.String())
 	}
+}
+
+func TestLogger_WithSharedMutexConcurrent(t *testing.T) {
+	var buf bytes.Buffer
+	base := pkglog.New(pkglog.WithOutput(&buf))
+	derived := base.With("k", "v")
+
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				base.Info("base", "id", id)
+				derived.Info("derived", "id", id)
+			}
+		}(i)
+	}
+	wg.Wait()
 }
 
 func TestGlobal_With(t *testing.T) {

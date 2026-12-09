@@ -951,7 +951,8 @@ func (s *EndNodeServer) buildChainAddressPolicy() chain.AddressPolicy {
 	reservedPorts := map[uint32]struct{}{
 		62789: {}, // xray default gRPC API
 		9999:  {}, // hysteria default traffic stats API
-		9090:  {}, // mihomo default external controller
+		9090:  {}, // default rpc_port / legacy mihomo external controller
+		19090: {}, // mihomo default external controller
 	}
 	if s.cfg.HttpPort > 0 {
 		reservedPorts[uint32(s.cfg.HttpPort)] = struct{}{}

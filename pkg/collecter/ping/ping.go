@@ -80,17 +80,30 @@ func (r *PingResult) GetLatestDelay() float64 {
 func (r *PingResult) ConvertToProtoPingResult() *proto.PingResult {
 	r.mutex.RLock()
 	defer r.mutex.RUnlock()
+
+	var data []float64
+	if r.delayIndex >= maxDelayNum {
+		data = r.delayList[:]
+	} else {
+		data = r.delayList[:r.delayIndex]
+	}
+
+	latest := float64(invalidDelay)
+	if r.delayIndex > 0 {
+		latest = r.delayList[(r.delayIndex-1)%maxDelayNum]
+	}
+
 	return &proto.PingResult{
 		Geo:         r.Geo,
 		Isp:         r.ISP,
 		PingIp:      r.PingIp,
 		PingChecker: r.PingChecker,
-		MaxDelay:    float32(r.GetMax()),
-		MinDelay:    float32(r.GetMin()),
-		AvgDelay:    float32(r.GetAvg()),
-		StDevDelay:  float32(r.GetStDev()),
-		Loss:        float32(r.GetLoss()),
-		LatestDelay: float32(r.GetLatestDelay()),
+		MaxDelay:    float32(findMax(data)),
+		MinDelay:    float32(findMin(data)),
+		AvgDelay:    float32(calculateAvg(data)),
+		StDevDelay:  float32(calculateStDev(data)),
+		Loss:        float32(calculateLoss(data)),
+		LatestDelay: float32(latest),
 	}
 }
 
@@ -148,10 +161,15 @@ func findMax(data []float64) float64 {
 
 func findMin(data []float64) float64 {
 	min := math.MaxFloat64
+	found := false
 	for _, value := range data {
 		if value > 0 {
 			min = math.Min(min, value)
+			found = true
 		}
+	}
+	if !found {
+		return 0
 	}
 	return min
 }
@@ -170,7 +188,7 @@ func calculateStDev(data []float64) float64 {
 	if num == 0 {
 		return invalidResult
 	}
-	return sumSquaredDiff / float64(num)
+	return math.Sqrt(sumSquaredDiff / float64(num))
 }
 
 func calculateLoss(data []float64) float64 {

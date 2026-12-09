@@ -27,7 +27,7 @@ import (
 const (
 	defaultXrayGRPCPort           = 62789
 	defaultHysteriaStatsPort      = 9999
-	defaultMihomoExternalCtrlPort = 9090
+	defaultMihomoExternalCtrlPort = 19090
 )
 
 // reservedManagementPorts lists the ports this process and its child proxies

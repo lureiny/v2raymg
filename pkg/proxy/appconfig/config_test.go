@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
@@ -336,6 +337,7 @@ containers:
 	require.NoError(t, err)
 
 	assert.Equal(t, "./v2raymg.db", cfg.Store.DSN)
+	assert.Equal(t, "./certs", cfg.CertMgmt.Path)
 	assert.Equal(t, uint32(10000), cfg.Forward.MinPort)
 	assert.Equal(t, uint32(60000), cfg.Forward.MaxPort)
 }
@@ -817,6 +819,12 @@ end_node:
 		require.NoError(t, err)
 		assert.False(t, cfg.EndNode.Ping.EnableICMPPing)
 		assert.False(t, cfg.EndNode.Ping.EnableTCPPing)
+		require.NotEmpty(t, cfg.Containers.Containers)
+		assert.Equal(t, contracts.ContainerXray, cfg.Containers.Containers[0].Type)
+		assert.Equal(t, "/tmp/xray-test.json", cfg.Containers.Containers[0].Config["config_file"])
+		assert.Equal(t, 62790, cfg.Containers.Containers[0].Config["grpc_port"])
+		assert.Nil(t, cfg.Containers.Containers[0].Config["config_file_path"])
+		assert.Nil(t, cfg.Containers.Containers[0].Config["grpc_address"])
 
 		data, err := os.ReadFile(testEndnodePath)
 		require.NoError(t, err)
@@ -1068,4 +1076,105 @@ end_node:
 		require.NoError(t, err)
 		assert.True(t, cfg.EndNode.AllowLoopbackChainTarget)
 	})
+}
+
+func TestLogConfig_ApplyToLogger_AddSource(t *testing.T) {
+	dir := t.TempDir()
+
+	falsePath := filepath.Join(dir, "false.log")
+	lFalse := LogConfig{Level: "info", Format: "text", Output: falsePath, AddSource: false}.ApplyToLogger()
+	lFalse.Info("no source")
+	dataFalse, err := os.ReadFile(falsePath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(dataFalse), "source=")
+
+	truePath := filepath.Join(dir, "true.log")
+	lTrue := LogConfig{Level: "info", Format: "text", Output: truePath, AddSource: true}.ApplyToLogger()
+	lTrue.Info("with source")
+	dataTrue, err := os.ReadFile(truePath)
+	require.NoError(t, err)
+	assert.Contains(t, string(dataTrue), "source=")
+}
+
+func TestValidate_ResolveAdvertise(t *testing.T) {
+	cfg := &AppConfig{}
+	cfg.Store.DSN = "/tmp/test.db"
+	cfg.Forward.MinPort = 10000
+	cfg.Forward.MaxPort = 60000
+	cfg.EndNode.ReverseProxy.GrpcAddr = "https://bad.example.com"
+
+	err := Validate(cfg)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "reverse_proxy.grpc_addr")
+}
+
+func TestWarnRuntimeConfig_MihomoPortCollisions(t *testing.T) {
+	t.Run("explicit_collides_with_rpc_and_http", func(t *testing.T) {
+		cfg := &AppConfig{}
+		cfg.EndNode.RpcPort = 9090
+		cfg.EndNode.HttpPort = 8080
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{
+				Type:    contracts.ContainerMihomo,
+				Enabled: true,
+				Config:  map[string]any{"external_controller": "127.0.0.1:9090"},
+			},
+		}
+		warnings := WarnRuntimeConfig(cfg)
+		joined := strings.Join(warnings, "\n")
+		assert.Contains(t, joined, "end_node.rpc_port")
+
+		cfg.Containers.Containers[0].Config["external_controller"] = "127.0.0.1:8080"
+		warnings = WarnRuntimeConfig(cfg)
+		joined = strings.Join(warnings, "\n")
+		assert.Contains(t, joined, "end_node.http_port")
+	})
+
+	t.Run("default_19090_collides_with_rpc_19090", func(t *testing.T) {
+		cfg := &AppConfig{}
+		cfg.EndNode.RpcPort = 19090
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{
+				Type:    contracts.ContainerMihomo,
+				Enabled: true,
+				Config:  map[string]any{},
+			},
+		}
+		warnings := WarnRuntimeConfig(cfg)
+		joined := strings.Join(warnings, "\n")
+		assert.Contains(t, joined, "19090")
+		assert.Contains(t, joined, "end_node.rpc_port")
+	})
+
+	t.Run("disabled_or_non_colliding_no_collision_warning", func(t *testing.T) {
+		cfg := &AppConfig{}
+		cfg.EndNode.RpcPort = 9090
+		cfg.EndNode.HttpPort = 8080
+		cfg.Containers.Containers = []container.ContainerEntry{
+			{
+				Type:    contracts.ContainerMihomo,
+				Enabled: false,
+				Config:  map[string]any{"external_controller": "127.0.0.1:9090"},
+			},
+		}
+		warnings := WarnRuntimeConfig(cfg)
+		assert.NotContains(t, strings.Join(warnings, "\n"), "collides")
+	})
+}
+
+func TestLoadFromFile_RemotePingSourceDefaultUpdateInterval(t *testing.T) {
+	body := `
+end_node:
+  ping:
+    node_sources:
+      - type: remote
+        source: https://example.com/nodes.yaml
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	require.NoError(t, os.WriteFile(path, []byte(body), 0o600))
+
+	cfg, err := LoadFromFile(path)
+	require.NoError(t, err)
+	require.Len(t, cfg.EndNode.Ping.NodeSources, 1)
+	assert.Equal(t, DefaultPingRemoteUpdateInterval, cfg.EndNode.Ping.NodeSources[0].UpdateInterval)
 }

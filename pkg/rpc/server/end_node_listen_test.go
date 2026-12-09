@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"net"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestEndNodeServer_Listen_UnconfiguredDisabled: an unconfigured RPC address is
@@ -62,5 +64,56 @@ func TestEndNodeServer_Listen_IPv6(t *testing.T) {
 	}
 	if strings.Contains(errBusy.Error(), "too many colons") {
 		t.Fatalf("unexpected address formatting failure: %v", errBusy)
+	}
+}
+
+func TestEndNodeServer_ShutdownStopsLoopsAndGRPC(t *testing.T) {
+	s := newNodesSyncServer(t, "shutdown-node")
+	s.Host = "127.0.0.1"
+	s.cfg.Cluster.Token = "cluster-token-abcdef01"
+
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Port = probe.Addr().(*net.TCPAddr).Port
+	probe.Close()
+
+	lis, err := s.Listen()
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+
+	serveDone := make(chan struct{})
+	go func() {
+		s.Serve(lis)
+		close(serveDone)
+	}()
+
+	// Verify listener is reachable before shutdown.
+	conn, err := net.DialTimeout("tcp", lis.Addr().String(), time.Second)
+	if err != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = s.Shutdown(ctx)
+		t.Fatalf("dial serving RPC listener: %v", err)
+	}
+	_ = conn.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown returned error: %v", err)
+	}
+
+	select {
+	case <-serveDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Serve did not exit after Shutdown")
+	}
+
+	// Idempotent second Shutdown must be safe.
+	if err := s.Shutdown(ctx); err != nil {
+		t.Fatalf("second Shutdown returned error: %v", err)
 	}
 }

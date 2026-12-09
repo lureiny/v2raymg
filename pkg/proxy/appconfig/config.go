@@ -59,9 +59,7 @@ func (c LogConfig) ApplyToLogger() log.Logger {
 		}
 	}
 
-	if c.AddSource {
-		opts = append(opts, log.WithAddSource(true))
-	}
+	opts = append(opts, log.WithAddSource(c.AddSource))
 
 	return log.New(opts...)
 }
@@ -220,6 +218,10 @@ type NodeConfig struct {
 	ProxyHost string `yaml:"proxy_host" json:"proxy_host"`
 }
 
+// DefaultPingRemoteUpdateInterval is the default reload interval in seconds
+// for "remote" ping node sources when UpdateInterval is unset (0).
+const DefaultPingRemoteUpdateInterval = 300
+
 // PingNodeSource defines a source for loading ping nodes.
 type PingNodeSource struct {
 	// Type is the source type: "file" or "remote".
@@ -229,6 +231,15 @@ type PingNodeSource struct {
 	// UpdateInterval is the reload interval in seconds for "remote" sources.
 	// Default: 300 (5 minutes). Ignored for "file" type.
 	UpdateInterval int `yaml:"update_interval" json:"update_interval"`
+}
+
+// EffectiveUpdateInterval returns the reload interval in seconds for a remote
+// source, defaulting to DefaultPingRemoteUpdateInterval (300s) when unset (0).
+func (s PingNodeSource) EffectiveUpdateInterval() int {
+	if s.UpdateInterval == 0 {
+		return DefaultPingRemoteUpdateInterval
+	}
+	return s.UpdateInterval
 }
 
 // PingConfig holds ping checker configuration.

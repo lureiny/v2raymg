@@ -2,6 +2,7 @@ package server
 
 import (
 	context "context"
+	"errors"
 	"fmt"
 	"net"
 	"reflect"
@@ -64,6 +65,12 @@ type EndNodeServer struct {
 	// so two concurrent requests targeting different containers with the same
 	// tag cannot race past the check and overwrite SQLite records.
 	inboundOpMu sync.Mutex
+
+	srvMu      sync.Mutex
+	grpcServer *grpc.Server
+	stopCh     chan struct{}
+	stopped    bool
+	loopWg     sync.WaitGroup
 }
 
 const (
@@ -285,6 +292,12 @@ func (s *EndNodeServer) Init(
 	nodeMetricCol NodeMetricCollector,
 	nodeStore NodeStore,
 ) {
+	s.srvMu.Lock()
+	s.grpcServer = nil
+	s.stopCh = nil
+	s.stopped = false
+	s.srvMu.Unlock()
+
 	s.cfg = cfg
 	s.nodeStore = nodeStore
 	s.certManager = certManager
@@ -304,17 +317,26 @@ func (s *EndNodeServer) Init(
 	InitNetSpeedMonitor(cfg.MonitorInterfaces)
 }
 
-func (s *EndNodeServer) filter() {
+func (s *EndNodeServer) filter(stopCh <-chan struct{}) {
+	defer s.loopWg.Done()
 	timeTicker := time.NewTicker(clearInvalidNodeInterval)
+	defer timeTicker.Stop()
 	for {
-		<-timeTicker.C
-		log.Debug("filter invalid nodes")
-		s.clusterState.Filter(func(n *cluster.Node) bool {
-			return n.IsValid() || n.IsLocal()
-		})
-		// Right after eviction, so a node dropped from memory is dropped from the
-		// database in the same tick and the two never drift apart.
-		s.reconcileNodeStore()
+		select {
+		case <-stopCh:
+			return
+		case <-timeTicker.C:
+			if s.clusterState == nil {
+				continue
+			}
+			log.Debug("filter invalid nodes")
+			s.clusterState.Filter(func(n *cluster.Node) bool {
+				return n.IsValid() || n.IsLocal()
+			})
+			// Right after eviction, so a node dropped from memory is dropped from the
+			// database in the same tick and the two never drift apart.
+			s.reconcileNodeStore()
+		}
 	}
 }
 
@@ -434,10 +456,71 @@ func (s *EndNodeServer) Serve(lis net.Listener) {
 	encoding.RegisterCodec(rpc.NewEncryptMessageCodec(s.cfg.Cluster.Token))
 	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(s.unaryServerInterceptor()))
 	proto.RegisterEndNodeAccessServer(grpcServer, s)
-	go s.heartBeatAndRegisterToEndNode()
-	go s.filter()
+
+	stopCh := make(chan struct{})
+	s.srvMu.Lock()
+	if s.stopped {
+		s.srvMu.Unlock()
+		_ = lis.Close()
+		return
+	}
+	s.grpcServer = grpcServer
+	s.stopCh = stopCh
+	s.loopWg.Add(2)
+	s.srvMu.Unlock()
+
+	go s.heartBeatAndRegisterToEndNode(stopCh)
+	go s.filter(stopCh)
 	log.Info("server listening", "addr", lis.Addr())
-	if err := grpcServer.Serve(lis); err != nil {
+	if err := grpcServer.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		log.Error("rpc server exited", "err", err.Error(), "host", s.Host, "port", s.Port)
 	}
+}
+
+// Shutdown stops background cluster loops and gracefully drains the gRPC server
+// up to ctx.Done(), falling back to Stop() on timeout.
+func (s *EndNodeServer) Shutdown(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	s.srvMu.Lock()
+	s.stopped = true
+	grpcSrv := s.grpcServer
+	stopCh := s.stopCh
+	s.stopCh = nil
+	s.srvMu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+	}
+
+	var retErr error
+	if grpcSrv != nil {
+		done := make(chan struct{})
+		go func() {
+			grpcSrv.GracefulStop()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			grpcSrv.Stop()
+			<-done
+			retErr = ctx.Err()
+		}
+	}
+
+	loopsDone := make(chan struct{})
+	go func() {
+		s.loopWg.Wait()
+		close(loopsDone)
+	}()
+	select {
+	case <-loopsDone:
+	case <-ctx.Done():
+		if retErr == nil {
+			retErr = ctx.Err()
+		}
+	}
+	return retErr
 }

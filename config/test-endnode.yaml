@@ -24,8 +24,8 @@ containers:
       enabled: true
       config:
         binary_path: ./tmp/xray-bin/xray
-        config_file_path: /tmp/xray-test.json
-        grpc_address: 127.0.0.1:62790
+        config_file: /tmp/xray-test.json
+        grpc_port: 62790
     - type: snell
       enabled: true
       config:
