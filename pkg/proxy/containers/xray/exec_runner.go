@@ -925,11 +925,27 @@ func (e *Executor) RemoveInboundConfig(tag string) error {
 		return nil
 	}
 
-	// Clean up temporary cert/key files
-	for _, f := range xrayIn.tempCertFiles {
-		if f != "" {
-			_ = os.Remove(f)
+	// Clean up temporary cert/key files, but keep any file another live inbound
+	// still tracks (identical PEM content shares hash-named scratch files).
+	survivorFiles := make(map[string]struct{})
+	for otherTag, other := range e.inbounds {
+		if otherTag == tag || other == nil {
+			continue
 		}
+		for _, f := range other.tempCertFiles {
+			if f != "" {
+				survivorFiles[f] = struct{}{}
+			}
+		}
+	}
+	for _, f := range xrayIn.tempCertFiles {
+		if f == "" {
+			continue
+		}
+		if _, shared := survivorFiles[f]; shared {
+			continue
+		}
+		_ = os.Remove(f)
 	}
 
 	delete(e.inbounds, tag)
@@ -2701,6 +2717,47 @@ func (e *Executor) Init(config any) error {
 //   - TLS required but no certificate provided
 //   - shadowsocks protocol missing method or password
 func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
+	// Temp cert/key files may already be materialized on disk by the caller
+	// (params.FillDefaults writes cert_file/key_file with cert_source="pem" or
+	// "self_signed" before we are invoked). Take ownership of them up front so
+	// EVERY early-error return below (validation, duplicate tag, port claim,
+	// security checks, cert resolution) removes them instead of leaking them.
+	// Files that a live inbound already tracks (hash-named PEM scratch files are
+	// shared between inbounds with identical PEM) are never removed.
+	//
+	// Deadlock note: this defer runs on function exit, when inboundsMu is never
+	// held (every Lock() in this method is released before its return).
+	var ownedCertFile, ownedKeyFile string
+	ownedCertCleanup := false
+	certCommitted := false
+	switch fastGetString(params, "cert_source", "") {
+	case "self_signed", "pem":
+		cf := fastGetStringAlias(params, "", "certificateFile", "cert_file")
+		kf := fastGetStringAlias(params, "", "keyFile", "key_file")
+		if cf != "" && kf != "" {
+			ownedCertFile, ownedKeyFile, ownedCertCleanup = cf, kf, true
+		}
+	}
+	// One exit defer owns both the temp-cert rollback and the inboundOpMu
+	// release so the removal always happens while inboundOpMu is held: a
+	// concurrent FastAddInbound sharing the same hash-named PEM files cannot
+	// commit between our failure and the os.Remove. Lock order is
+	// inboundOpMu -> inboundsMu. Failures that return before inboundOpMu was
+	// taken acquire it here just for the cleanup.
+	opLocked := false
+	defer func() {
+		if !certCommitted && ownedCertCleanup {
+			if !opLocked {
+				e.inboundOpMu.Lock()
+				opLocked = true
+			}
+			e.cleanupUncommittedTempCertFiles(ownedCertFile, ownedKeyFile)
+		}
+		if opLocked {
+			e.inboundOpMu.Unlock()
+		}
+	}()
+
 	// Validate tag
 	if tag == "" {
 		return errs.Newf(errs.ErrFastAddInboundFailed, "tag is required")
@@ -2755,12 +2812,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	// same-tag chain requests cannot tear down a live inbound's routing rule
 	// or outbound and leak traffic to direct.
 	e.inboundOpMu.Lock()
-	opLocked := true
-	defer func() {
-		if opLocked {
-			e.inboundOpMu.Unlock()
-		}
-	}()
+	opLocked = true
 
 	// Fail fast on duplicate tag before claiming resources or touching live chain routing.
 	e.inboundsMu.RLock()
@@ -2820,28 +2872,21 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 			"protocol %s does not support security=%s; only security=none is allowed", protocol, security)
 	}
 
-	// Step 1: Cert resolution (only for TLS)
+	// Step 1: Cert resolution (only for TLS). On error the pre-detected temp
+	// files (if any) stay tracked by the deferred cleanup registered at entry;
+	// resolveFastAddCert cleans up anything it created itself before failing.
 	var certFile, keyFile, certDomain string
 	certSource := "none"
 	var certShouldCleanup bool
-	certCommitted := false
 	if security == contracts.SecurityTLS {
-		var certErr error
-		certFile, keyFile, certSource, certDomain, certShouldCleanup, certErr = e.resolveFastAddCert(params)
+		rCertFile, rKeyFile, rCertSource, rCertDomain, rShouldCleanup, certErr := e.resolveFastAddCert(params)
 		if certErr != nil {
 			return certErr
 		}
+		certFile, keyFile, certSource, certDomain, certShouldCleanup = rCertFile, rKeyFile, rCertSource, rCertDomain, rShouldCleanup
+		// The resolved pair is now the one to roll back on failure.
+		ownedCertFile, ownedKeyFile, ownedCertCleanup = certFile, keyFile, certShouldCleanup
 	}
-	defer func() {
-		if !certCommitted && certShouldCleanup {
-			if certFile != "" {
-				_ = os.Remove(certFile)
-			}
-			if keyFile != "" {
-				_ = os.Remove(keyFile)
-			}
-		}
-	}()
 
 	// Step 2: Route to profilegen or simple path
 	var spec contracts.InboundSpec
@@ -3226,7 +3271,10 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	e.inbounds[tag] = xrayInbound
 	e.inboundsMu.Unlock()
 	portCommitted = true
-	certCommitted = true
+	// Only a pair adopted into tempCertFiles is committed. Pre-populated temp
+	// files of a non-TLS inbound (security=none/ss) are unused by it and are
+	// removed by the exit defer (unless a live inbound still tracks them).
+	certCommitted = len(xrayInbound.tempCertFiles) > 0
 	opLocked = false
 	e.inboundOpMu.Unlock()
 
@@ -3235,6 +3283,41 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	e.reconcileUsersForInbound(tag)
 
 	return nil
+}
+
+// cleanupUncommittedTempCertFiles removes temp cert/key files of a FastAddInbound
+// that did not commit, skipping empty paths and any file still referenced by a
+// live inbound's tempCertFiles (identical PEM content maps to shared scratch
+// files). inboundsMu is held for writing across the scan AND the removal (like
+// RemoveInboundConfig) so no inbound can adopt a file between the check and the
+// delete. Callers must not hold inboundsMu; FastAddInbound holds inboundOpMu
+// (order inboundOpMu -> inboundsMu).
+func (e *Executor) cleanupUncommittedTempCertFiles(files ...string) {
+	if len(files) == 0 {
+		return
+	}
+	referenced := make(map[string]struct{})
+	e.inboundsMu.Lock()
+	defer e.inboundsMu.Unlock()
+	for _, in := range e.inbounds {
+		if in == nil {
+			continue
+		}
+		for _, f := range in.tempCertFiles {
+			if f != "" {
+				referenced[f] = struct{}{}
+			}
+		}
+	}
+	for _, f := range files {
+		if f == "" {
+			continue
+		}
+		if _, live := referenced[f]; live {
+			continue
+		}
+		_ = os.Remove(f)
+	}
 }
 
 func parseInboundTypeAndChainParams(params map[string]any) (contracts.InboundType, string, error) {

@@ -67,20 +67,16 @@ What it does NOT validate:
 
 ## Protocol Matrix Testing
 
-The protocol matrix test (`xray_protocol_matrix_test.go`) validates all supported protocols:
-
-| Protocol | Test | Connectivity |
-|----------|------|--------------|
-| SOCKS5 | TestXrayDynamicInbound_ProtocolMatrix | Full |
-| HTTP | TestXrayDynamicInbound_ProtocolMatrix | Full |
-| VMess | TestXrayDynamicInbound_ProtocolMatrix | Listen only |
-| VLESS | TestXrayDynamicInbound_ProtocolMatrix | Listen only |
-| Trojan | TestXrayDynamicInbound_ProtocolMatrix | Listen only |
-| Shadowsocks | TestXrayDynamicInbound_ProtocolMatrix | Listen only |
+Protocol coverage lives in `xray_fastadd_connectivity_test.go` (build tag:
+`integration`), which adds each protocol through `FastAddInbound` and checks
+connectivity against a local origin. `xray_dynamic_inbound_system_test.go`
+covers the dynamic (gRPC) inbound lifecycle. The former `//go:build ignore`
+files `xray_protocol_matrix_test.go`, `xray_e2e_protocol_test.go` and
+`xray_protocol_connectivity_test.go` were superseded by these and removed.
 
 Run:
 ```bash
-XRAY_BIN=/path/to/xray go test ./pkg/proxy/systemtest -tags=integration -run TestXrayDynamicInbound_ProtocolMatrix -v
+XRAY_BIN=/path/to/xray go test ./pkg/proxy/systemtest -tags=integration -run "TestFastAddConnectivity|TestXrayDynamicInbound" -v
 ```
 
 ## Examples Reference
@@ -102,8 +98,7 @@ For protocol configuration examples, see `pkg/proxyrefactor/examples/inbound/`:
 | Test (A: Direct Reference) | Example File |
 |---------------------------|--------------|
 | xray_socks5_system_test.go | socks5.go |
-| xray_protocol_matrix_test.go | socks5.go, http.go, vmess.go, vless.go, trojan.go, shadowsocks.go |
-| xray_e2e_protocol_test.go | All protocol examples |
+| xray_fastadd_connectivity_test.go | socks5.go, http.go, vmess.go, vless.go, trojan.go, shadowsocks.go |
 
 | Test (B: Light Modification) | Suggested Example Reference |
 |------------------------------|----------------------------|
