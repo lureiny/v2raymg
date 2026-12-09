@@ -205,24 +205,6 @@ func (s *EndNodeServer) UpdateProxy(ctx context.Context, updateProxyReq *proto.U
 	return updateProxyRsp, nil
 }
 
-func (s *EndNodeServer) SetGatewayModel(ctx context.Context, setGatewayModelReq *proto.SetGatewayModelReq) (*proto.SetGatewayModelRsp, error) {
-	setGatewayModelRsp := &proto.SetGatewayModelRsp{Code: 0}
-	c, err := s.getXrayContainer()
-	if err != nil {
-		log.Error("set gateway model failed", "err", err.Error())
-		setGatewayModelRsp.Code = 1
-		setGatewayModelRsp.Msg = err.Error()
-		return setGatewayModelRsp, nil
-	}
-	if setGatewayModelReq.GetEnableGatewayModel() {
-		_ = c.Stop()
-	} else {
-		_ = c.Start()
-	}
-	s.cfg.OnlyGateway = setGatewayModelReq.GetEnableGatewayModel()
-	return setGatewayModelRsp, nil
-}
-
 func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *proto.FastAddInboundReq) (*proto.FastAddInboundRsp, error) {
 	fastAddInboundRsp := &proto.FastAddInboundRsp{Code: 0}
 

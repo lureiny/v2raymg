@@ -190,7 +190,6 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 		containers: []string{"xray", "hysteria"},
 		status: &proto.NodeStatus{
 			NodeName:           "node-b",
-			OnlyGateway:        true,
 			ClusterUserEnabled: true,
 			MemTotal:           8192,
 			MemUsed:            2048,
@@ -210,7 +209,6 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 		containers: []string{"xray"},
 		status: &proto.NodeStatus{
 			NodeName:           "node-a",
-			OnlyGateway:        false,
 			ClusterUserEnabled: true,
 			MemTotal:           4096,
 			MemUsed:            1024,
@@ -295,10 +293,10 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			if _, hasFailed := parsed.Failed["dup-node"]; !hasFailed {
 				t.Fatalf("%s: expected dup-node in failed map, got %+v", path, parsed.Failed)
 			}
-			// Verify all 14 JSON keys on node status item.
+			// Verify all 13 JSON keys on node status item.
 			rawNodes := raw["nodes"].([]any)
 			assertExactJSONKeys(t, rawNodes[0].(map[string]any),
-				"node_name", "only_gateway", "cluster_user_enabled",
+				"node_name", "cluster_user_enabled",
 				"mem_total", "mem_used", "mem_available",
 				"num_goroutine", "cpu_percent",
 				"net_rx_bytes", "net_tx_bytes", "tcp_connections",
@@ -317,7 +315,7 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			if err := json.Unmarshal(body, &parsed); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-			if len(parsed.Nodes) != 1 || parsed.Nodes[0].NodeName != "node-b" || !parsed.Nodes[0].OnlyGateway || parsed.Nodes[0].Version != "v2.10.0" {
+			if len(parsed.Nodes) != 1 || parsed.Nodes[0].NodeName != "node-b" || parsed.Nodes[0].Version != "v2.10.0" {
 				t.Fatalf("target=%s: unexpected status response: %+v", target, parsed)
 			}
 			if len(parsed.Failed) != 0 {
@@ -531,7 +529,6 @@ func TestClusterEndpoints_MCP_RoleIsolation_Schemas_AndExecution(t *testing.T) {
 		containers: []string{"xray", "mihomo"},
 		status: &proto.NodeStatus{
 			NodeName:           "node-b",
-			OnlyGateway:        false,
 			ClusterUserEnabled: true,
 			MemTotal:           8192,
 			MemUsed:            4096,
@@ -551,7 +548,6 @@ func TestClusterEndpoints_MCP_RoleIsolation_Schemas_AndExecution(t *testing.T) {
 		containers: []string{"xray"},
 		status: &proto.NodeStatus{
 			NodeName:           "node-a",
-			OnlyGateway:        true,
 			ClusterUserEnabled: true,
 			MemTotal:           4096,
 			MemUsed:            1024,

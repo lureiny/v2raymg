@@ -114,26 +114,6 @@ func ListCert(host, token, target string) (map[string][]*proto.Cert, error) {
 	return certList, err
 }
 
-func SetGatewayModel(host, token, target string, enableGatewayModel bool) (string, error) {
-	result := ""
-	cb := func(resp *http.Response) error {
-		d, err := readBody(resp)
-		if err != nil {
-			return err
-		}
-		result = string(d)
-		return nil
-	}
-
-	reqUrl := fmt.Sprintf("%s/%s", host, common.Gateway)
-	body := map[string]interface{}{
-		"target":               target,
-		"enable_gateway_model": enableGatewayModel,
-	}
-	err := DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
-	return result, err
-}
-
 func ApplyCert(host, token, target, domain string) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {

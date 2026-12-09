@@ -831,19 +831,6 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 
 	// ------------------------------------------------------------ node control
 
-	t.Run("PUT_gateway", func(t *testing.T) {
-		// Flip on then back off so the rest of the suite runs against normal nodes.
-		code, body, err := nodeA.apiPut("/api/gateway", map[string]any{
-			"target": nodeC.name, "enable_gateway_model": true,
-		})
-		requireOK(t, "PUT /api/gateway on", code, body, err)
-
-		code, body, err = nodeA.apiPut("/api/gateway", map[string]any{
-			"target": nodeC.name, "enable_gateway_model": false,
-		})
-		requireOK(t, "PUT /api/gateway off", code, body, err)
-	})
-
 	t.Run("PUT_pingCheck", func(t *testing.T) {
 		code, body, err := nodeA.apiPut("/api/pingCheck", map[string]any{
 			"target": "all", "enable_ping_check": false,

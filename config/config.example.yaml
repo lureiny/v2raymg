@@ -62,7 +62,6 @@ cert_mgmt:
       proxy_header: ""          # reverse-proxy header, default "Host"
 
 subscription:
-  remote_urls: []
   # External Clash sub-converter template services. When a client requests a
   # Clash/mihomo subscription, v2raymg queries these (in order, with a throwaway
   # node) to pull back a full Clash config skeleton — proxy-groups + rules — that
@@ -195,7 +194,6 @@ end_node:
   mcp:
     enabled: false               # mount /mcp on the HTTP management server. Default: false.
     read_only: true              # restrict MCP tools to read-only operations. Default: true.
-  only_gateway: false
   # Allow chain proxy backend URIs targeting loopback (127.0.0.0/8, ::1, localhost),
   # e.g. for local frps port-forwarding tunnels. Local management and allocated ports
   # are still unconditionally blocked. Default: false.

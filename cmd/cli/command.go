@@ -39,14 +39,6 @@ func InitPromptAndRegister() *prompt.Prompt {
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 
-	m.RegisterHandler(setGatewayModel, "SetGatewayModel",
-		prompt.WithSuggests([]prompt.Suggest{
-			targetSuggest,
-			enableGatewayModelSuggest,
-		}),
-		prompt.WithGetSuggestMethod(GetSuggest),
-	)
-
 	m.RegisterHandler(applyCert, "ApplyCert",
 		prompt.WithSuggests([]prompt.Suggest{
 			targetSuggest,
@@ -339,15 +331,6 @@ func listCert(target string) error {
 			fmt.Printf("%v\n", cert)
 		}
 	}
-	return nil
-}
-
-func setGatewayModel(target string, enableGatewayModel bool) error {
-	result, err := client.SetGatewayModel(getHost(), getAuthToken(), target, enableGatewayModel)
-	if err != nil {
-		return err
-	}
-	fmt.Println(result)
 	return nil
 }
 
@@ -1123,7 +1106,6 @@ func getStatus(target string) error {
 	var data struct {
 		Nodes []struct {
 			NodeName           string  `json:"node_name"`
-			OnlyGateway        bool    `json:"only_gateway"`
 			ClusterUserEnabled bool    `json:"cluster_user_enabled"`
 			MemTotal           uint64  `json:"mem_total"`
 			MemUsed            uint64  `json:"mem_used"`
@@ -1150,7 +1132,6 @@ func getStatus(target string) error {
 			fmt.Println()
 		}
 		fmt.Printf("=== %s ===\n", n.NodeName)
-		fmt.Printf("  %-22s %s\n", "Gateway Mode:", formatBool(n.OnlyGateway))
 		fmt.Printf("  %-22s %s\n", "Cluster User:", formatBool(n.ClusterUserEnabled))
 		fmt.Printf("  %-22s %.1f%%\n", "CPU:", n.CpuPercent)
 		fmt.Printf("  %-22s %s / %s (available %s)\n", "Memory:",

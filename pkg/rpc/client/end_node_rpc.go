@@ -49,8 +49,6 @@ func init() {
 	registerReqToEndNodeFunc(UpdateProxyReqType, ReqUpdateProxy)
 	// obtain new cert
 	registerReqToEndNodeFunc(ObtainNewCertType, ReqObtainNewCert)
-	// set gateway model
-	registerReqToEndNodeFunc(SetGatewayModelReqType, ReqSetGatewayModel)
 	// fast add inbound
 	registerReqToEndNodeFunc(FastAddInboundType, ReqFastAddInbound)
 	// Transfer Cert
@@ -301,23 +299,6 @@ func ReqUpdateProxy(ctx context.Context, reqData []byte, endNodeAccessClient pro
 
 	updateProxyReq.NodeAuthInfo = nodeAuthInfo
 	rsp, err := endNodeAccessClient.UpdateProxy(ctx, updateProxyReq, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
-	if err != nil {
-		return nil, err
-	}
-	if rsp.GetCode() != 0 {
-		return nil, fmt.Errorf("%s", rsp.GetMsg())
-	}
-	return nil, nil
-}
-
-func ReqSetGatewayModel(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
-	setGatewayModelReq := &proto.SetGatewayModelReq{}
-	if err := pb.Unmarshal(reqData, setGatewayModelReq); err != nil {
-		return nil, fmt.Errorf("can't unmarshal req[%v] to SetGatewayModelReq > %v", reqData, err)
-	}
-
-	setGatewayModelReq.NodeAuthInfo = nodeAuthInfo
-	rsp, err := endNodeAccessClient.SetGatewayModel(ctx, setGatewayModelReq, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
 	if err != nil {
 		return nil, err
 	}

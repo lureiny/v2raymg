@@ -49,4 +49,3 @@ end_node:
   ping:
     enable_icmp_ping: false
     enable_tcp_ping: false
-  only_gateway: false

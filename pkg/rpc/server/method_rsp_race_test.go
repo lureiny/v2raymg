@@ -233,3 +233,52 @@ func TestGetCertsRsp_ProtoAndProtoJSONRoundtrip(t *testing.T) {
 		t.Fatalf("protojson roundtrip mismatch: %+v", &jsonOut)
 	}
 }
+
+// TestAuthRemoteNode_RetiredSetGatewayModel_RejectsWithoutPanic guards the
+// rolling-upgrade path: SetGatewayModel stays in the wire schema, so a legacy
+// peer can still reach the interceptor. An unauthenticated call must be
+// rejected with a well-formed Code=400 response, never a nil-prototype panic.
+func TestAuthRemoteNode_RetiredSetGatewayModel_RejectsWithoutPanic(t *testing.T) {
+	saved := localNode.Token
+	localNode.Token = "local-secret"
+	defer func() { localNode.Token = saved }()
+
+	s := &EndNodeServer{Name: "self-node", clusterState: stubClusterState{}}
+	req := &proto.SetGatewayModelReq{
+		NodeAuthInfo: &proto.NodeAuthInfo{
+			Node:  &proto.Node{Host: "10.0.0.2", Port: 9090, Name: "legacy-peer"},
+			Token: "wrong-token",
+		},
+	}
+	ok, rsp, _ := s.authRemoteNode(req, "/proto.EndNodeAccess/SetGatewayModel")
+	if ok {
+		t.Fatal("expected auth failure")
+	}
+	r, isRsp := rsp.(*proto.SetGatewayModelRsp)
+	if !isRsp || r == nil {
+		t.Fatalf("expected *proto.SetGatewayModelRsp, got %T", rsp)
+	}
+	if r.GetCode() != 400 || !strings.Contains(r.GetMsg(), "auth err >") {
+		t.Fatalf("expected Code=400 with auth err message, got code=%d msg=%q", r.GetCode(), r.GetMsg())
+	}
+}
+
+// TestAuthRemoteNode_UnmappedMethod_NoPanic proves a method without a
+// methodRspMap prototype is rejected (nil response) instead of panicking.
+func TestAuthRemoteNode_UnmappedMethod_NoPanic(t *testing.T) {
+	saved := localNode.Token
+	localNode.Token = "local-secret"
+	defer func() { localNode.Token = saved }()
+
+	s := &EndNodeServer{Name: "self-node", clusterState: stubClusterState{}}
+	req := &proto.GetCertsReq{
+		NodeAuthInfo: &proto.NodeAuthInfo{
+			Node:  &proto.Node{Name: "peer"},
+			Token: "wrong-token",
+		},
+	}
+	ok, rsp, _ := s.authRemoteNode(req, "/proto.EndNodeAccess/NoSuchMethod")
+	if ok || rsp != nil {
+		t.Fatalf("expected rejection with nil rsp, got ok=%v rsp=%v", ok, rsp)
+	}
+}

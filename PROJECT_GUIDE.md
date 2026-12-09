@@ -304,7 +304,7 @@ go test ./pkg/http -run TestMCP_RouteDriftGuard -v
   - `cluster-user-*` — 集群用户体系各阶段设计
   - `inbound-user-tracker-refactor.md` — 延后的用户追踪架构统一方案
   - `http-api-reference.md` — HTTP API 参考
-  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、34 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
+  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、32 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
   - `chain-proxy-design.md` — **服务端链式代理（Chained Proxy）与统一分组访问控制设计方案**（`pkg/proxy/core/chain`、Migration 18、统一 `user.group` 访问控制与运行期改组）
   - `certmgmt-design.md` — 证书管理设计
   - `user-placement-controller-design.md` / `user-sync-design.md` — 多节点用户编排

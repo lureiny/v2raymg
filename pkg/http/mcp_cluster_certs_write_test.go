@@ -44,9 +44,6 @@ type clusterCertsWriteFakeRPCServer struct {
 	// SetNodeGroups
 	setNodeGroupsErr  string
 	setNodeGroupsArgs [][]string
-	// SetGatewayModel
-	setGatewayErr  string
-	setGatewayArgs []bool
 	// SetPingCheck
 	setPingCheckErr  string
 	setPingCheckArgs []bool
@@ -103,16 +100,6 @@ func (f *clusterCertsWriteFakeRPCServer) SetNodeGroups(ctx context.Context, req 
 		return &proto.SetNodeGroupsRsp{Code: 500, Msg: f.setNodeGroupsErr}, nil
 	}
 	return &proto.SetNodeGroupsRsp{Code: 0, Msg: "ok"}, nil
-}
-
-func (f *clusterCertsWriteFakeRPCServer) SetGatewayModel(ctx context.Context, req *proto.SetGatewayModelReq) (*proto.SetGatewayModelRsp, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.setGatewayArgs = append(f.setGatewayArgs, req.GetEnableGatewayModel())
-	if f.setGatewayErr != "" {
-		return &proto.SetGatewayModelRsp{Code: 500, Msg: f.setGatewayErr}, nil
-	}
-	return &proto.SetGatewayModelRsp{Code: 0, Msg: "ok"}, nil
 }
 
 func (f *clusterCertsWriteFakeRPCServer) SetPingCheck(ctx context.Context, req *proto.SetPingCheckReq) (*proto.SetPingCheckRsp, error) {
@@ -245,7 +232,6 @@ func setupClusterCertsWriteServer(t *testing.T, localName string, nodes []*clust
 	registerEndpoint(s, adminGroup, s.transferCertEndpoint())
 	registerEndpoint(s, adminGroup, s.deleteCertEndpoint())
 	registerEndpoint(s, adminGroup, s.nodeGroupsSetEndpoint())
-	registerEndpoint(s, adminGroup, s.setGatewayEndpoint())
 	registerEndpoint(s, adminGroup, s.setPingCheckEndpoint())
 	registerEndpoint(s, adminGroup, s.updateNodeEndpoint())
 
@@ -345,7 +331,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 		transferCertErr:  "disk full",
 		deleteCertErr:    "cert busy",
 		setNodeGroupsErr: "groups db err",
-		setGatewayErr:    "gateway err",
 		setPingCheckErr:  "ping err",
 		getUsersErr:      "src users err",
 		addUsersErr:      "dst add err",
@@ -359,7 +344,7 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 	s, ts := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{localNode, peerNode, errNode}, cr, false)
 	adminHeaders := map[string]string{"X-Token": s.token}
 
-	t.Run("normal JWT forbidden on all 7 admin HTTP routes", func(t *testing.T) {
+	t.Run("normal JWT forbidden on all 6 admin HTTP routes", func(t *testing.T) {
 		normalJWT := makeJWT(t, s, "alice", "normal")
 		userHeaders := map[string]string{"Authorization": "Bearer " + normalJWT}
 		routes := []struct {
@@ -370,7 +355,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			{http.MethodPost, "/api/cert/transfer"},
 			{http.MethodDelete, "/api/cert"},
 			{http.MethodPut, "/api/node/node-peer/groups"},
-			{http.MethodPut, "/api/gateway"},
 			{http.MethodPut, "/api/pingCheck"},
 			{http.MethodPost, "/api/update"},
 		}
@@ -584,38 +568,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 		peerRPC.mu.Unlock()
 	})
 
-	t.Run("PUT /api/gateway set_gateway", func(t *testing.T) {
-		resp, _ := clusterCertsWriteHTTPDo(t, http.MethodPut, ts.URL+"/api/gateway", "bad", adminHeaders)
-		if resp.StatusCode != http.StatusBadRequest {
-			t.Fatalf("expected 400, got %d", resp.StatusCode)
-		}
-		resp, _ = clusterCertsWriteHTTPDo(t, http.MethodPut, ts.URL+"/api/gateway", `{"target":"missing","enable_gateway_model":true}`, adminHeaders)
-		if resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("expected 502, got %d", resp.StatusCode)
-		}
-		resp, body := clusterCertsWriteHTTPDo(t, http.MethodPut, ts.URL+"/api/gateway", `{"target":"node-err","enable_gateway_model":true}`, adminHeaders)
-		if resp.StatusCode != http.StatusInternalServerError {
-			t.Fatalf("expected 500, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteErrJSON(t, body, 500, "gateway err")
-
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPut, ts.URL+"/api/gateway", `{"enable_gateway_model":true}`, adminHeaders)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, body)
-		}
-		assertClusterCertsWriteOKJSON(t, body)
-		resp, body = clusterCertsWriteHTTPDo(t, http.MethodPut, ts.URL+"/api/gateway", `{"target":"node-local","enable_gateway_model":false}`, adminHeaders)
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("expected 200, got %d body=%s", resp.StatusCode, body)
-		}
-		localRPC.mu.Lock()
-		gotGW := append([]bool(nil), localRPC.setGatewayArgs...)
-		localRPC.mu.Unlock()
-		if !reflect.DeepEqual(gotGW, []bool{true, false}) {
-			t.Fatalf("expected SetGatewayModel [true false], got %v", gotGW)
-		}
-	})
-
 	t.Run("PUT /api/pingCheck set_ping_check", func(t *testing.T) {
 		resp, _ := clusterCertsWriteHTTPDo(t, http.MethodPut, ts.URL+"/api/pingCheck", "bad", adminHeaders)
 		if resp.StatusCode != http.StatusBadRequest {
@@ -695,7 +647,6 @@ func TestClusterCertsWrite_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			{"POST /cert/transfer", http.MethodPost, "/cert/transfer", `{"target":"node-peer","domain":"example.com"}`, &TransferCertHandler{}},
 			{"DELETE /cert", http.MethodDelete, "/cert", `{"target":"node-local","domain":"legacy.com"}`, &DeleteCertHandler{}},
 			{"PUT /node/:name/groups", http.MethodPut, "/node/node-local/groups", `{"groups":["g1"]}`, &NodeGroupsSetHandler{}},
-			{"PUT /gateway", http.MethodPut, "/gateway", `{"target":"node-local","enable_gateway_model":false}`, &GatewayHandler{}},
 			{"PUT /pingCheck", http.MethodPut, "/pingCheck", `{"target":"node-local","enable_ping_check":false}`, &PingCheckHandler{}},
 			{"POST /update", http.MethodPost, "/update", `{"target":"node-local","version_tag":"latest"}`, &UpdateHandler{}},
 		}
@@ -754,17 +705,16 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 
 	ctx := context.Background()
 
-	all7Tools := []string{
+	all6Tools := []string{
 		"apply_cert",
 		"delete_cert",
-		"set_gateway",
 		"set_node_groups",
 		"set_ping_check",
 		"transfer_cert",
 		"update_node_binary",
 	}
 
-	t.Run("MCPReadOnly=true hides all 7 write tools from admin and normal user", func(t *testing.T) {
+	t.Run("MCPReadOnly=true hides all 6 write tools from admin and normal user", func(t *testing.T) {
 		sRO, tsRO := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{localNode, peerNode}, cr, true)
 
 		adminSess := connectMCPClient(t, tsRO.URL, map[string]string{"X-Token": sRO.token})
@@ -773,7 +723,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			t.Fatalf("admin ListTools failed: %v", err)
 		}
 		if len(adminList.Tools) != 0 {
-			t.Fatalf("MCPReadOnly=true must hide all 7 write tools from admin, got %v", toolNames(adminList.Tools))
+			t.Fatalf("MCPReadOnly=true must hide all 6 write tools from admin, got %v", toolNames(adminList.Tools))
 		}
 
 		normalJWT := makeJWT(t, sRO, "alice", "normal")
@@ -783,21 +733,21 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			t.Fatalf("user ListTools failed: %v", err)
 		}
 		if len(userList.Tools) != 0 {
-			t.Fatalf("MCPReadOnly=true must hide all 7 write tools from normal user, got %v", toolNames(userList.Tools))
+			t.Fatalf("MCPReadOnly=true must hide all 6 write tools from normal user, got %v", toolNames(userList.Tools))
 		}
 	})
 
-	t.Run("MCPReadOnly=false exposes all 7 to admin, hides all 7 from normal JWT, verifies annotations & execution", func(t *testing.T) {
+	t.Run("MCPReadOnly=false exposes all 6 to admin, hides all 6 from normal JWT, verifies annotations & execution", func(t *testing.T) {
 		s, ts := setupClusterCertsWriteServer(t, "node-local", []*cluster.Node{localNode, peerNode, errNode}, cr, false)
 
-		// 1. Admin sees all 7 tools with exact annotations and descriptions.
+		// 1. Admin sees all 6 tools with exact annotations and descriptions.
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
 		adminList, err := adminSess.ListTools(ctx, &mcp.ListToolsParams{})
 		if err != nil {
 			t.Fatalf("admin ListTools failed: %v", err)
 		}
-		if got := toolNames(adminList.Tools); !reflect.DeepEqual(got, all7Tools) {
-			t.Fatalf("admin tools mismatch: got %v, want %v", got, all7Tools)
+		if got := toolNames(adminList.Tools); !reflect.DeepEqual(got, all6Tools) {
+			t.Fatalf("admin tools mismatch: got %v, want %v", got, all6Tools)
 		}
 
 		wantDestructive := map[string]bool{
@@ -805,7 +755,6 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			"transfer_cert":      false,
 			"delete_cert":        true,
 			"set_node_groups":    false,
-			"set_gateway":        false,
 			"set_ping_check":     false,
 			"update_node_binary": true,
 		}
@@ -814,7 +763,6 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			"transfer_cert":      {"domain"},
 			"delete_cert":        {"domain"},
 			"set_node_groups":    {"groups", "name"},
-			"set_gateway":        {"enable_gateway_model"},
 			"set_ping_check":     {"enable_ping_check"},
 			"update_node_binary": nil,
 		}
@@ -858,7 +806,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			}
 		}
 
-		// 2. Normal JWT sees 0 tools and cannot invoke any of the 7 admin tools.
+		// 2. Normal JWT sees 0 tools and cannot invoke any of the 6 admin tools.
 		normalJWT := makeJWT(t, s, "alice", "normal")
 		userSess := connectMCPClient(t, ts.URL, map[string]string{"Authorization": "Bearer " + normalJWT})
 		userList, err := userSess.ListTools(ctx, &mcp.ListToolsParams{})
@@ -868,7 +816,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 		if len(userList.Tools) != 0 {
 			t.Fatalf("normal user must see 0 admin write tools, got %v", toolNames(userList.Tools))
 		}
-		for _, toolName := range all7Tools {
+		for _, toolName := range all6Tools {
 			_, err := userSess.CallTool(ctx, &mcp.CallToolParams{
 				Name:      toolName,
 				Arguments: map[string]any{},
@@ -878,7 +826,7 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			}
 		}
 
-		// 3. Admin executes all 7 tools via MCP.
+		// 3. Admin executes all 6 tools via MCP.
 		callOK := func(name string, args map[string]any) string {
 			t.Helper()
 			res, err := adminSess.CallTool(ctx, &mcp.CallToolParams{
@@ -905,7 +853,6 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 		}
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("delete_cert", map[string]any{"target": "node-peer", "domain": "mcp.example.com"})))
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("set_node_groups", map[string]any{"name": "node-peer", "groups": []string{"vip", "sg"}})))
-		assertClusterCertsWriteOKJSON(t, []byte(callOK("set_gateway", map[string]any{"target": "node-peer", "enable_gateway_model": true})))
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("set_ping_check", map[string]any{"target": "node-peer", "enable_ping_check": true})))
 		// update_node_binary with omitted version_tag defaults to "latest", and explicit tag is passed through.
 		assertClusterCertsWriteOKJSON(t, []byte(callOK("update_node_binary", map[string]any{"target": "node-peer"})))
@@ -917,9 +864,6 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 		}
 		if len(peerRPC.setNodeGroupsArgs) != 1 || !reflect.DeepEqual(peerRPC.setNodeGroupsArgs[0], []string{"vip", "sg"}) {
 			t.Fatalf("expected MCP set_node_groups [vip sg], got %v", peerRPC.setNodeGroupsArgs)
-		}
-		if !reflect.DeepEqual(peerRPC.setGatewayArgs, []bool{true}) {
-			t.Fatalf("expected MCP set_gateway [true], got %v", peerRPC.setGatewayArgs)
 		}
 		if !reflect.DeepEqual(peerRPC.setPingCheckArgs, []bool{true}) {
 			t.Fatalf("expected MCP set_ping_check [true], got %v", peerRPC.setPingCheckArgs)
@@ -942,7 +886,6 @@ func TestClusterCertsWrite_MCP_Visibility_Annotations_Execution_AndErrors(t *tes
 			{"delete_cert no node", "delete_cert", map[string]any{"target": "missing", "domain": "a.com"}, "no available node"},
 			{"set_node_groups empty name", "set_node_groups", map[string]any{"name": "", "groups": []string{"g"}}, "name is required"},
 			{"set_node_groups no node", "set_node_groups", map[string]any{"name": "missing", "groups": []string{"g"}}, "no available node"},
-			{"set_gateway no node", "set_gateway", map[string]any{"target": "missing", "enable_gateway_model": false}, "no available node"},
 			{"set_ping_check no node", "set_ping_check", map[string]any{"target": "missing", "enable_ping_check": false}, "no available node"},
 			{"update_node_binary no node", "update_node_binary", map[string]any{"target": "missing"}, "no available node"},
 		}

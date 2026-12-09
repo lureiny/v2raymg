@@ -6,7 +6,6 @@ const (
 	ListCert    = "api/getCerts"
 	Containers  = "api/containers"
 
-	Gateway   = "api/gateway"
 	PingCheck = "api/pingCheck"
 	ApplyCert = "api/cert"
 

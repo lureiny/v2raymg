@@ -7,7 +7,6 @@ import (
 	"net"
 	"reflect"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -132,27 +131,24 @@ func (s *EndNodeServer) heartbeatInterval() time.Duration {
 
 var methodPrefixLen = len("/proto.EndNodeAccess/")
 
-var onlyGatewayMethods = "HeartBeat|RegisterNode|SetGatewayModel|GetPingMetric|GetNodeMetric|GetBandWidthStats|SetPingCheck|GetStatus"
-
-func isOnlyGatewayMethod(fullMethod string) bool {
-	return strings.Contains(onlyGatewayMethods, fullMethod[methodPrefixLen:])
-}
-
 var methodRspMap = map[string]interface{}{
-	"GetUsers":             &proto.GetUsersRsp{},
-	"GetProfile":           &proto.GetProfileRsp{},
-	"AddUsers":             &proto.UserOpRsp{},
-	"DeleteUsers":          &proto.UserOpRsp{},
-	"UpdateUsers":          &proto.UserOpRsp{},
-	"ResetUser":            &proto.UserOpRsp{},
-	"ResetUserTraffic":     &proto.UserOpRsp{},
-	"ResetAuthToken":       &proto.ResetAuthTokenRsp{},
-	"RotateInboundPort":    &proto.RotateInboundPortRsp{},
-	"RotateAllPorts":       &proto.RotateAllPortsRsp{},
-	"GetSub":               &proto.GetSubRsp{},
-	"GetBandWidthStats":    &proto.GetBandwidthStatsRsp{},
-	"HeartBeat":            &proto.HeartBeatRsp{},
-	"RegisterNode":         &proto.RegisterNodeRsp{},
+	"GetUsers":          &proto.GetUsersRsp{},
+	"GetProfile":        &proto.GetProfileRsp{},
+	"AddUsers":          &proto.UserOpRsp{},
+	"DeleteUsers":       &proto.UserOpRsp{},
+	"UpdateUsers":       &proto.UserOpRsp{},
+	"ResetUser":         &proto.UserOpRsp{},
+	"ResetUserTraffic":  &proto.UserOpRsp{},
+	"ResetAuthToken":    &proto.ResetAuthTokenRsp{},
+	"RotateInboundPort": &proto.RotateInboundPortRsp{},
+	"RotateAllPorts":    &proto.RotateAllPortsRsp{},
+	"GetSub":            &proto.GetSubRsp{},
+	"GetBandWidthStats": &proto.GetBandwidthStatsRsp{},
+	"HeartBeat":         &proto.HeartBeatRsp{},
+	"RegisterNode":      &proto.RegisterNodeRsp{},
+	// SetGatewayModel is kept only so legacy peers calling the retired RPC still
+	// get a well-formed rejection (the method stays in the wire schema); the
+	// handler itself is gone and answers codes.Unimplemented once authenticated.
 	"SetGatewayModel":      &proto.SetGatewayModelRsp{},
 	"SetPingCheck":         &proto.SetPingCheckRsp{},
 	"AddInbound":           &proto.InboundOpRsp{},
@@ -220,7 +216,13 @@ func (s *EndNodeServer) authRemoteNode(req interface{}, fullMethod string) (bool
 		// Build a private response instance (not the shared prototype) before
 		// reflect-writing Code/Msg, so concurrent auth failures don't clobber
 		// each other's error message (finding #3).
-		rspValue := reflect.New(reflect.TypeOf(methodRspMap[fullMethod[methodPrefixLen:]]).Elem())
+		rsp, _ := newEmptyRsp(fullMethod)
+		if rsp == nil {
+			// Method has no registered response prototype; never panic on a
+			// remote-triggerable path.
+			return false, nil, nodeAuthInfo.GetNode()
+		}
+		rspValue := reflect.ValueOf(rsp)
 		rspValue.Elem().FieldByName("Code").SetInt(400)
 		setStringFieldIfPresent(rspValue.Elem(), "Msg", errMsg)
 		// Stamp our identity on the rejection too, where the response type carries
@@ -261,9 +263,6 @@ func (s *EndNodeServer) unaryServerInterceptor() grpc.UnaryServerInterceptor {
 		if err := rpc.VerifyDestMethod(req, info.FullMethod); err != nil {
 			log.Error("rpc method binding failed", "api", info.FullMethod[methodPrefixLen:], "err", err)
 			return nil, fmt.Errorf("method binding failed: %w", err)
-		}
-		if s.cfg.OnlyGateway && !isOnlyGatewayMethod(info.FullMethod) {
-			return newEmptyRsp(info.FullMethod)
 		}
 		authOK, rsp, node := s.authRemoteNode(req, info.FullMethod)
 		if !authOK {

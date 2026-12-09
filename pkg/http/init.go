@@ -60,7 +60,6 @@ func (s *HttpServer) registerRoutes() {
 	registerEndpoint(s, adminGroup, s.transferCertEndpoint())
 	registerEndpoint(s, adminGroup, s.deleteCertEndpoint())
 	registerEndpoint(s, adminGroup, s.updateNodeEndpoint())
-	registerEndpoint(s, adminGroup, s.setGatewayEndpoint())
 	registerEndpoint(s, adminGroup, s.setPingCheckEndpoint())
 	registerEndpoint(s, adminGroup, s.setUserRoleEndpoint())
 	registerEndpoint(s, adminGroup, s.setUserBandwidthEndpoint())

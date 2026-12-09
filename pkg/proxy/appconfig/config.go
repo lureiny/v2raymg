@@ -72,10 +72,6 @@ type StoreConfig struct {
 
 // SubscriptionConfig holds subscription-related configuration.
 type SubscriptionConfig struct {
-	// RemoteURLs is a list of remote subscription URLs to fetch and merge.
-	// Each URL should return a base64-encoded list of proxy URIs (common format).
-	RemoteURLs []string `yaml:"remote_urls" json:"remote_urls"`
-
 	// ClashTemplateURLs is the ordered list of external Clash sub-converter
 	// template services queried (with a throwaway node) to obtain a full Clash
 	// config skeleton (proxy-groups/rules) that generated proxies are injected
@@ -281,9 +277,6 @@ type EndNodeConfig struct {
 	NodeConfig `yaml:",inline"`
 	// Cluster holds cluster membership settings.
 	Cluster ClusterConfig `yaml:"cluster" json:"cluster"`
-	// OnlyGateway enables gateway-only mode: the node forwards traffic but does not
-	// expose proxy services itself.
-	OnlyGateway bool `yaml:"only_gateway" json:"only_gateway"`
 	// Ping holds ping checker configuration.
 	Ping PingConfig `yaml:"ping" json:"ping"`
 	// ReverseProxy declares that this node sits behind a reverse proxy. See
@@ -401,11 +394,6 @@ func (c *EndNodeConfig) HTTPIsPubliclyReachable() bool {
 type ClusterUserConfig struct {
 	// Enabled enables the ClusterUser sync layer and placement controller. Default: true.
 	Enabled bool `yaml:"enabled" json:"enabled"`
-	// SyncIntervalSec is the heartbeat delta-sync period in seconds. Default: 5.
-	SyncIntervalSec int `yaml:"sync_interval_sec" json:"sync_interval_sec"`
-	// BootstrapFromLocal controls whether the node imports existing usermgr users
-	// when cluster_users is empty for the first time. Default: true.
-	BootstrapFromLocal bool `yaml:"bootstrap_from_local" json:"bootstrap_from_local"`
 	// DefaultGroup is the default group name. Default: "default".
 	DefaultGroup string `yaml:"default_group" json:"default_group"`
 }
@@ -413,10 +401,8 @@ type ClusterUserConfig struct {
 // DefaultClusterUserConfig returns the default values for ClusterUserConfig.
 func DefaultClusterUserConfig() ClusterUserConfig {
 	return ClusterUserConfig{
-		Enabled:            true,
-		SyncIntervalSec:    5,
-		BootstrapFromLocal: true,
-		DefaultGroup:       "default",
+		Enabled:      true,
+		DefaultGroup: "default",
 	}
 }
 

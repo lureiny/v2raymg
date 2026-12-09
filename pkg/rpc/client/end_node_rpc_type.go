@@ -13,7 +13,6 @@ const (
 	GetUsersReqType
 	GetInboundReqType
 	UpdateProxyReqType
-	SetGatewayModelReqType
 	ObtainNewCertType
 	FastAddInboundType
 	TransferCertType

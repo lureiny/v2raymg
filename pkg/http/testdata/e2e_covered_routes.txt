@@ -64,7 +64,6 @@ GET /api/node
 GET /api/containers
 PUT /api/containers/:type
 GET /api/metrics
-PUT /api/gateway
 PUT /api/pingCheck
 POST /api/update
 GET /api/node/:name/groups

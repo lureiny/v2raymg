@@ -51,8 +51,7 @@ type legacyConfig struct {
 		Name          string `yaml:"name"`
 		PingCheck     bool   `yaml:"ping_check"`
 		Rpc           struct {
-			OnlyGateway bool `yaml:"only_gateway"`
-			Port        int  `yaml:"port"`
+			Port int `yaml:"port"`
 		} `yaml:"rpc"`
 		Type string `yaml:"type"`
 	} `yaml:"server"`
@@ -117,7 +116,6 @@ func migrateLegacyConfig(old *legacyConfig) *AppConfig {
 	cfg.EndNode.Ping.EnableICMPPing = old.Server.IcmpPingCheck
 	cfg.EndNode.Ping.EnableTCPPing = old.Server.PingCheck
 	cfg.EndNode.EnablePrometheus = old.Server.Http.SupportPrometheus
-	cfg.EndNode.OnlyGateway = old.Server.Rpc.OnlyGateway
 
 	// cluster. The legacy `name` and `center_node` keys are intentionally dropped:
 	// the center node was removed in 2026-07 and the cluster name was a redundant

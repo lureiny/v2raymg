@@ -95,7 +95,6 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | GET | `/api/containers` | Admin | 获取节点 container 列表、运行状态及 `supports_chain` 能力（支持 `include_disabled`） |
 | PUT | `/api/containers/:type` | Admin | 动态启用/禁用指定 container（持久化至 SQLite `container_states`） |
 | GET | `/api/status` | User | 获取节点状态指标 |
-| PUT | `/api/gateway` | Admin | 启用/禁用 gateway 模式 |
 | PUT | `/api/pingCheck` | Admin | 启用/禁用 ping 检测 |
 | GET | `/api/node/:name/groups` | Admin | 获取节点分组（需启用集群同步） |
 | PUT | `/api/node/:name/groups` | Admin | 设置节点分组（需启用集群同步） |
@@ -1372,7 +1371,6 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "nodes": [
     {
       "node_name": "node1",
-      "only_gateway": false,
       "cluster_user_enabled": true,
       "mem_total": 8589934592,
       "mem_used": 2147483648,
@@ -1391,23 +1389,6 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
     "node2": "connection timeout"
   }
 }
-```
-
----
-
-#### PUT /api/gateway - 设置 Gateway 模式
-
-**Request:**
-```json
-{
-  "target": "节点名",
-  "enable_gateway_model": true
-}
-```
-
-**Response (200):**
-```json
-{"code": 0, "msg": "ok"}
 ```
 
 ---
@@ -1684,7 +1665,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 链式 URI 解析与准入 | `pkg/proxy/core/chain/`, `pkg/proxy/chainrelay/` |
 | 证书 | `pkg/http/cert_handler.go`, `pkg/http/get_certs_handler.go`, `pkg/http/tranfer_cert_handler.go`, `pkg/http/delete_cert_handler.go` |
 | 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go` |
-| 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/gateway_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
+| 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
 | 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |
 | RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |

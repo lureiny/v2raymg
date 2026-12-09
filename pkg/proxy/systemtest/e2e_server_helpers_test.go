@@ -359,14 +359,11 @@ func generateE2EConfig(t *testing.T, opts e2eServerOpts) string {
 				"enabled":   opts.EnableMCP,
 				"read_only": true,
 			},
-			"only_gateway": false,
-			"cluster":      clusterSection,
+			"cluster": clusterSection,
 		},
 		"cluster_user": map[string]any{
-			"enabled":              opts.ClusterUserEnabled,
-			"sync_interval_sec":    1,
-			"bootstrap_from_local": true,
-			"default_group":        "default",
+			"enabled":       opts.ClusterUserEnabled,
+			"default_group": "default",
 		},
 	}
 

@@ -111,7 +111,6 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 | PUT | `/api/containers/:type` | Dynamically enable or disable a container (persisted in SQLite `container_states`) |
 | GET | `/api/node/:name/groups` | Get node groups (cluster mode) |
 | PUT | `/api/node/:name/groups` | Set node groups (cluster mode) |
-| PUT | `/api/gateway` | Enable/disable gateway mode |
 | PUT | `/api/pingCheck` | Enable/disable ping checking |
 
 ### Admin — Certificate Management
@@ -135,7 +134,7 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 
 v2raymg includes an embedded **Stateless Streamable HTTP MCP server** mounted at `/mcp` on the HTTP management server (disabled by default via `end_node.mcp.enabled: false`, and read-only by default via `end_node.mcp.read_only: true`). It shares the same `Endpoint` execution functions, authentication (`X-Token` / `Bearer JWT`), and role isolation as the HTTP API, while automatically redacting `auth_token` fields (`list_users`/`get_profile`/`reset_auth_token`), secret/key/seed/password fields in `get_inbound` (`SanitizeDetailJSONForMCP`), and `chain_uri` secrets in `list_inbounds`.
 
-See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 33-tool reference, and developer extension instructions.
+See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 32-tool reference, and developer extension instructions.
 
 ## Configuration
 
