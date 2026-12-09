@@ -36,12 +36,22 @@ func GetMetricValue(t dto.MetricType, metric *dto.Metric) float64 {
 
 // GenerateLabel ...
 func GenerateLabel(metric *dto.Metric, exLabelParis ...*dto.LabelPair) ([]string, []string) {
-	labelKeys := []string{}
-	labelValues := []string{}
-	labelParis := append(metric.GetLabel(), exLabelParis...)
-	for _, labelPair := range labelParis {
-		labelKeys = append(labelKeys, *labelPair.Name)
-		labelValues = append(labelValues, *labelPair.Value)
+	metricLabels := metric.GetLabel()
+	labelKeys := make([]string, 0, len(metricLabels)+len(exLabelParis))
+	labelValues := make([]string, 0, len(metricLabels)+len(exLabelParis))
+	for _, labelPair := range metricLabels {
+		if labelPair == nil {
+			continue
+		}
+		labelKeys = append(labelKeys, labelPair.GetName())
+		labelValues = append(labelValues, labelPair.GetValue())
+	}
+	for _, labelPair := range exLabelParis {
+		if labelPair == nil {
+			continue
+		}
+		labelKeys = append(labelKeys, labelPair.GetName())
+		labelValues = append(labelValues, labelPair.GetValue())
 	}
 	return labelKeys, labelValues
 }

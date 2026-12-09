@@ -42,9 +42,14 @@ func (nmc *nodeMetricDesc) Collect(ch chan<- prometheus.Metric) {
 	// 反序列化成MetricFamily
 	exMetricFamilies := []*ExMetricFamily{}
 	for _, nm := range nmc.nodeMetrics {
+		if nm == nil {
+			continue
+		}
 		for _, snf := range nm.GetSerializedMetrics() {
 			metricFaimily := &dto.MetricFamily{}
-			pb.Unmarshal(snf, metricFaimily)
+			if err := pb.Unmarshal(snf, metricFaimily); err != nil {
+				continue
+			}
 			exMetricFamilies = append(exMetricFamilies, &ExMetricFamily{
 				MetricFamily: metricFaimily,
 				host:         nm.GetHost(),
@@ -63,12 +68,16 @@ func (nmc *nodeMetricDesc) Collect(ch chan<- prometheus.Metric) {
 				nil,
 			)
 
+			constMetric, err := prometheus.NewConstMetric(
+				desc, GetPrometheusValueType(exMetricFamily.GetType()),
+				float64(GetMetricValue(exMetricFamily.GetType(), metric)), labelsValues...,
+			)
+			if err != nil {
+				continue
+			}
 			ch <- prometheus.NewMetricWithTimestamp(
 				currentTime.UTC(),
-				prometheus.MustNewConstMetric(
-					desc, GetPrometheusValueType(exMetricFamily.GetType()),
-					float64(GetMetricValue(exMetricFamily.GetType(), metric)), labelsValues...,
-				),
+				constMetric,
 			)
 		}
 	}
