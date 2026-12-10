@@ -635,7 +635,8 @@ func TestContainerMgr_EnableDisableReenable_SingboxLifecycleAndPorts(t *testing.
 	const singbox contracts.ContainerType = "singbox"
 	const other contracts.ContainerType = "dyn-other-running"
 
-	fm := newDynForwardManager(t, 25100, 25200)
+	// Keep the random forward draw range [25110, 25200] disjoint from fixed/mgmt ports 25105..25107.
+	fm := newDynForwardManager(t, 25110, 25200)
 	sm := openDynTestStore(t)
 	um, err := usermanager.NewUserManagerWithStore(fm, sm, "node-1")
 	if err != nil {
