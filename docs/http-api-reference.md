@@ -790,7 +790,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `sniffing_route_only` | "true"/"false" | 仅路由不替换目标 |
 | `uuid` | string | VLESS/VMess UUID（默认自动生成） |
 | `flow` | string | VLESS flow，如 `xtls-rprx-vision` |
-| `method` / `cipher` | string | Shadowsocks 加密方式（mihomo 默认 `2022-blake3-aes-256-gcm`，SIP022 系列要求 base64 密钥；non-SIP022 用 hex 字符串） |
+| `method` / `cipher` | string | Shadowsocks 入站加密方式（全容器仅支持 SS-2022：`2022-blake3-aes-128-gcm` / `2022-blake3-aes-256-gcm` / `2022-blake3-chacha20-poly1305`，默认 `2022-blake3-aes-256-gcm`；`password` 须为对应 16B/32B 标准 base64 密钥，留空自动生成；传统 AEAD 加密方式仅允许用于外部 `chain_uri` 出站） |
 | `password` | string | Trojan/Shadowsocks 密码 |
 | `udp` | "true"/"false" | Shadowsocks UDP 开关，默认 `true` |
 | `utls_fingerprint` | string | Reality 客户端 fingerprint，如 `chrome` |
@@ -996,8 +996,8 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "plugin_mode": "http",
   "plugin_host": "cdn.example.com",
   "extra_params": {
-    "cipher": "aes-256-gcm",
-    "password": "your-password"
+    "cipher": "2022-blake3-aes-256-gcm",
+    "password": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
   }
 }
 ```
@@ -1014,8 +1014,8 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "plugin_password": "stls-pw",
   "plugin_version": "3",
   "extra_params": {
-    "cipher": "aes-256-gcm",
-    "password": "your-password"
+    "cipher": "2022-blake3-aes-256-gcm",
+    "password": "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
   }
 }
 ```
@@ -1207,6 +1207,11 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 **Response (200):**
 传输结果 JSON（包含各节点状态）
+
+**Error:**
+- `404`：本机未找到对应域名证书
+- `500`：全部目标节点传输失败（不再静默返回 `200 {}`）或读取本地证书失败
+- `502`：`"no available node"`（排除本机后无可用目标节点）
 
 ---
 
@@ -1439,6 +1444,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "groups": ["default", "hk", "sg"]
 }
 ```
+- 传入 `[]` 会保留空分组列表（集群模式下该节点对继承 `node.groups` 的入站严格 Fail-Closed，不会自动回退为 `["default"]`）。
 
 **Response (200):**
 ```json
@@ -1460,13 +1466,13 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `token` | string | 是* | auth token（与 user+pwd 二选一） |
 | `target` | string | 否 | 节点名，默认 all |
 | `exclude_protocols` | string | 否 | 排除协议，逗号分隔 |
-| `use_sni` | bool | 否 | 使用 SNI，默认 true |
+| `use_sni` | bool | 否 | 使用 SNI，默认 true（传 `false`/`0`/`no` 时剥离非 Reality 节点的 SNI） |
 | `fake` | bool | 否 | 返回假数据，默认 false |
 | `client` | string | 否 | 客户端格式：clash/surge/qv2ray（覆盖 User-Agent） |
 | `ext_sub` | []string | 否 | 外部订阅链接（最多 10 个），拉取后与集群订阅合并 |
 | `proxy_group` | []string | 否 | Clash 自定义代理组 |
 | `rule_provider` | []string | 否 | Clash 规则提供者 |
-| `rule` | []string | 否 | Clash 自定义规则 |
+| `rule` | []string | 否 | Clash 自定义规则，支持 3 段 `type,value,policy`、4 段 `type,value,policy,no-resolve` 及 2 段终结规则 `MATCH,policy`（可重复传多个） |
 | `proxy_groups_url` | string | 否 | 外部 Clash 代理组配置 URL（远程拉取后合并） |
 | `rule_providers_url` | string | 否 | 外部 Clash 规则提供者配置 URL |
 | `rules_url` | string | 否 | 外部 Clash 规则配置 URL |
@@ -1589,6 +1595,10 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 **认证:** **仅支持管理员静态令牌 `X-Token: <end_node.http_token>`**（不走 `AuthMiddleware`，**不支持 `Authorization: Bearer <jwt>`**，仅携带 JWT 会被拒绝并返回 `401`；v2.10 起移除了空 token 绕过，启动日志会在首次自动生成 `http_token` 时打印一次）。
 
+**Error:**
+- `401`：缺失或无效 `X-Token`（含仅携带 Bearer JWT）
+- `502`：`"no available node"`（无可用目标节点）
+
 ---
 
 #### GET /help - API 帮助
@@ -1604,7 +1614,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
-- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 33 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
+- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 32 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
 - **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---

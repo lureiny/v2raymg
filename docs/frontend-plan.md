@@ -155,8 +155,6 @@ func verifyLoginPassword(stored, input string) bool {
 | POST | `/cert` | JWT | 管理员 | 申请证书 |
 | POST | `/cert/transfer` | JWT | 管理员 | 传输证书 |
 | POST | `/update` | JWT | 管理员 | 升级 proxy |
-| POST | `/copyUserBetweenNodes` | JWT | 管理员 | 复制用户 |
-| PUT | `/gateway` | JWT | 管理员 | 开关 gateway 模式 |
 | PUT | `/pingCheck` | JWT | 管理员 | 开关 ping 检测 |
 | GET | `/metrics` | X-Token | 管理员 | Prometheus metrics（保留静态 token） |
 
@@ -386,7 +384,7 @@ ALTER TABLE users ADD COLUMN login_password TEXT NOT NULL DEFAULT '';
 - 节点管理
 - Inbound 管理
 - 证书管理
-- 系统设置（gateway / pingCheck）
+- 系统设置（pingCheck）
 - 监控看板
 
 ---

@@ -242,7 +242,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
   - **写操作工具**不传 `target` 时默认仅作用于**当前直连节点**（群组管理使用必填 `name`）；如需广播全集群，请显式传 `"target": "all"`。
 - **返回与错误格式**：
   - 调用成功时，`result.content[0].text` 为序列化后的 JSON 字符串。
-  - 任何校验失败、无节点可用、权限不足或业务错误，均会返回 MCP `isError: true`（包含兼容旧 HTTP 语义返回 `HTTP 200 + code=300/404` 的错误路径）。
+  - 任何校验失败、无节点可用、权限不足或业务错误，均会返回 MCP `isError: true`（包含兼容旧 HTTP 语义返回 `HTTP 200 + code=300/301/404` 的错误路径；端口轮换等非零返回码会保留完整 JSON 结构并标记 `isError: true`）。
 
 ### 6.1 只读工具（9 个，`read_only: true` 下可用）
 
@@ -294,7 +294,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `transfer_cert` | `POST /api/cert/transfer` | `ScopeAdmin` | 否 | `domain`（必填）、`target?`；将本机已有证书传输到指定 peer 节点 |
 | `delete_cert` | `DELETE /api/cert` | `ScopeAdmin` | **是** | `domain`（必填）、`target?`；删除 TLS 证书 |
 | `set_container_enabled` | `PUT /api/containers/:type` | `ScopeAdmin` | **是** | `type`（必填，如 `xray`/`mihomo`/`singbox`/`hysteria`/`snell`，支持 `hysteria2`/`sing-box` 归一化）、`enabled`（必填 `bool`）、`config?`（仅 `enabled=true` 且容器当前未启用时支持；禁止传入 `binary_path`/`config_file`/`config_file_path`/`data_dir`/`cert_file`/`key_file`，并校验端口 `<=65535` 及非环回 `mihomo.external_controller` 必填 `secret`）、`target?`；动态启停容器并持久化到 SQLite `container_states`（配置文件 `containers:` 切换方式已废弃；禁用会停服并无损挂起用户转发端口而保留配置与 `PortMappings`；未完成集群注册或不支持该 RPC 的旧版节点将计入 `failed`） |
-| `set_node_groups` | `PUT /api/node/:name/groups` | `ScopeAdmin`（集群启用） | 否 | `name`（必填）、`groups`（必填 `[]string`）；替换节点所属 groups |
+| `set_node_groups` | `PUT /api/node/:name/groups` | `ScopeAdmin`（集群启用） | 否 | `name`（必填）、`groups`（必填 `[]string`）；替换节点所属 groups，传 `[]` 保留空列表（集群模式 Fail-Closed，不自动回退 `["default"]`） |
 | `set_ping_check` | `PUT /api/pingCheck` | `ScopeAdmin` | 否 | `enable_ping_check`（必填 `bool`）、`target?`；启停节点 Ping 探测 |
 | `update_node_binary` | `POST /api/update` | `ScopeAdmin` | **是** | `version_tag?`（默认 `"latest"`）、`target?`；下载更新代理内核二进制并触发重启，高危操作 |
 

@@ -168,7 +168,7 @@ flowchart TD
    - 未授权用户在私密 Inbound 上无 ForwardRule，调用轮转返回与不存在标签一致的 `no forward rule found`（无存在性探测侧信道）；
    - `RotateUserPortForInbound` 完整拷贝 `Network`、`ListenStack`、`UDPSessionIdleSec`，防止 `mihomo` 的 `hy2`/`tuic` UDP 链式入口轮转端口后退化为 TCP 断流。
 6. **集群用户同步与原子创建**：
-   - `AddUserRequest` 直接携带初始 `Role`、`Group` 原子落库并发一次 `UserEventAdd`；[copy_user_between_nodes_handler.go](file:///workspace/v2raymg/pkg/http/copy_user_between_nodes_handler.go) 通过 `userToProtoUser` 与 `AddUsers` 透明透传 `group`；
+   - `AddUserRequest` 直接携带初始 `Role`、`Group` 原子落库并发一次 `UserEventAdd`；RPC `AddUsers` 通过 `userToProtoUser` 透明透传 `group`（原 `copyUserBetweenNodes` 接口已移除）；
    - `proto.User`（[rpc_server.proto](file:///workspace/v2raymg/pkg/rpc/proto/rpc_server.proto)）将历史 `inbound_tags`/`update_inbound_tags` 字段 `16, 17` 标记为 `reserved`；
    - 集群摘要 [hash.go](file:///workspace/v2raymg/pkg/proxy/usermanager/sync/hash.go) 同步用户稳定主字段与 `Group`。
 
