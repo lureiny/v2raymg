@@ -1,6 +1,5 @@
-# Continuous integration: build + test on master pushes, PRs, and manual runs.
-# Release packaging on v* tags is handled separately by build.yml; branch and
-# tag push events don't overlap, so the two workflows never double-run.
+# Continuous integration: build + test on master pushes, PRs, manual runs,
+# and reusable workflow_call invocations from build.yml (tag release gate).
 
 name: ci
 
@@ -10,6 +9,7 @@ on:
   pull_request:
     branches: [master]
   workflow_dispatch: {}
+  workflow_call: {}
 
 jobs:
   build-test:

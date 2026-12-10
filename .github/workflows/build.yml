@@ -1,4 +1,4 @@
-# Build and release on tag push
+# Build and release on tag push, gated on full CI passing first.
 # https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-go
 
 name: build
@@ -9,7 +9,15 @@ on:
       - v*
 
 jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
   build:
+    needs: ci
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
