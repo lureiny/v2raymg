@@ -369,3 +369,55 @@ func TestClusterNodesStore_TLSRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// Rolling BACK must work: an operator who upgrades, hits trouble and reinstalls
+// the previous binary has to be able to start it against the migrated database.
+//
+// It works because the migration runner skips anything at or below the recorded
+// version and only errors on a GAP, so an older binary simply finds nothing to
+// do. The added column and table are inert to it: its SQL never names them, and
+// the column's NOT NULL DEFAULT 0 means its inserts still satisfy the schema.
+//
+// This is asserted rather than assumed because "we added a column, so rollback
+// is one-way" is the intuitive answer and it is wrong here — and being wrong in
+// the reassuring direction is how someone ends up stranded mid-incident.
+func TestMigration17_OlderBinaryCanStillOpenTheDatabase(t *testing.T) {
+	dsn := filepath.Join(t.TempDir(), "rollback.db")
+
+	mgr, err := store.NewStoreManager(dsn, migrations.All)
+	if err != nil {
+		t.Fatalf("open at current version: %v", err)
+	}
+	if err := store.NewSQLiteClusterNodesStore(mgr.DB()).Upsert(store.ClusterNode{
+		NodeID: "id-1", Name: "peer", Host: "cluster.example.com", Port: 443, TLS: true,
+	}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+
+	// The previous release knew migrations 1..16 and nothing about tls.
+	old, err := store.NewStoreManager(dsn, migrations.All[:16])
+	if err != nil {
+		t.Fatalf("a previous-release binary could not open the migrated database: %v", err)
+	}
+	t.Cleanup(func() { _ = old.Close() })
+
+	var id, name, host string
+	var port int
+	if err := old.DB().DB().QueryRow(
+		`SELECT node_id, name, host, port FROM cluster_nodes`).Scan(&id, &name, &host, &port); err != nil {
+		t.Fatalf("previous-release SELECT failed: %v", err)
+	}
+	if id != "id-1" || port != 443 {
+		t.Errorf("row read back as %s %s:%d, want id-1 cluster.example.com:443", id, host, port)
+	}
+
+	// And its writes, which never mention tls, still satisfy the schema.
+	if _, err := old.DB().DB().Exec(
+		`INSERT INTO cluster_nodes (node_id, name, host, port, created_at) VALUES (?,?,?,?,?)`,
+		"id-2", "peer2", "10.0.0.9", 9090, 1); err != nil {
+		t.Fatalf("previous-release INSERT failed: %v", err)
+	}
+}
