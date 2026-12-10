@@ -79,10 +79,11 @@ type HysteriaContainer struct {
 	session *lifecycleSession
 	// procMu serializes startProcess/stopProcess across generations so an
 	// interleaved Start/Stop can never leak an untracked process.
-	procMu      sync.Mutex
-	startFailed atomic.Bool
-	scratchMu   sync.Mutex
-	scratchDir  string
+	procMu             sync.Mutex
+	startFailed        atomic.Bool
+	startFailedCleaned atomic.Bool
+	scratchMu          sync.Mutex
+	scratchDir         string
 }
 
 var (
@@ -133,6 +134,7 @@ func (h *hysteriaHooks) GetRunFunc() (func() error, func() error) {
 		h.c.lifecycleMu.Unlock()
 
 		h.c.startFailed.Store(false)
+		h.c.startFailedCleaned.Store(false)
 
 		// Start user event handler and periodic reconcile loop
 		h.c.startUserEventHandler(s)
@@ -346,7 +348,7 @@ func (hc *HysteriaContainer) State() container.ContainerState {
 	if up {
 		return container.ContainerStateRunning
 	}
-	if hc.startFailed.Load() || exited {
+	if hc.startFailedCleaned.Load() || exited {
 		return container.ContainerStateStopped
 	}
 	return container.ContainerStateStarting
@@ -359,8 +361,11 @@ func (hc *HysteriaContainer) markTerminalStartFailed(ctx context.Context) {
 	if ctx != nil && ctx.Err() != nil {
 		return
 	}
+	hc.mu.Lock()
 	hc.startFailed.Store(true)
+	hc.mu.Unlock()
 	hc.releaseAllForwardRules()
+	hc.startFailedCleaned.Store(true)
 }
 
 // waitForCertAndStart polls for certificate availability.
@@ -531,7 +536,7 @@ func waitHysteriaReady(ctx context.Context, hc *HysteriaContainer) error {
 	confirmedAlive := false
 
 	for {
-		if hc.startFailed.Load() {
+		if hc.startFailedCleaned.Load() {
 			return fmt.Errorf("hysteria: process startup failed")
 		}
 		up, exited := hc.runnerState()
@@ -736,14 +741,21 @@ func (hc *HysteriaContainer) RemoveInboundConfig(tag string) error {
 // releaseAllForwardRules tears down all per-user UDP forward rules and clears addedUsers.
 func (hc *HysteriaContainer) releaseAllForwardRules() {
 	if hc.userMgr == nil {
+		hc.mu.Lock()
+		hc.addedUsers = make(map[string]struct{})
+		hc.mu.Unlock()
 		return
 	}
+	hc.reconcileMu.Lock()
+	defer hc.reconcileMu.Unlock()
+
 	hc.mu.Lock()
 	targetPort := uint32(hc.cfg.Port)
 	users := make([]string, 0, len(hc.addedUsers))
 	for u := range hc.addedUsers {
 		users = append(users, u)
 	}
+	hc.addedUsers = make(map[string]struct{})
 	hc.mu.Unlock()
 
 	for _, username := range users {

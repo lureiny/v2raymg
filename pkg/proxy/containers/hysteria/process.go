@@ -105,12 +105,13 @@ func (hc *HysteriaContainer) startProcess(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("hysteria: create runner: %w", err)
 	}
-	hc.runner = runner
 
-	// Start process
+	// Start process before publishing hc.runner so failed starts do not leave a
+	// stale unstarted runner that makes runnerState() report exited=true.
 	if err := runner.Start(); err != nil {
 		return fmt.Errorf("hysteria: start process: %w", err)
 	}
+	hc.runner = runner
 
 	log.Infof("hysteria: started (pid=%d)", runner.PID())
 	return nil
