@@ -4,6 +4,15 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-10 — v2.15.1 修复 Hysteria 启动失败清理竞态并为 Release 增加 CI 门控
+
+本次补丁版本修复了全量 `-race` CI 检出的 `HysteriaContainer` 启动终态失败清理时序竞态，并重构 GitHub Actions 发布流水线，确保 `v*` Tag Release 必须先通过完整 CI 后才打包发布。
+
+### Highlights
+
+- **修复 Hysteria 启动终态失败清理时序竞态**（`pkg/proxy/containers/hysteria/process.go`、`container.go`）：仅在 `runner.Start()` 成功后再发布 `hc.runner`，防止失败进程触发假 `exited=true`；新增 `startFailedCleaned` 标志并通过 `reconcileMu` 串行化 `releaseAllForwardRules()`（快照时即清空 `addedUsers`），确保 `State()` 与 `waitHysteriaReady()` 严格在端口释放与用户追踪清理完毕后才切换至 `ContainerStateStopped`。
+- **Release 流水线增加 CI 前置门控**（`.github/workflows/ci.yml`、`build.yml`）：为 `ci.yml` 开放 `workflow_call` 复用入口，并在 `build.yml` 中前置 `ci` job 与 `needs: ci` 依赖，确保所有单元测试、`-tags full_dns`、全包 `-race` 及 3 节点集群 E2E 全部通过后才构建并创建 GitHub Release。
+
 ## 2026-12-09 — v2.15.0 全量深度审查修复、订阅 Spec 透传与遗留接口清理
 
 本次版本完成了全仓库深度审阅后的 9 项分批修复与清理，覆盖控制面 RPC/HTTP/MCP/CLI、优雅退出与存储事务、数据面转发与用户同步、五大容器生命周期与安全边界、订阅 `SubscriptionSpec` 全链路透传、遗留接口/配置退场及 CI 加固。
