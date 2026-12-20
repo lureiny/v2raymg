@@ -4,6 +4,20 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-20 — v2.17.0 单节点一次性订阅 Token
+
+本次版本新增严格单节点本地、仅本人 JWT 自助管理、持久化至本地 SQLite 的一次性订阅 token 能力，完全复用 `GET /sub?token=ott_...` 且认证即刻核销（burn-on-auth）。
+
+### Highlights
+
+- **SQLite 持久化与并发防双花（Migration v21）**（`pkg/store/migrations/migrations.go`、`pkg/store/one_time_sub_token_store.go`、`pkg/store/manager.go`）：新增 `one_time_sub_tokens` 表与 `idx_one_time_sub_tokens_user` 索引，仅存 SHA-256 `token_hash` 与前缀摘要（不落明文）；通过 `mu` + `WithTx` 原子执行 `Create` / `Consume` / `DeleteByID`，单用户活跃上限 20 条并在创建时自动清理已过期记录，纯本地存储不参与集群同步。
+- **JWT-only 本人自助管理接口（HTTP-only，不暴露至 MCP）**（`pkg/http/one_time_sub_handler.go`、`pkg/http/init.go`、`cmd/server.go`）：新增 `POST /api/sub/once`（可选 `{"ttl": 86400}`，默认 24h，`0` 永不过期，返回 `id` / `token` / `sub_path` / `expires_at`）、`GET /api/sub/once`（列出本人未消费且未过期元数据，不含明文/hash）与 `DELETE /api/sub/once/:id`（仅可撤销本人记录，他人/不存在统一 `404`）；一律拒绝 `X-Token`（`401`），忽略 `username` / `target`，管理员 JWT 也仅能管理自身 token。
+- **`GET /sub` 透明集成与认证即核销**（`pkg/http/sub_handler.go`）：仅对 `ott_` 前缀走本地 SQLite 原子 `Consume`（常规 `auth_token` 零额外 DB 查询）；认证通过即永久销毁，无论后续用户状态校验或订阅生成是否失败，并同步补齐 Store / HTTP 并发持久化测试、3 节点集群单节点隔离 E2E 与文档（`docs/http-api-reference.md`、`docs/mcp-guide.md`、`README.md`）。
+
+### ⚠️ 升级注意
+
+- 升级自动执行 SQLite migration v21 创建 `one_time_sub_tokens` 表；一次性 token 仅在签发节点本地生效，不跨节点同步，且与 `reset-token` / 改密码保持独立生命周期（用户被删除或过期时消费将被拒绝并核销）。
+
 ## 2026-12-20 — v2.16.0 Clash 直连模板 `template_url`、mihomo 原生过滤与分组拓扑保留
 
 本次版本为 `/sub` Clash 订阅新增直连模板参数 `template_url`，将自定义 `proxy_group` 升级为 mihomo 原生 `include-all` / `filter` 输出，覆盖模板已有分组时默认保留引用拓扑，并补齐真实 `mihomo -t` 内核校验与多项文档/测试修复。
