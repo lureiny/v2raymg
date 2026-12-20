@@ -27,8 +27,41 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 20 {
-		t.Errorf("expected 20 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 21 {
+		t.Errorf("expected 21 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion21_OneTimeSubTokens(t *testing.T) {
+	m := migrations.All[20] // version 21
+	if m.Version != 21 {
+		t.Fatalf("expected version 21, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS one_time_sub_tokens",
+		"token_hash   TEXT NOT NULL UNIQUE",
+		"idx_one_time_sub_tokens_user",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 21 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v21.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v21: %v", err)
+	}
+
+	if !tableExists(t, db, "one_time_sub_tokens") {
+		t.Fatal("one_time_sub_tokens table should exist after v21")
+	}
+	if !indexExists(t, db, "idx_one_time_sub_tokens_user") {
+		t.Fatal("idx_one_time_sub_tokens_user index should exist after v21")
 	}
 }
 

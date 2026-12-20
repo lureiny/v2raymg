@@ -34,6 +34,9 @@ POST /api/rotateInboundPort
 POST /api/rotateAllPorts
 POST /api/user/reset-token
 PUT /api/profile/password
+POST /api/sub/once
+GET /api/sub/once
+DELETE /api/sub/once/:id
 
 # --- admin scope: users ---
 POST /api/user

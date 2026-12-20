@@ -231,4 +231,16 @@ ALTER TABLE inbounds ADD COLUMN remark TEXT NOT NULL DEFAULT '';`,
 CREATE INDEX IF NOT EXISTS idx_chain_relays_inbound ON chain_relays(container_type, inbound_tag);
 ALTER TABLE inbounds ADD COLUMN chain_ref_json TEXT NOT NULL DEFAULT '';`,
 	},
+	{
+		Version: 21,
+		SQL: `CREATE TABLE IF NOT EXISTS one_time_sub_tokens (
+    id           TEXT PRIMARY KEY,
+    username     TEXT NOT NULL,
+    token_hash   TEXT NOT NULL UNIQUE,
+    token_prefix TEXT NOT NULL DEFAULT '',
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_one_time_sub_tokens_user ON one_time_sub_tokens(username, expires_at);`,
+	},
 }

@@ -73,6 +73,9 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 | GET | `/api/profile` | Get current user profile |
 | PUT | `/api/profile/password` | Change password |
 | POST | `/api/user/reset-token` | Reset auth token |
+| POST | `/api/sub/once` | Create node-local one-time subscription token (JWT only, self-only) |
+| GET | `/api/sub/once` | List caller's active one-time subscription token metadata (JWT only, self-only) |
+| DELETE | `/api/sub/once/:id` | Revoke caller's unconsumed one-time subscription token (JWT only, self-only) |
 | POST | `/api/rotateInboundPort` | Rotate inbound port |
 | POST | `/api/rotateAllPorts` | Rotate all ports |
 | POST | `/api/logout` | Logout |

@@ -2290,6 +2290,128 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		}
 	})
 
+	// ------------------------------------------ node-local one-time sub token
+
+	t.Run("one_time_sub_token_node_local", func(t *testing.T) {
+		const (
+			ottUser = "e2e-ott-user"
+			ottPass = "e2e-ott-pass-123456"
+		)
+
+		// Create on nodeA only to avoid racing parallel target=all AddUser RPCs
+		// against cluster heartbeat sync; the eventually loop below waits for
+		// nodeB and nodeC to receive the user via sync.
+		code, body, err := nodeA.apiPost("/api/user", map[string]any{
+			"target": nodeA.name,
+			"user":   ottUser,
+			"pwd":    ottPass,
+			"role":   "normal",
+			"ttl":    86400,
+			"group":  "default",
+		})
+		requireOK(t, "POST /api/user (ottUser)", code, body, err)
+		t.Cleanup(func() {
+			_, _, _ = nodeA.apiDelete("/api/user", map[string]any{
+				"target": "all",
+				"user":   ottUser,
+			})
+		})
+		for _, s := range []*e2eServer{nodeA, nodeB, nodeC} {
+			s := s
+			eventually(t, fmt.Sprintf("%s sees %s", s.name, ottUser), 20*time.Second, func() bool {
+				return userNames(t, s, s.name)[ottUser]
+			})
+		}
+
+		normalJWT := loginAPIUser(t, nodeA, ottUser, ottPass)
+		adminJWT := loginAPIUser(t, nodeA, apiTestUser, rotatedPass)
+
+		// X-Token must be rejected with 401 (JWT-only endpoint).
+		code, body, err = nodeA.apiPost("/api/sub/once", map[string]any{})
+		if err != nil {
+			t.Fatalf("POST /api/sub/once with X-Token: %v", err)
+		}
+		if code != http.StatusUnauthorized {
+			t.Fatalf("POST /api/sub/once with X-Token: got %d, want 401 (body=%s)", code, truncate(string(body), 400))
+		}
+
+		createTokenOnA := func() (string, string) {
+			t.Helper()
+			cCode, cBody, cErr := apiDoWithBearer(t, nodeA, http.MethodPost, "/api/sub/once", nil, normalJWT, map[string]any{"ttl": 600})
+			requireOK(t, "nodeA POST /api/sub/once", cCode, cBody, cErr)
+			var rsp struct {
+				Code    int    `json:"code"`
+				ID      string `json:"id"`
+				Token   string `json:"token"`
+				SubPath string `json:"sub_path"`
+			}
+			if err := json.Unmarshal(cBody, &rsp); err != nil {
+				t.Fatalf("decode POST /api/sub/once: %v (body=%s)", err, truncate(string(cBody), 400))
+			}
+			if rsp.Code != 0 || rsp.ID == "" || !strings.HasPrefix(rsp.Token, "ott_") || rsp.SubPath != "/sub?token="+rsp.Token {
+				t.Fatalf("unexpected POST /api/sub/once response: %+v", rsp)
+			}
+			return rsp.ID, rsp.Token
+		}
+
+		id1, tok1 := createTokenOnA()
+
+		// List on nodeA shows id1 without leaking plaintext token or token_hash.
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodGet, "/api/sub/once", nil, normalJWT, nil)
+		requireOK(t, "nodeA GET /api/sub/once", code, body, err)
+		if !strings.Contains(string(body), id1) || strings.Contains(string(body), tok1) || strings.Contains(string(body), "token_hash") {
+			t.Fatalf("nodeA GET /api/sub/once unexpected payload: %s", truncate(string(body), 400))
+		}
+
+		// List on nodeB must be empty (strictly node-local, never synced).
+		code, body, err = apiDoWithBearer(t, nodeB, http.MethodGet, "/api/sub/once", nil, normalJWT, nil)
+		requireOK(t, "nodeB GET /api/sub/once", code, body, err)
+		if !strings.Contains(string(body), `"tokens":[]`) {
+			t.Fatalf("nodeB GET /api/sub/once expected empty list (node-local), got: %s", truncate(string(body), 400))
+		}
+
+		// Admin JWT cannot delete normal user's token on nodeA (404).
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodDelete, "/api/sub/once/"+id1, nil, adminJWT, nil)
+		if err != nil {
+			t.Fatalf("admin DELETE /api/sub/once/%s: %v", id1, err)
+		}
+		if code != http.StatusNotFound {
+			t.Fatalf("admin DELETE other user's token: got %d, want 404 (body=%s)", code, truncate(string(body), 400))
+		}
+
+		// Using nodeA's token on nodeB must fail AND must NOT burn nodeA's token.
+		code, body, err = apiDoWithBearer(t, nodeB, http.MethodGet, "/sub", url.Values{"token": {tok1}}, "", nil)
+		requireOK(t, "nodeB GET /sub?token=ott", code, body, err)
+		if strings.TrimSpace(string(body)) != "invalid user" {
+			t.Fatalf("nodeB GET /sub with nodeA's one-time token expected 'invalid user', got %q", truncate(string(body), 400))
+		}
+
+		// First use on nodeA succeeds with decodable subscription URIs.
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodGet, "/sub", url.Values{"target": {"all"}, "token": {tok1}}, "", nil)
+		requireOK(t, "nodeA GET /sub?token=ott (1st)", code, body, err)
+		uris := decodeSubURIs(t, body)
+		if len(uris) == 0 {
+			t.Fatalf("nodeA GET /sub?token=ott returned empty URIs")
+		}
+
+		// Second use on nodeA is rejected (already burned).
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodGet, "/sub", url.Values{"token": {tok1}}, "", nil)
+		requireOK(t, "nodeA GET /sub?token=ott (2nd)", code, body, err)
+		if strings.TrimSpace(string(body)) != "invalid user" {
+			t.Fatalf("nodeA GET /sub 2nd use expected 'invalid user', got %q", truncate(string(body), 400))
+		}
+
+		// Revoke a fresh token on nodeA via DELETE /api/sub/once/:id.
+		id2, tok2 := createTokenOnA()
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodDelete, "/api/sub/once/"+id2, nil, normalJWT, nil)
+		requireOK(t, "nodeA DELETE /api/sub/once/:id", code, body, err)
+		code, body, err = apiDoWithBearer(t, nodeA, http.MethodGet, "/sub", url.Values{"token": {tok2}}, "", nil)
+		requireOK(t, "nodeA GET /sub?token=revoked-ott", code, body, err)
+		if strings.TrimSpace(string(body)) != "invalid user" {
+			t.Fatalf("nodeA GET /sub with revoked token expected 'invalid user', got %q", truncate(string(body), 400))
+		}
+	})
+
 	// -------------------------------------------------------- user deletion
 	// Last, so earlier subtests still have the user.
 

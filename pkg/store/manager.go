@@ -9,13 +9,14 @@ import (
 
 // StoreManager provides unified access to all persistence stores.
 // It manages the database connection and provides access to UserStore, InboundStore,
-// ContainerStateStore, and ChainRelayStore.
+// ContainerStateStore, ChainRelayStore, and OneTimeSubTokenStore.
 type StoreManager struct {
-	db                  *DB
-	userStore           UserStore
-	inboundStore        InboundStore
-	containerStateStore ContainerStateStore
-	chainRelayStore     ChainRelayStore
+	db                   *DB
+	userStore            UserStore
+	inboundStore         InboundStore
+	containerStateStore  ContainerStateStore
+	chainRelayStore      ChainRelayStore
+	oneTimeSubTokenStore OneTimeSubTokenStore
 }
 
 // NewStoreManager creates a new StoreManager with the given DSN and migrations.
@@ -50,11 +51,12 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 	secureSQLiteFiles(dsn)
 
 	return &StoreManager{
-		db:                  db,
-		userStore:           NewSQLiteUserStore(db),
-		inboundStore:        NewSQLiteInboundStore(db),
-		containerStateStore: NewSQLiteContainerStateStore(db),
-		chainRelayStore:     NewSQLiteChainRelayStore(db),
+		db:                   db,
+		userStore:            NewSQLiteUserStore(db),
+		inboundStore:         NewSQLiteInboundStore(db),
+		containerStateStore:  NewSQLiteContainerStateStore(db),
+		chainRelayStore:      NewSQLiteChainRelayStore(db),
+		oneTimeSubTokenStore: NewSQLiteOneTimeSubTokenStore(db),
 	}, nil
 }
 
@@ -92,6 +94,11 @@ func (m *StoreManager) ContainerStateStore() ContainerStateStore {
 // ChainRelayStore returns the chain relay store.
 func (m *StoreManager) ChainRelayStore() ChainRelayStore {
 	return m.chainRelayStore
+}
+
+// OneTimeSubTokenStore returns the one-time subscription token store.
+func (m *StoreManager) OneTimeSubTokenStore() OneTimeSubTokenStore {
+	return m.oneTimeSubTokenStore
 }
 
 // DB returns the underlying database connection (for advanced use).

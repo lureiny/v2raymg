@@ -347,6 +347,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	// two-layer access gating) do not fall back to the global RPC singleton.
 	httpServer.SetContainerMgr(containerMgr)
 	httpServer.SetChainRelayAuth(chainRelayMgr)
+	httpServer.SetOneTimeSubTokenStore(storeMgr.OneTimeSubTokenStore())
 	if cfg.EndNode.EnablePrometheus {
 		http.RegisterPrometheus(httpServer)
 	}

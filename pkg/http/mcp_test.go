@@ -1149,15 +1149,18 @@ func TestMCP_RouteDriftGuard(t *testing.T) {
 	RegisterMCP(s)
 
 	nonMCPAllowlist := map[string]bool{
-		"POST /api/login":         true,
-		"POST /api/logout":        true,
-		"POST /api/authHysteria2": true,
-		"GET /sub":                true,
-		"GET /help/*relativePath": true,
-		"GET /api/metrics":        true,
-		"POST /mcp":               true,
-		"GET /mcp":                true,
-		"DELETE /mcp":             true,
+		"POST /api/login":          true,
+		"POST /api/logout":         true,
+		"POST /api/sub/once":       true,
+		"GET /api/sub/once":        true,
+		"DELETE /api/sub/once/:id": true,
+		"POST /api/authHysteria2":  true,
+		"GET /sub":                 true,
+		"GET /help/*relativePath":  true,
+		"GET /api/metrics":         true,
+		"POST /mcp":                true,
+		"GET /mcp":                 true,
+		"DELETE /mcp":              true,
 	}
 
 	mcpRoutes := make(map[string]string, len(s.mcpRegistrars))

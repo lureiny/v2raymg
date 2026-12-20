@@ -73,27 +73,67 @@ func (handler *SubHandler) handlerFunc(c *gin.Context) {
 	// localUser is the access-node copy of the user. Used later to fill
 	// total/expire in the Subscription-Userinfo header (see below).
 	var localUser *contracts.User
+	authMethod := "password"
 
-	ul := handler.getHttpServer().userLister
+	s := handler.getHttpServer()
+	ul := s.userLister
 	if token != "" {
-		// Token auth: token uniquely identifies a user.
-		type tokenFinder interface {
-			FindUserByToken(token string) *contracts.User
+		if strings.HasPrefix(token, OneTimeSubTokenPrefix) {
+			// Node-local single-use token: atomically consume before any downstream
+			// lookup or subscription generation so retries/failures cannot reuse it.
+			st := s.oneTimeSubTokenStore
+			if st == nil {
+				log.Error("sub: one-time token store not configured", "token", maskToken(token), "target", parasMap["target"])
+				c.String(200, "invalid user")
+				return
+			}
+			consumedUsername, ok, err := st.Consume(hashOneTimeSubToken(token), time.Now().Unix())
+			if err != nil {
+				log.Error("sub: consume one-time token failed", "token", maskToken(token), "err", err, "target", parasMap["target"])
+				c.String(200, "invalid user")
+				return
+			}
+			if !ok {
+				log.Error("sub: invalid or expired one-time token", "token", maskToken(token), "target", parasMap["target"])
+				c.String(200, "invalid user")
+				return
+			}
+			// Token is permanently burned from this point on regardless of downstream errors.
+			if ul == nil {
+				log.Error("sub: user lister unavailable after one-time token consume", "user", consumedUsername, "token", maskToken(token))
+				c.String(200, "invalid user")
+				return
+			}
+			user, err := ul.GetUser(consumedUsername)
+			if err != nil || user == nil || user.IsDeleting() || user.IsExpired() {
+				log.Error("sub: user unavailable after one-time token consume", "user", consumedUsername, "token", maskToken(token), "err", err)
+				c.String(200, "invalid user")
+				return
+			}
+			username = user.Username
+			localUser = user
+			authMethod = "one_time_token"
+		} else {
+			// Token auth: token uniquely identifies a user.
+			type tokenFinder interface {
+				FindUserByToken(token string) *contracts.User
+			}
+			finder, ok := ul.(tokenFinder)
+			if !ok {
+				log.Error("sub: server does not support token lookup")
+				c.String(200, "invalid user")
+				return
+			}
+			user := finder.FindUserByToken(token)
+			if user == nil {
+				log.Error("sub: invalid token", "token", maskToken(token), "target", parasMap["target"])
+				c.String(200, "invalid user")
+				return
+			}
+			username = user.Username
+			localUser = user
+			authMethod = "token"
 		}
-		finder, ok := ul.(tokenFinder)
-		if !ok {
-			log.Error("sub: server does not support token lookup")
-			c.String(200, "invalid user")
-			return
-		}
-		user := finder.FindUserByToken(token)
-		if user == nil {
-			log.Error("sub: invalid token", "token", maskToken(token), "target", parasMap["target"])
-			c.String(200, "invalid user")
-			return
-		}
-		username = user.Username
-		localUser = user
 	} else {
 		// User+pwd auth: verify password locally.
 		name, pwd := parasMap["user"], parasMap["pwd"]
@@ -122,13 +162,9 @@ func (handler *SubHandler) handlerFunc(c *gin.Context) {
 	// "the old token still works" reports). Tokens are proxy credentials, so
 	// only a masked prefix is logged — enough to tell an old (reset) token apart
 	// from the current one.
-	authMethod := "password"
-	if token != "" {
-		authMethod = "token"
-	}
 	log.Debug("[SubHandler] sub request authenticated",
 		"user", username, "auth", authMethod, "token", maskToken(token),
-		"target", parasMap["target"], "node", handler.getHttpServer().Name)
+		"target", parasMap["target"], "node", s.Name)
 
 	nodes := handler.getHttpServer().GetTargetNodes(parasMap["target"])
 	if nodes == nil {
@@ -436,6 +472,8 @@ func (handler *SubHandler) help() string {
 	获取订阅
 	基础参数:
 	  /sub?target={target}&user={user}&pwd={pwd}&exclude_protocols={exclude_protocols}&use_sni={use_sni}&fake={fake}
+	  /sub?target={target}&token={token}
+	  - token 支持用户常规 auth_token, 也支持通过 POST /api/sub/once 创建的单节点一次性令牌 (ott_..., 鉴权成功即刻销毁, 仅在签发节点有效)
 
 	Subscription-Userinfo 响应头:
 	  sub_userinfo=true|false (可选)

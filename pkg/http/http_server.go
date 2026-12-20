@@ -15,6 +15,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	rpcserver "github.com/lureiny/v2raymg/pkg/rpc/server"
+	"github.com/lureiny/v2raymg/pkg/store"
 )
 
 // HttpServerConfig holds HTTP server configuration.
@@ -78,6 +79,7 @@ type HttpServer struct {
 	userLister              UserLister
 	containerMgr            *container.ContainerMgr
 	chainRelayAuth          ChainRelayAuthChecker
+	oneTimeSubTokenStore    store.OneTimeSubTokenStore
 	clusterEnabled          bool
 	enableSubUserInfoHeader bool
 	subUserInfoHeaderFormat string
@@ -132,6 +134,11 @@ func (s *HttpServer) SetContainerMgr(cm *container.ContainerMgr) {
 // SetChainRelayAuth injects the chain relay auth checker used by AuthHysteria2.
 func (s *HttpServer) SetChainRelayAuth(c ChainRelayAuthChecker) {
 	s.chainRelayAuth = c
+}
+
+// SetOneTimeSubTokenStore injects the node-local store for one-time subscription tokens.
+func (s *HttpServer) SetOneTimeSubTokenStore(st store.OneTimeSubTokenStore) {
+	s.oneTimeSubTokenStore = st
 }
 
 func (s *HttpServer) getContainerMgr() *container.ContainerMgr {

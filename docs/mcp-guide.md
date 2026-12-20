@@ -82,10 +82,11 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=9 user_tools=3
 3. **高危注解（`ToolAnnotations`）**：
    - 所有 9 个只读工具标记 `ReadOnlyHint: true`。
    - 10 个破坏性/高影响写工具（`delete_user`、`reset_user`、`reset_user_traffic`、`reset_auth_token`、`rotate_all_ports`、`change_password`、`delete_inbound`、`delete_cert`、`set_container_enabled`、`update_node_binary`）标记 `DestructiveHint: true`，配合客户端提示人工确认。
-4. **故意不暴露的 6 个 HTTP 路由**：
+4. **故意不暴露的 9 个 HTTP 路由**：
    - `POST /api/login`、`POST /api/logout`（凭据应由客户端 Header 注入，避免密码/登出进入对话历史）
    - `POST /api/authHysteria2`（Hysteria2 内核鉴权回调）
    - `GET /sub`（聚合订阅文本体量大且含明文节点凭据）
+   - `POST /api/sub/once`、`GET /api/sub/once`、`DELETE /api/sub/once/:id`（单节点一次性订阅令牌管理保持 HTTP-only，保持 MCP 工具数为 32，避免向 MCP 暴露明文一次性订阅凭据）
    - `GET /help/*relativePath`（MCP `tools/list` 已内置 Schema 与描述）
    - `GET /api/metrics`（Prometheus 原文体量大，且仅接受 `X-Token`、不支持 JWT；MCP 应改用结构化 `get_node_status`）
 

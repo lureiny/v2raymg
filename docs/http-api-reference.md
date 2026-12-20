@@ -100,6 +100,9 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | PUT | `/api/node/:name/groups` | Admin | 设置节点分组（需启用集群同步） |
 | **订阅** |
 | GET | `/sub` | Public | 获取代理订阅 |
+| POST | `/api/sub/once` | User (仅 JWT / 单节点本地) | 为当前用户创建一次性订阅令牌（`ott_...`） |
+| GET | `/api/sub/once` | User (仅 JWT / 单节点本地) | 列出当前用户有效的一次性订阅令牌元数据 |
+| DELETE | `/api/sub/once/:id` | User (仅 JWT / 单节点本地) | 吊销当前用户指定的一次性订阅令牌 |
 | **其他** |
 | POST | `/api/update` | Admin | 更新代理二进制版本 |
 | POST | `/api/authHysteria2` | Public | Hysteria2 认证回调（含统一分组校验及 `ChainRelay` 专属令牌认证） |
@@ -1463,7 +1466,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 |------|------|------|------|
 | `user` | string | 是* | 用户名 |
 | `pwd` | string | 是* | 密码 |
-| `token` | string | 是* | auth token（与 user+pwd 二选一） |
+| `token` | string | 是* | 普通用户 `auth_token` 或节点本地一次性 `ott_...` 令牌（与 `user`+`pwd` 二选一；`ott_...` 仅在创建节点有效，采用 **burn-on-auth**，鉴权命中即原子作废，无论后续订阅生成是否成功） |
 | `target` | string | 否 | 节点名，默认 all |
 | `exclude_protocols` | string | 否 | 排除协议，逗号分隔 |
 | `use_sni` | bool | 否 | 使用 SNI，默认 true（传 `false`/`0`/`no` 时剥离非 Reality 节点的 SNI） |
@@ -1562,6 +1565,100 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 - 仅通过统一分组校验（集群模式下 `user.group` 必须非空且有效；入站 `groups` 非空时覆盖 `node.groups`，为空时继承 `node.groups` 且空 `node.groups` 严格 Fail-Closed）且正常启用/分配端口的 inbound 会出现在订阅中（对 `chain` 入站返回其前置入口节点）。
 - **统一显示名称规则**：无论 Clash、Surge、Qv2ray 还是通用 Base64 订阅（Shadowrocket / v2rayN / Hiddify 等），集群节点统一显示为 `🌿 <PROTO>_<Name>`（协议全大写：`VLESS` / `VMESS` / `TROJAN` / `SS` / `SNELL` / `HYSTERIA2` / `TUIC` / `ANYTLS`）；其中 `chain` 入站的 `<Name>` 直接使用显式 `remark` 或 `chain_uri` 后端代理名（均为空回退 `tag`），不拼接前置节点名；直连入站为 `<NodeName>-<remark>` 或 `<NodeName>`；通过 `ext_sub` 导入的外部订阅保留原节点名。
 - **全局同名去重**：所有格式统一参与去重，唯一名称保持原样，发生重名时全部重复项按 `_01`、`_02`、`_03` 编号（如 `🌿 VLESS_HK_01`、`🌿 VLESS_HK_02`）。
+
+---
+
+#### POST /api/sub/once - 创建一次性订阅令牌
+
+为当前登录用户签发一枚 **单节点本地**、**SQLite 持久化** 的一次性订阅令牌（`ott_...`）。
+
+- **鉴权与隔离（仅 JWT / Self-Only）**：仅接受 `Authorization: Bearer <jwt>`（使用 `X-Token` 返回 `401`）；即便管理员 JWT 也**只能**为自身创建令牌。请求体或 query 中的任何 `username` / `target` 字段都会被忽略。
+- **单节点本地语义**：令牌仅写入当前处理请求节点的本地 SQLite（仅保存 SHA-256 哈希 `token_hash` 与前缀 `token_prefix`，明文仅在本次响应返回一次，且绝不记录日志），**不会**同步或广播到集群其他节点；在节点 A 创建的令牌只能用于节点 A 的 `GET /sub?token=ott_...`。
+- **配额与过期清理**：每个用户在当前节点最多保留 **20** 个活跃（未使用且未过期）令牌；创建前会先清理该用户已过期的历史记录，仍满 20 个时返回 `400`。
+- **一次性语义（Burn-on-Auth）**：通过 `GET /sub?token=ott_...` 认证时令牌会被原子消费并立即永久作废，即使后续订阅生成失败（如 `template_url` 拉取报错返回 `500`）或用户已删除/过期（返回 `invalid user`）也不会恢复。
+
+**Request (可选 JSON body):**
+```json
+{
+  "ttl": 86400
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `ttl` | int64 | 否 | 有效期（秒）。空 body、省略或 `null` 默认 `86400`（24 小时）；显式传 `0` 表示永不过期直至被消费；`< 0` 返回 `400` |
+
+**Response (200):**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "token": "ott_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "sub_path": "/sub?token=ott_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+  "expires_at": 1704153600
+}
+```
+- `expires_at`：过期 Unix 秒；当请求显式传 `"ttl": 0` 时为 `0`（永不过期）。
+
+**Error:**
+- `400`：JSON 格式错误、`ttl < 0`、`ttl` 时间戳溢出，或该用户活跃令牌已达上限（20 个）
+- `401`：缺失/无效 JWT，或使用 `X-Token` 请求（`"JWT required"`）
+- `403`：当前用户正在删除中或已过期
+- `404`：当前节点本地未找到该用户
+- `500`：节点未配置一次性订阅存储或内部错误
+
+---
+
+#### GET /api/sub/once - 列出当前用户有效的一次性订阅令牌
+
+仅支持 JWT 认证（`X-Token` 返回 `401`），仅查询当前调用者在**本节点**本地 SQLite 中未消费且未过期的一次性订阅令牌元数据。即使管理员 JWT 也只能查看自己的令牌，任何 `username` / `target` 参数均会被忽略。
+
+**Request:** 无 body
+
+**Response (200):**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "tokens": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "token_prefix": "ott_xxxxxxxx",
+      "created_at": 1704067200,
+      "expires_at": 1704153600
+    }
+  ]
+}
+```
+- 无活跃令牌时返回 `"tokens": []`（不会返回 `null`）。
+- 出于安全考虑，响应**绝不**包含明文 `token` 或 `token_hash`。
+- `expires_at` 为 `0` 表示永不过期直至被消费；列表按创建时间倒序排列。
+
+**Error:**
+- `401`：缺失/无效 JWT，或使用 `X-Token` 请求（`"JWT required"`）
+- `500`：节点未配置一次性订阅存储或内部错误
+
+---
+
+#### DELETE /api/sub/once/:id - 吊销一次性订阅令牌
+
+仅支持 JWT 认证（`X-Token` 返回 `401`），仅能吊销当前调用者在**本节点**创建的未消费一次性订阅令牌。即使管理员 JWT 也无法吊销其他用户的令牌（返回 `404`）；任何 `username` / `target` 参数均会被忽略。
+
+**Path:** `:id` - 创建时返回的令牌 `id`
+
+**Request:** 无 body
+
+**Response (200):**
+```json
+{"code": 0, "msg": "ok"}
+```
+
+**Error:**
+- `400`：`:id` 为空
+- `401`：缺失/无效 JWT，或使用 `X-Token` 请求（`"JWT required"`）
+- `404`：令牌不存在、已被消费/吊销，或属于其他用户
+- `500`：节点未配置一次性订阅存储或内部错误
 
 ---
 
@@ -1697,7 +1794,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 证书 | `pkg/http/cert_handler.go`, `pkg/http/get_certs_handler.go`, `pkg/http/tranfer_cert_handler.go`, `pkg/http/delete_cert_handler.go` |
 | 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go` |
 | 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
-| 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/auth_hysteria.go` |
+| 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/one_time_sub_handler.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |
 | RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |
 | Proto 定义 | `pkg/rpc/proto/rpc_server.proto` |

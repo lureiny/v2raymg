@@ -108,3 +108,10 @@ func TestInitLoginPasswords_VerifyWithOriginal(t *testing.T) {
 		t.Fatal("expected wrong password to fail")
 	}
 }
+
+func TestStoreManager_OneTimeSubTokenStore(t *testing.T) {
+	mgr := openTempManager(t)
+	if mgr.OneTimeSubTokenStore() == nil {
+		t.Fatal("OneTimeSubTokenStore() returned nil")
+	}
+}
