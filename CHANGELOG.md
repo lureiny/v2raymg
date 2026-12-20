@@ -4,6 +4,22 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-20 — v2.16.0 Clash 直连模板 `template_url`、mihomo 原生过滤与分组拓扑保留
+
+本次版本为 `/sub` Clash 订阅新增直连模板参数 `template_url`，将自定义 `proxy_group` 升级为 mihomo 原生 `include-all` / `filter` 输出，覆盖模板已有分组时默认保留引用拓扑，并补齐真实 `mihomo -t` 内核校验与多项文档/测试修复。
+
+### Highlights
+
+- **Clash 订阅支持直连模板 `template_url`**（`pkg/http/sub_handler.go`、`pkg/proxy/core/subscription/converter.go`、`converter/clash.go`）：`GET /sub` 新增可选参数 `?template_url=<http(s) URL>`，经 `SafeHTTPClient`（SSRF 防护、15s 超时、8MB 上限）直接拉取原始 Clash YAML（不替换 `%s` / `FakeSub`、不跑噪声清洗，允许模板省略顶层 `proxies:` 键并剥离 `dns` / `proxy-providers`）；显式传入 `template_url` 失败时直接返回 HTTP `500` fail-fast，省略时维持原有 `subscription.clash_template_urls` 与内置极简 `Manual` 兜底。
+- **自定义 `proxy_group` 升级为 mihomo 原生 `include-all` + `filter` 并保护动态组**（`pkg/proxy/core/subscription/converter/clash.go`）：`buildCustomProxyGroup` 将正则过滤转为 `include-all: true` + `filter`（`all` / 空值仅输出 `include-all: true`，内置策略与其他已定义组保留在去重 `proxies`，规避与分组同名正则触发自环，`select` 省略空 `url` / `interval`）；`ensureTemplateGroups`、`appendGroupNameToAllOtherGroups`、`removeGroupNameFromAllGroups` 与 `resolveInjectTargets` 改为保留模板 mihomo 扩展字段（`tolerance` / `strategy` / `lazy` / `icon` / `exclude-filter` 等），不对 `include-all*` / `use` 动态组灌满节点或默认自动注入分组。
+- **覆盖模板已有分组默认保留引用拓扑**（`pkg/proxy/core/subscription/converter/clash.go`）：`applyCustomGroupMembership` 在合并前快照模板原有分组集合，覆盖已有分组且未传第 4 段 `inject_into` 时原地替换定义而不增删其他分组对它的引用；显式指定 `inject_into` 时按目标重注；新增全新分组未传 `inject_into` 时仍默认注入到所有非自定义且非动态组。
+- **测试与文档完善**（`pkg/proxy/core/subscription/converter/clash_template_url_test.go`、`clash_patch_test.go`、`pkg/http/sub_handler_d5_test.go`、`pkg/proxy/systemtest/mihomo_sub_template_integration_test.go`、`pkg/proxy/core/container/dynamic_lifecycle_test.go`、`pkg/store/cluster_nodes_store_test.go`、`docs/http-api-reference.md`、`docs/mcp-guide.md`）：新增真实 `mihomo -t` 集成校验、`template_url` + `proxy_groups_url` + `rules_url` / SSRF / 非 Clash E2E 测试及 ACL4SSR 风格中文/emoji 模板单测；修复 `dynamic_lifecycle_test.go` 随机转发池与固定/管理端口重叠导致的偶发 CI flake；补齐 HTTP/MCP 文档漂移与 migration 17 回滚单测。
+
+### ⚠️ 升级注意
+
+- **mihomo / Clash.Meta 兼容要求**：`GET /sub` 的 `proxy_group` / `proxy_groups_url` 现直接输出 mihomo 原生 `include-all: true` 与 `filter` 字段（不再在服务端展开为静态节点名列表），面向 mihomo（Clash.Meta）内核客户端，不再兼容已停更的旧版 Clash 原版内核。
+- **`template_url` 失败语义**：显式传入 `?template_url=` 且拉取或 YAML 解析失败时会直接返回 HTTP `500`，不会静默降级到默认模板。
+
 ## 2026-12-10 — v2.15.1 修复 Hysteria 启动失败清理竞态并为 Release 增加 CI 门控
 
 本次补丁版本修复了全量 `-race` CI 检出的 `HysteriaContainer` 启动终态失败清理时序竞态，并重构 GitHub Actions 发布流水线，确保 `v*` Tag Release 必须先通过完整 CI 后才打包发布。
