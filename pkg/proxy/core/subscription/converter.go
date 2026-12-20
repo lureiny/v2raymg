@@ -103,6 +103,10 @@ type ConvertOptions struct {
 	ProxyGroups   []ProxyGroupConfig
 	RuleProviders []RuleProviderConfig
 	Rules         []RuleConfig
+	// TemplateURL specifies a direct Clash YAML template URL fetched via GET
+	// (no subconverter %s/FakeSub indirection). When non-empty, failures fail
+	// fast instead of falling back to clash_template_urls or the built-in template.
+	TemplateURL string
 	// UseExternalTemplate 保留外部模板 fallback 能力
 	UseExternalTemplate bool
 }

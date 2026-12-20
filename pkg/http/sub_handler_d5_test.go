@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"gopkg.in/yaml.v3"
 )
 
 type subTestRPCServer struct {
@@ -292,4 +293,284 @@ func TestSubHandler_D5_13_CanceledContextPropagatedToExtFetch(t *testing.T) {
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Empty(t, extCalled, "pre-canceled request context should abort before reaching server")
 	assert.True(t, strings.Contains(w.Body.String(), "proxies:"))
+}
+
+func TestSubHandler_DirectTemplateURL_SuccessAndFailFast(t *testing.T) {
+	converter.SetClashTemplateURLs(nil)
+	restoreSSRF := subscription.SetSSRFGuardEnabledForTest(false)
+	defer restoreSSRF()
+
+	hashed, err := auth.HashLoginPassword("secret")
+	require.NoError(t, err)
+	ul := &subTestUserLister{
+		users: map[string]*contracts.User{
+			"alice": {Username: "alice", LoginPassword: hashed},
+		},
+	}
+
+	_, ts, _, rpcSrv := setupSubTestHTTPServer(t, "sub-tmpl-url-tok", ul)
+	rpcSrv.rsp = &proto.GetSubRsp{
+		Code: 0,
+		Uris: []string{
+			"trojan://pw@hk.example.com:443#HK-01",
+			"trojan://pw@us.example.com:443#US-01",
+		},
+	}
+
+	tmplYAML := `dns:
+  enable: true
+proxy-providers:
+  remote:
+    type: http
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [Streaming, Auto, DIRECT]
+  - name: Streaming
+    type: select
+    proxies: [DIRECT]
+  - name: Auto
+    type: url-test
+    include-all: true
+    filter: HK|US
+    exclude-filter: EXP
+    tolerance: 50
+  - name: Unrelated
+    type: select
+    proxies: [DIRECT]
+rules:
+  - MATCH,Proxy
+`
+	var tmplStatus = http.StatusOK
+	var tmplBody = tmplYAML
+	tmplSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(tmplStatus)
+		_, _ = w.Write([]byte(tmplBody))
+	}))
+	defer tmplSrv.Close()
+
+	// 1. Success: direct template_url with custom proxy_group overriding Streaming without inject_into.
+	reqURL := ts.URL + "/sub?target=all&client=clash&user=alice&pwd=secret" +
+		"&template_url=" + url.QueryEscape(tmplSrv.URL+"/my.yaml") +
+		"&proxy_group=" + url.QueryEscape("Streaming:select:HK|SG")
+	resp, err := http.Get(reqURL)
+	require.NoError(t, err)
+	bodyBytes, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(bodyBytes))
+
+	var parsed map[string]interface{}
+	require.NoError(t, yaml.Unmarshal(bodyBytes, &parsed))
+	_, hasDNS := parsed["dns"]
+	_, hasProviders := parsed["proxy-providers"]
+	assert.False(t, hasDNS, "dns must be stripped")
+	assert.False(t, hasProviders, "proxy-providers must be stripped")
+
+	rawProxies, _ := parsed["proxies"].([]interface{})
+	require.Len(t, rawProxies, 2)
+
+	byName := make(map[string]map[string]interface{})
+	for _, item := range parsed["proxy-groups"].([]interface{}) {
+		m := item.(map[string]interface{})
+		byName[m["name"].(string)] = m
+	}
+
+	// Overriding Streaming without inject_into keeps Proxy refs untouched and does not touch Unrelated.
+	assert.Equal(t, []interface{}{"Streaming", "Auto", "DIRECT", "Manual"}, byName["Proxy"]["proxies"])
+	assert.Equal(t, []interface{}{"DIRECT", "Manual"}, byName["Unrelated"]["proxies"])
+
+	// Dynamic Auto group is untouched (no Manual appended, mihomo fields preserved).
+	_, autoHasProxies := byName["Auto"]["proxies"]
+	assert.False(t, autoHasProxies)
+	assert.Equal(t, true, byName["Auto"]["include-all"])
+	assert.Equal(t, "HK|US", byName["Auto"]["filter"])
+	assert.Equal(t, "EXP", byName["Auto"]["exclude-filter"])
+	assert.Equal(t, 50, byName["Auto"]["tolerance"])
+
+	// Overridden Streaming emits mihomo native include-all + filter and omits empty url/interval.
+	assert.Equal(t, true, byName["Streaming"]["include-all"])
+	assert.Equal(t, "HK|SG", byName["Streaming"]["filter"])
+	_, hasURL := byName["Streaming"]["url"]
+	_, hasInterval := byName["Streaming"]["interval"]
+	assert.False(t, hasURL)
+	assert.False(t, hasInterval)
+
+	// 2. Fail-fast: HTTP 500 from template_url returns 500 instead of falling back to built-in template.
+	tmplStatus = http.StatusInternalServerError
+	tmplBody = "boom"
+	respFail, err := http.Get(ts.URL + "/sub?target=all&client=clash&user=alice&pwd=secret&template_url=" + url.QueryEscape(tmplSrv.URL+"/fail.yaml"))
+	require.NoError(t, err)
+	failBytes, err := io.ReadAll(respFail.Body)
+	respFail.Body.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, respFail.StatusCode)
+	assert.Contains(t, string(failBytes), "fetch clash template_url failed")
+
+	// 3. Fail-fast: non-Clash YAML from template_url returns 500.
+	tmplStatus = http.StatusOK
+	tmplBody = "foo: bar\n"
+	respBadYAML, err := http.Get(ts.URL + "/sub?target=all&client=clash&user=alice&pwd=secret&template_url=" + url.QueryEscape(tmplSrv.URL+"/notclash.yaml"))
+	require.NoError(t, err)
+	badBytes, err := io.ReadAll(respBadYAML.Body)
+	respBadYAML.Body.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, respBadYAML.StatusCode)
+	assert.Contains(t, string(badBytes), "fetch clash template_url failed")
+}
+
+func TestSubHandler_TemplateURLCombinedWithRemoteGroupsAndRules(t *testing.T) {
+	converter.SetClashTemplateURLs(nil)
+	restoreSSRF := subscription.SetSSRFGuardEnabledForTest(false)
+	defer restoreSSRF()
+
+	hashed, err := auth.HashLoginPassword("secret")
+	require.NoError(t, err)
+	ul := &subTestUserLister{
+		users: map[string]*contracts.User{
+			"alice": {Username: "alice", LoginPassword: hashed, TrafficLimit: 0},
+		},
+	}
+
+	_, ts, _, rpcSrv := setupSubTestHTTPServer(t, "sub-tmpl-combo-tok", ul)
+	rpcSrv.rsp = &proto.GetSubRsp{
+		Code: 0,
+		Uris: []string{
+			"trojan://pw@hk.example.com:443#HK-01",
+			"trojan://pw@us.example.com:443#US-01",
+		},
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/template.yaml", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`proxy-groups:
+  - name: Proxy
+    type: select
+    proxies: [Streaming, DIRECT]
+  - name: Streaming
+    type: select
+    proxies: [DIRECT]
+  - name: Unrelated
+    type: select
+    proxies: [DIRECT]
+rules:
+  - MATCH,Proxy
+`))
+	})
+	mux.HandleFunc("/groups.txt", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("# comment header\n\nStreaming:select:HK|TW\n\n# trailing comment\n"))
+	})
+	mux.HandleFunc("/rules.txt", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("DOMAIN-SUFFIX,stream.example,Streaming\nDOMAIN-SUFFIX,direct.example,DIRECT\n"))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	reqURL := ts.URL + "/sub?target=all&client=clash&user=alice&pwd=secret" +
+		"&template_url=" + url.QueryEscape(srv.URL+"/template.yaml") +
+		"&proxy_groups_url=" + url.QueryEscape(srv.URL+"/groups.txt") +
+		"&rules_url=" + url.QueryEscape(srv.URL+"/rules.txt")
+	resp, err := http.Get(reqURL)
+	require.NoError(t, err)
+	bodyBytes, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(bodyBytes))
+	assert.NotEmpty(t, resp.Header.Get("Subscription-Userinfo"), "Subscription-Userinfo header should be emitted")
+
+	var parsed map[string]interface{}
+	require.NoError(t, yaml.Unmarshal(bodyBytes, &parsed))
+
+	byName := make(map[string]map[string]interface{})
+	for _, item := range parsed["proxy-groups"].([]interface{}) {
+		m := item.(map[string]interface{})
+		byName[m["name"].(string)] = m
+	}
+
+	assert.Equal(t, []interface{}{"Streaming", "DIRECT", "Manual"}, byName["Proxy"]["proxies"])
+	assert.Equal(t, []interface{}{"DIRECT", "Manual"}, byName["Unrelated"]["proxies"])
+	assert.Equal(t, true, byName["Streaming"]["include-all"])
+	assert.Equal(t, "HK|TW", byName["Streaming"]["filter"])
+
+	rules := parsed["rules"].([]interface{})
+	require.Equal(t, []interface{}{
+		"DOMAIN-SUFFIX,stream.example,Streaming",
+		"DOMAIN-SUFFIX,direct.example,DIRECT",
+		"MATCH,Proxy",
+	}, rules)
+}
+
+func TestSubHandler_TemplateURL_SSRFGuardEnabledBlocksLoopback(t *testing.T) {
+	converter.SetClashTemplateURLs(nil)
+
+	hashed, err := auth.HashLoginPassword("secret")
+	require.NoError(t, err)
+	ul := &subTestUserLister{
+		users: map[string]*contracts.User{
+			"alice": {Username: "alice", LoginPassword: hashed},
+		},
+	}
+
+	_, ts, _, rpcSrv := setupSubTestHTTPServer(t, "sub-tmpl-ssrf-tok", ul)
+	rpcSrv.rsp = &proto.GetSubRsp{
+		Code: 0,
+		Uris: []string{"trojan://pw@hk.example.com:443#HK-01"},
+	}
+
+	hit := false
+	tmplSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hit = true
+		_, _ = w.Write([]byte("proxies: []\nrules:\n  - MATCH,DIRECT\n"))
+	}))
+	defer tmplSrv.Close()
+
+	resp, err := http.Get(ts.URL + "/sub?target=all&client=clash&user=alice&pwd=secret&template_url=" + url.QueryEscape(tmplSrv.URL+"/t.yaml"))
+	require.NoError(t, err)
+	bodyBytes, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+	assert.Contains(t, string(bodyBytes), "fetch clash template_url failed")
+	assert.Contains(t, string(bodyBytes), "ssrf guard")
+	assert.False(t, hit, "SSRF guard must block loopback template fetch before dialing")
+}
+
+func TestSubHandler_TemplateURL_IgnoredForNonClashClients(t *testing.T) {
+	converter.SetClashTemplateURLs(nil)
+
+	hashed, err := auth.HashLoginPassword("secret")
+	require.NoError(t, err)
+	ul := &subTestUserLister{
+		users: map[string]*contracts.User{
+			"alice": {Username: "alice", LoginPassword: hashed},
+		},
+	}
+
+	_, ts, _, rpcSrv := setupSubTestHTTPServer(t, "sub-tmpl-nonclash-tok", ul)
+	rpcSrv.rsp = &proto.GetSubRsp{
+		Code: 0,
+		Uris: []string{"trojan://pw@hk.example.com:443#HK-01"},
+	}
+
+	badTemplate := url.QueryEscape("http://127.0.0.1:1/bad.yaml")
+
+	for _, tc := range []struct {
+		name  string
+		query string
+	}{
+		{name: "surge client", query: "&client=surge"},
+		{name: "default base64 without clash ua", query: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req, _ := http.NewRequest(http.MethodGet, ts.URL+"/sub?target=all&user=alice&pwd=secret"+tc.query+"&template_url="+badTemplate, nil)
+			req.Header.Set("User-Agent", "Mozilla/5.0")
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			bodyBytes, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusOK, resp.StatusCode, string(bodyBytes))
+			assert.NotEmpty(t, strings.TrimSpace(string(bodyBytes)))
+		})
+	}
 }

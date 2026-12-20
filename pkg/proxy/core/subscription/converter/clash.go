@@ -223,8 +223,9 @@ func ValidatePolicy(policy string, definedGroups map[string]bool) error {
 
 // ConvertWithOptions emits a full Clash YAML. Flow:
 //  1. build proxies
-//  2. fetch external template (fail fast; no silent fallback)
-//  3. inject proxies + reconcile template-defined Auto/Manual groups
+//  2. if opts.TemplateURL is set, fetch direct Clash YAML (fail fast); otherwise
+//     fetch configured subconverter template sources with built-in minimal fallback
+//  3. inject proxies + reconcile template-defined Auto/Manual groups (mihomo-safe)
 //  4. if opts has custom groups/rules, patch the template; else return as-is
 func (c *ClashConverter) ConvertWithOptions(specs []contracts.SubscriptionSpec, opts *ConvertOptions) (string, error) {
 	return c.convertWithOptions(nil, specs, opts)
@@ -260,26 +261,33 @@ func (c *ClashConverter) convertWithOptions(ctx context.Context, specs []contrac
 
 	hasCustomOptions := opts != nil && (len(opts.ProxyGroups) > 0 || len(opts.RuleProviders) > 0 || len(opts.Rules) > 0)
 
-	// Prefer the external template; its rich proxy-groups/rules are the intended
-	// output. But the node has no control over those third-party services, so a
-	// total outage must not hard-fail every subscription (availability). When all
-	// sources fail, degrade to the built-in minimal template. This is logged
-	// loudly and the fallback is deliberately bare — not a silent swap for
-	// different rich routing semantics — and it is injection-free.
 	var (
 		nodeMap NodeMap
 		err     error
 	)
-	if ctx == nil {
-		nodeMap, err = fetchClashTemplateFn()
-	} else {
-		nodeMap, err = fetchClashTemplateWithContext(ctx)
-	}
-	if err != nil {
-		log.Warnf("clash: all external template sources failed (%v); using built-in minimal fallback template", err)
-		nodeMap, err = localClashTemplateNodeMap()
+	if opts != nil && strings.TrimSpace(opts.TemplateURL) != "" {
+		nodeMap, err = fetchDirectClashTemplateWithContext(ctx, strings.TrimSpace(opts.TemplateURL))
 		if err != nil {
-			return "", fmt.Errorf("clash fallback template failed after external sources failed: %w", err)
+			return "", fmt.Errorf("fetch clash template_url failed: %w", err)
+		}
+	} else {
+		// Prefer the external template; its rich proxy-groups/rules are the intended
+		// output. But the node has no control over those third-party services, so a
+		// total outage must not hard-fail every subscription (availability). When all
+		// sources fail, degrade to the built-in minimal template. This is logged
+		// loudly and the fallback is deliberately bare — not a silent swap for
+		// different rich routing semantics — and it is injection-free.
+		if ctx == nil {
+			nodeMap, err = fetchClashTemplateFn()
+		} else {
+			nodeMap, err = fetchClashTemplateWithContext(ctx)
+		}
+		if err != nil {
+			log.Warnf("clash: all external template sources failed (%v); using built-in minimal fallback template", err)
+			nodeMap, err = localClashTemplateNodeMap()
+			if err != nil {
+				return "", fmt.Errorf("clash fallback template failed after external sources failed: %w", err)
+			}
 		}
 	}
 	if err := injectProxiesToTemplate(nodeMap, proxies); err != nil {
@@ -891,6 +899,39 @@ func fetchClashTemplateWithContext(ctx context.Context) (NodeMap, error) {
 	return nil, fmt.Errorf("all clash template sources failed: %s", errMsg)
 }
 
+// fetchDirectClashTemplateWithContext downloads a raw Clash/mihomo YAML
+// template directly from rawURL (no %s substitution, no FakeSub injection, no
+// clearClashTemplateNoise). It fails fast on HTTP, YAML, or schema errors and
+// strips unsafe top-level keys (dns, proxy-providers).
+func fetchDirectClashTemplateWithContext(ctx context.Context, rawURL string) (NodeMap, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil, fmt.Errorf("empty template_url")
+	}
+	data, err := httpGetTemplateFn(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	nodeMap := NodeMap{}
+	if err := yaml.Unmarshal(data, nodeMap); err != nil {
+		return nil, fmt.Errorf("invalid clash template YAML: %w", err)
+	}
+	if len(nodeMap) == 0 {
+		return nil, fmt.Errorf("empty clash template YAML")
+	}
+	_, hasProxies := nodeMap[clashProxiesKey]
+	_, hasGroups := nodeMap[clashProxyGroupsKey]
+	_, hasRules := nodeMap["rules"]
+	if !hasProxies && !hasGroups && !hasRules {
+		return nil, fmt.Errorf("YAML is not a valid Clash template (missing proxies, proxy-groups, and rules)")
+	}
+	pruneUnsafeTemplateKeys(nodeMap)
+	return nodeMap, nil
+}
+
 // pruneUnsafeTemplateKeys drops top-level keys that this project never emits
 // itself but that the (untrusted, third-party) Clash template could inject with
 // active/hijack semantics: "dns" (DNS hijack) and "proxy-providers" (client-side
@@ -927,11 +968,7 @@ func clearClashTemplateNoise(data []byte) []byte {
 // injectProxiesToTemplate 把 proxies 写入模板的 proxies 字段，
 // 并根据模板语义补齐/填充 Auto、Manual 等 proxy-group。
 func injectProxiesToTemplate(nodeMap NodeMap, proxies []*ClashProxy) error {
-	if _, ok := nodeMap[clashProxiesKey]; !ok {
-		return fmt.Errorf("template missing %q key", clashProxiesKey)
-	}
-
-	// 序列化 proxies 并写回
+	// 序列化 proxies 并写回（直连模板允许省略顶层 proxies: 键）
 	data, err := yaml.Marshal(proxies)
 	if err != nil {
 		return err
@@ -949,10 +986,19 @@ func injectProxiesToTemplate(nodeMap NodeMap, proxies []*ClashProxy) error {
 	return nil
 }
 
+// hasDynamicProxySource reports whether a Clash/mihomo proxy-group selects
+// proxies dynamically via include-all*, or proxy-providers via use.
+func hasDynamicProxySource(m map[string]interface{}) bool {
+	return anyToBool(m["include-all"]) ||
+		anyToBool(m["include-all-proxies"]) ||
+		anyToBool(m["include-all-providers"]) ||
+		len(toInterfaceSlice(m["use"])) > 0
+}
+
 // ensureTemplateGroups 按模板语义处理 proxy-groups：
-// 1. Auto/Manual 若存在且为空，则填入节点；
-// 2. 若不存在 Manual，则补一个 Manual(select=all,DIRECT)；
-// 3. 若是补出的 Manual，则把它加入所有其他 proxy-group。
+// 1. 静态空组（无 proxies 且无 include-all*/use）填入节点（Manual 额外附 DIRECT）；
+// 2. 非空组与 mihomo 动态组（include-all*/use）保持原样，不丢失额外字段；
+// 3. 若不存在 Manual，则补一个 Manual(select=all,DIRECT)，并加入所有其他非动态 proxy-group。
 func ensureTemplateGroups(nodeMap NodeMap, proxies []*ClashProxy) {
 	proxyGroups, ok := nodeMap[clashProxyGroupsKey]
 	if !ok {
@@ -970,23 +1016,24 @@ func ensureTemplateGroups(nodeMap NodeMap, proxies []*ClashProxy) {
 		if err != nil {
 			continue
 		}
-		pg := &ProxyGroup{}
-		if err := yaml.Unmarshal(data, pg); err != nil {
+		var m map[string]interface{}
+		if err := yaml.Unmarshal(data, &m); err != nil || m == nil {
 			continue
 		}
 
-		if pg.Name == "Manual" {
+		name, _ := m["name"].(string)
+		if name == "Manual" {
 			foundManual = true
 		}
 
-		// 空 proxy-group 填充节点：Manual 附加 DIRECT 兜底，其余(含 Auto)只填节点名。
-		if len(pg.Proxies) == 0 {
-			if pg.Name == "Manual" {
-				pg.Proxies = append(append([]string{}, names...), "DIRECT")
+		// 仅回填静态空 proxy-group；保留非空组及 include-all*/use 动态组的全部 mihomo 字段。
+		if len(toInterfaceSlice(m["proxies"])) == 0 && !hasDynamicProxySource(m) {
+			if name == "Manual" {
+				m["proxies"] = append(stringSliceToInterfaceSlice(names), "DIRECT")
 			} else {
-				pg.Proxies = append(pg.Proxies, names...)
+				m["proxies"] = stringSliceToInterfaceSlice(names)
 			}
-			updated, err := yaml.Marshal(pg)
+			updated, err := yaml.Marshal(m)
 			if err != nil {
 				continue
 			}
@@ -1216,6 +1263,63 @@ func (c *ClashConverter) buildLocalConfig(nodeNames []string, proxies []*ClashPr
 	return string(data), nil
 }
 
+// buildCustomProxyGroup builds a mihomo-native proxy-group map from pgConfig,
+// emitting include-all and filter for dynamic/regex tokens instead of expanding
+// static proxy name lists.
+func buildCustomProxyGroup(pgConfig ProxyGroupConfig, definedGroups map[string]bool) map[string]interface{} {
+	var (
+		staticProxies []string
+		filters       []string
+		includeAll    bool
+		wantAll       bool
+		tokens        []string
+	)
+	for _, raw := range pgConfig.Proxies {
+		if tok := strings.TrimSpace(raw); tok != "" {
+			tokens = append(tokens, tok)
+		}
+	}
+
+	if len(tokens) == 0 {
+		includeAll = true
+		wantAll = true
+	} else {
+		for _, tok := range tokens {
+			switch {
+			case tok == "all":
+				includeAll = true
+				wantAll = true
+			case builtinPolicies[tok] || (tok != pgConfig.Name && definedGroups[tok]):
+				staticProxies = appendUniqueString(staticProxies, tok)
+			default:
+				includeAll = true
+				filters = appendUniqueString(filters, tok)
+			}
+		}
+	}
+
+	group := map[string]interface{}{
+		"name": pgConfig.Name,
+		"type": pgConfig.Type,
+	}
+	if len(staticProxies) > 0 {
+		group["proxies"] = stringSliceToInterfaceSlice(staticProxies)
+	}
+	if includeAll {
+		group["include-all"] = true
+		if !wantAll && len(filters) > 0 {
+			group["filter"] = strings.Join(filters, "|")
+		}
+	}
+	if pgConfig.URL != "" {
+		group["url"] = pgConfig.URL
+	}
+	if pgConfig.Interval > 0 {
+		group["interval"] = pgConfig.Interval
+	}
+	return group
+}
+
 func (c *ClashConverter) patchTemplateWithOptions(nodeMap NodeMap, nodeNames []string, opts *ConvertOptions) (string, error) {
 	data, err := yaml.Marshal(nodeMap)
 	if err != nil {
@@ -1227,6 +1331,7 @@ func (c *ClashConverter) patchTemplateWithOptions(nodeMap NodeMap, nodeNames []s
 		return "", err
 	}
 
+	existingTemplateGroups := collectDefinedGroups(result)
 	definedGroups := collectDefinedGroups(result)
 
 	for _, pgConfig := range opts.ProxyGroups {
@@ -1236,16 +1341,10 @@ func (c *ClashConverter) patchTemplateWithOptions(nodeMap NodeMap, nodeNames []s
 	if len(opts.ProxyGroups) > 0 {
 		customGroups := make([]interface{}, 0, len(opts.ProxyGroups))
 		for _, pgConfig := range opts.ProxyGroups {
-			customGroups = append(customGroups, map[string]interface{}{
-				"name":     pgConfig.Name,
-				"type":     pgConfig.Type,
-				"proxies":  MatchProxies(pgConfig.Proxies, nodeNames, definedGroups),
-				"url":      pgConfig.URL,
-				"interval": pgConfig.Interval,
-			})
+			customGroups = append(customGroups, buildCustomProxyGroup(pgConfig, definedGroups))
 		}
 		result[clashProxyGroupsKey] = mergeNamedList(result[clashProxyGroupsKey], customGroups, "name")
-		result[clashProxyGroupsKey] = applyCustomGroupMembership(result[clashProxyGroupsKey], opts.ProxyGroups)
+		result[clashProxyGroupsKey] = applyCustomGroupMembership(result[clashProxyGroupsKey], opts.ProxyGroups, existingTemplateGroups)
 	} else if len(opts.Rules) > 0 && !definedGroups["Proxy"] {
 		defaultGroups := []interface{}{
 			map[string]interface{}{
@@ -1418,6 +1517,9 @@ func removeGroupNameFromAllGroups(items []interface{}, groupName string) []inter
 		if name == groupName {
 			continue
 		}
+		if _, hasProxies := m["proxies"]; !hasProxies {
+			continue
+		}
 		m["proxies"] = removeProxyName(toInterfaceSlice(m["proxies"]), groupName)
 		items[i] = m
 	}
@@ -1444,18 +1546,30 @@ func toInterfaceSlice(v interface{}) []interface{} {
 	return []interface{}{}
 }
 
-func applyCustomGroupMembership(groups interface{}, configs []ProxyGroupConfig) []interface{} {
+func applyCustomGroupMembership(groups interface{}, configs []ProxyGroupConfig, existingTemplateGroups map[string]bool) []interface{} {
 	items := toInterfaceSlice(groups)
 	customNames := make(map[string]bool)
 	for _, cfg := range configs {
 		customNames[cfg.Name] = true
 	}
+	dynamicGroups := make(map[string]bool)
+	for _, item := range items {
+		if m, ok := item.(map[string]interface{}); ok {
+			if name, ok := m["name"].(string); ok && name != "" && hasDynamicProxySource(m) {
+				dynamicGroups[name] = true
+			}
+		}
+	}
 
 	for _, cfg := range configs {
+		hasExplicitInject := len(cfg.InjectIntos) > 0 || strings.TrimSpace(cfg.InjectInto) != ""
+		if !hasExplicitInject && existingTemplateGroups[cfg.Name] {
+			continue
+		}
 		indexByName := buildGroupIndex(items)
 		items = removeGroupNameFromAllGroups(items, cfg.Name)
 		indexByName = buildGroupIndex(items)
-		targets := resolveInjectTargets(cfg, indexByName, customNames)
+		targets := resolveInjectTargets(cfg, indexByName, customNames, dynamicGroups)
 		for _, targetName := range targets {
 			idx, ok := indexByName[targetName]
 			if !ok {
@@ -1488,7 +1602,7 @@ func applyCustomGroupMembershipLocal(groups []ProxyGroup, configs []ProxyGroupCo
 		for i, group := range groups {
 			indexByName[group.Name] = i
 		}
-		targets := resolveInjectTargets(cfg, indexByName, customNames)
+		targets := resolveInjectTargets(cfg, indexByName, customNames, nil)
 		for _, targetName := range targets {
 			idx, ok := indexByName[targetName]
 			if !ok {
@@ -1500,7 +1614,7 @@ func applyCustomGroupMembershipLocal(groups []ProxyGroup, configs []ProxyGroupCo
 	return groups
 }
 
-func resolveInjectTargets(cfg ProxyGroupConfig, indexByName map[string]int, customNames map[string]bool) []string {
+func resolveInjectTargets(cfg ProxyGroupConfig, indexByName map[string]int, customNames, dynamicGroups map[string]bool) []string {
 	if len(cfg.InjectIntos) > 0 {
 		var targets []string
 		seen := make(map[string]bool)
@@ -1526,7 +1640,7 @@ func resolveInjectTargets(cfg ProxyGroupConfig, indexByName map[string]int, cust
 
 	var targets []string
 	for name := range indexByName {
-		if name == cfg.Name || customNames[name] {
+		if name == cfg.Name || customNames[name] || dynamicGroups[name] {
 			continue
 		}
 		targets = append(targets, name)
@@ -1588,15 +1702,16 @@ func appendGroupNameToAllOtherGroups(groups yaml.Node, groupName string) yaml.No
 		if err != nil {
 			continue
 		}
-		pg := &ProxyGroup{}
-		if err := yaml.Unmarshal(data, pg); err != nil {
+		var m map[string]interface{}
+		if err := yaml.Unmarshal(data, &m); err != nil || m == nil {
 			continue
 		}
-		if pg.Name == "" || pg.Name == groupName {
+		name, _ := m["name"].(string)
+		if name == "" || name == groupName || hasDynamicProxySource(m) {
 			continue
 		}
-		pg.Proxies = appendUniqueString(pg.Proxies, groupName)
-		updated, err := yaml.Marshal(pg)
+		m["proxies"] = appendUniqueProxyName(toInterfaceSlice(m["proxies"]), groupName)
+		updated, err := yaml.Marshal(m)
 		if err != nil {
 			continue
 		}

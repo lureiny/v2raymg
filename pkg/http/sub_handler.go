@@ -34,6 +34,7 @@ func (handler *SubHandler) parseParam(c *gin.Context) map[string]string {
 	parasMap["proxy_groups_url"] = c.Query("proxy_groups_url")
 	parasMap["rule_providers_url"] = c.Query("rule_providers_url")
 	parasMap["rules_url"] = c.Query("rules_url")
+	parasMap["template_url"] = strings.TrimSpace(c.Query("template_url"))
 	// sub_userinfo controls whether the Subscription-Userinfo header is sent.
 	// Empty string (the default) means "use the node config" — see handlerFunc.
 	parasMap["sub_userinfo"] = c.Query("sub_userinfo")
@@ -230,6 +231,7 @@ func (handler *SubHandler) handlerFunc(c *gin.Context) {
 			parasMap["rule_providers_url"],
 			parasMap["rules_url"],
 		)
+		opts.TemplateURL = parasMap["template_url"]
 	}
 
 	result, err := subscription.ConvertSpecsWithExternalAndOptionsWithContext(c.Request.Context(), strings.ToLower(formatHint), allSpecs, extURIs, opts)
@@ -473,34 +475,40 @@ func (handler *SubHandler) help() string {
 	  - client 未指定或为空时，回退到 User-Agent
 
 	Clash/Mihomo 自定义配置:
-	  当前 Clash/Mihomo 输出强制依赖远程模板：
-	  1. 先拉取远程模板
-	  2. 注入当前用户的 proxies
-	  3. 按模板语义补齐/填充 Manual、Auto 等 group
+	  template_url=URL (可选)
+	  - 直接 GET 拉取原始 Clash/mihomo YAML 模板（不做 %s 替换，不注入 FakeSub，不做噪声清理）
+	  - 必须为合法 YAML mapping，且至少包含 proxies、proxy-groups、rules 之一；自动剥离 dns 与 proxy-providers
+	  - 显式传入 template_url 时为 fail-fast：拉取、解析或校验失败直接返回 500 + 错误文本，不会回退到 clash_template_urls 或内置极简模板
+	  - 未传 template_url 时：依次尝试配置的 subscription.clash_template_urls，全部失败或未配置则回退到内置极简模板
+
+	  处理流程:
+	  1. 拉取模板（template_url 直连模板，或 clash_template_urls / 内置极简模板）
+	  2. 注入当前用户的 proxies（直连模板允许省略顶层 proxies: 键）
+	  3. 按模板语义补齐/填充静态空 group（mihomo-safe）
 	  4. 再对用户传入的 proxy_group / rule_provider / rule 做 patch
-	  5. 若模板拉取或 patch 失败，返回 5xx + 错误文本，不会静默 fallback
 
 	模板补齐逻辑:
-	  - 若模板已有 Auto，则按现有模板逻辑填充 proxies
-	  - 若模板已有 Manual，则填充为 [all proxies, DIRECT]
-	  - 若模板没有 Manual，则自动生成:
-	      Manual -> [all proxies, DIRECT]
-	    并把 Manual 添加到其他 proxy-group 中
+	  - 仅回填静态空 proxy-group（proxies 为空且不含 include-all / include-all-proxies / include-all-providers / use）
+	  - 非空组与 mihomo 动态组保持原样，完整保留 tolerance / strategy / lazy / icon / filter / exclude-filter 等扩展字段
+	  - 静态空 Manual 填充为 [all proxies, DIRECT]；其他静态空组填充为 [all proxies]
+	  - 若模板没有 Manual，则自动生成 Manual -> [all proxies, DIRECT]，并仅追加到其他非动态 proxy-group 中
 
 	proxy_group 参数:
 	  proxy_group=name:type:proxies[:inject_into_groups]
 	  - 可重复传多个 proxy_group
 	  - inject_into_groups 可选，支持逗号分隔多个目标 group
-	  - 未提供或指定目标均不存在时，默认添加到所有其他非自定义 group
+	  - 覆盖模板中已存在的 group 且未指定 inject_into_groups 时，保持模板原有引用拓扑不变（不移除旧引用、不向无关 group 注入）
+	  - 显式指定 inject_into_groups 时，会先清理该 group 在其他含 proxies 字段 group 中的旧引用（不含 proxies 字段的动态组保持原样），再仅注入到指定目标（若指定目标均不存在或均为自定义组，则回退注入到所有其他非自定义、非动态 group）
+	  - 新增模板中不存在的 group 且未指定 inject_into_groups 时，默认添加到所有其他非自定义、非动态 group（跳过 include-all / include-all-proxies / include-all-providers / use 动态组）
 	  - 同一次请求新增的多个自定义 group 不会互相添加，避免循环依赖
-	  - 若自定义 group 名与模板/默认 group 重名，会先清理该 group 在其他 group 中的旧引用，再按当前配置重新填充
 
-	proxy_group 中 proxies 字段的取值规则:
-	  - all                -> 所有 proxy
-	  - DIRECT/REJECT/PASS/COMPATIBLE -> 内置策略
-	  - 已存在 group 名      -> 引用该 group
-	  - 其他字符串           -> 按正则匹配 proxy 名称
-	  - 空值                -> 等价于 all（便于使用）
+	proxy_group 中 proxies 字段的取值规则（输出 mihomo 原生 include-all / filter）:
+	  - all                -> 输出 include-all: true（覆盖同组中的正则 filter）
+	  - DIRECT/REJECT/PASS/COMPATIBLE -> 写入 proxies 静态引用
+	  - 其他已存在 group 名（不含当前组自身） -> 写入 proxies 静态引用
+	  - 其他字符串（正则）    -> 输出 include-all: true 与 filter: <patterns joined by |>
+	  - 空值                -> 等价于 all（输出 include-all: true）
+	  - url / interval 仅在非空 / >0 时输出（select 组不再输出空 url 或 interval: 0）
 
 	proxy_group 示例:
 	  - Manual:select:all,DIRECT

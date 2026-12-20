@@ -1470,10 +1470,11 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `fake` | bool | 否 | 返回假数据，默认 false |
 | `client` | string | 否 | 客户端格式：clash/surge/qv2ray（覆盖 User-Agent） |
 | `ext_sub` | []string | 否 | 外部订阅链接（最多 10 个），拉取后与集群订阅合并 |
-| `proxy_group` | []string | 否 | Clash 自定义代理组 |
+| `template_url` | string | 否 | 仅 Clash 格式生效；直接 GET HTTP(S) Clash YAML 模板（不做 `%s` / `FakeSub` 替换），剥离顶层 `dns` 与 `proxy-providers`（SSRF 防护、15s 超时、8MB 上限）。显式传入时，拉取/解析失败或 YAML 同时缺少 `proxies`、`proxy-groups`、`rules` 直接返回 HTTP `500`（不静默回退）；省略时回退到节点配置 `subscription.clash_template_urls`（为空或全部不可达时降级为内置极简 `Manual` 模板） |
+| `proxy_group` | []string | 否 | Clash 自定义代理组，格式 `name:type:proxies[:inject_into_groups]`（详见下文 Clash / mihomo 定制规则，可重复传多个） |
 | `rule_provider` | []string | 否 | Clash 规则提供者 |
 | `rule` | []string | 否 | Clash 自定义规则，支持 3 段 `type,value,policy`、4 段 `type,value,policy,no-resolve` 及 2 段终结规则 `MATCH,policy`（可重复传多个） |
-| `proxy_groups_url` | string | 否 | 外部 Clash 代理组配置 URL（远程拉取后合并） |
+| `proxy_groups_url` | string | 否 | 外部 Clash 代理组配置 URL（远程拉取后合并；每行格式同 `proxy_group`，忽略空行、`#` 注释行及无法解析的行） |
 | `rule_providers_url` | string | 否 | 外部 Clash 规则提供者配置 URL |
 | `rules_url` | string | 否 | 外部 Clash 规则配置 URL |
 | `sub_userinfo` | bool | 否 | 是否返回 `Subscription-Userinfo` 响应头；省略时回退到节点配置 `subscription.enable_userinfo_header`（默认 `true`） |
@@ -1483,6 +1484,26 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 - Clash → YAML 配置
 - Surge → Surge 配置
 - 其他 → base64 编码 URI 列表
+
+**Clash / mihomo 定制规则（`proxy_group` / `proxy_groups_url` / 模板组）:**
+
+> 面向 **mihomo (Clash.Meta)** 客户端（不兼容旧版 Clash core），自定义 `proxy_group` 改为输出原生 `include-all: true` + `filter`，而不再由服务端展开具体节点名列表。
+
+- **参数格式**：`proxy_group=name:type:proxies[:inject_into_groups]`（可重复传多个；`proxy_groups_url` 每行使用相同格式，忽略空行、`#` 注释行及无法解析的行）。
+- **`proxies` 字段语义**（按逗号分隔并去除空白）：
+  - `all` 或空值（如 `Manual:select:`、`Manual:select::Proxy`）→ 输出 `include-all: true`（不设置 `filter`）。
+  - 内置策略（`DIRECT` / `REJECT` / `PASS` / `COMPATIBLE`）及已定义代理组名（模板已有组或本次请求的其他自定义组，不含当前组自身）→ 输出到 `proxies: [...]`（去重）。
+  - 正则 token → 输出 `include-all: true` 与 `filter: "<pattern1>|<pattern2>"`（去重；可与静态 `proxies` 混用；若同时出现 `all`，则不输出 `filter`）。
+- **测速字段默认值**：`select` 省略空的 `url` / `interval`；`url-test` / `fallback` / `load-balance` 默认 `url: https://cp.cloudflare.com/generate_204`、`interval: 300`。
+- **覆盖与引用拓扑保留**：
+  - 覆盖模板中已存在的组且**未**指定 `inject_into_groups` 时，仅原地替换该组定义，保留模板原有引用拓扑不变。
+  - 显式传入 `inject_into_groups`（逗号分隔）时，先清理其他组中的旧引用，再仅注入到指定的目标组（若指定目标均不存在或均为本次自定义组，则回退注入到所有其他非自定义且非动态的组）。
+  - 新增模板中不存在的组且未指定 `inject_into_groups` 时，注入到所有其他非自定义且非动态的组（同一次请求新增的自定义组之间不会互相注入）。
+- **模板动态组保护**：模板中已使用 `include-all`、`include-all-proxies`、`include-all-providers` 或 `use` 的代理组会被完整保留（含 `filter`、`exclude-filter`、`tolerance`、`strategy` 等扩展字段）：不会回填节点列表、不会在自动补齐 `Manual` 组时被注入 `Manual`、在未指定或未命中 `inject_into_groups` 的默认新组自动注入时也会被跳过（仅显式在 `inject_into_groups` 中点名该组时仍会按请求注入），且清理旧引用时对不含 `proxies` 键的动态组保持原样（不会写入 `proxies: []`）。
+- **示例**：
+  - `Manual:select::Proxy` → `include-all: true`（无 `filter`，无 `url`/`interval`），注入 `Proxy`
+  - `HK:url-test:HK,TW,DIRECT` → `proxies: [DIRECT]`、`include-all: true`、`filter: "HK|TW"`，带默认 `url`/`interval`
+  - `Auto:url-test:all` → 覆盖模板已有 `Auto` 且保留原引用拓扑
 
 **Response Header `Subscription-Userinfo`:**
 
