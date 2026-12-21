@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime"
+	"sync/atomic"
 	"time"
 )
 
@@ -38,30 +39,50 @@ type Logger interface {
 }
 
 // global is the package-level default logger instance.
-var global Logger = New()
+var global atomic.Pointer[Logger]
+
+func init() {
+	l := New()
+	global.Store(&l)
+}
 
 // SetDefault replaces the package-level default logger.
+// Nil loggers are ignored so concurrent callers always observe a non-nil logger.
 func SetDefault(l Logger) {
-	global = l
+	if l == nil {
+		return
+	}
+	global.Store(&l)
 }
 
 // Default returns the current package-level default logger.
 func Default() Logger {
-	return global
+	if p := global.Load(); p != nil && *p != nil {
+		return *p
+	}
+	return New()
 }
 
 // Package-level convenience functions that delegate to the global logger.
 // These use logSkip to correctly attribute the caller (one extra frame vs direct logger use).
 
-func Debug(msg string, args ...any) { logSkip(global, slog.LevelDebug, msg, args...) }
-func Info(msg string, args ...any)  { logSkip(global, slog.LevelInfo, msg, args...) }
-func Warn(msg string, args ...any)  { logSkip(global, slog.LevelWarn, msg, args...) }
-func Error(msg string, args ...any) { logSkip(global, slog.LevelError, msg, args...) }
+func Debug(msg string, args ...any) { logSkip(Default(), slog.LevelDebug, msg, args...) }
+func Info(msg string, args ...any)  { logSkip(Default(), slog.LevelInfo, msg, args...) }
+func Warn(msg string, args ...any)  { logSkip(Default(), slog.LevelWarn, msg, args...) }
+func Error(msg string, args ...any) { logSkip(Default(), slog.LevelError, msg, args...) }
 
-func Debugf(format string, args ...any) { logSkip(global, slog.LevelDebug, fmt.Sprintf(format, args...)) }
-func Infof(format string, args ...any)  { logSkip(global, slog.LevelInfo, fmt.Sprintf(format, args...)) }
-func Warnf(format string, args ...any)  { logSkip(global, slog.LevelWarn, fmt.Sprintf(format, args...)) }
-func Errorf(format string, args ...any) { logSkip(global, slog.LevelError, fmt.Sprintf(format, args...)) }
+func Debugf(format string, args ...any) {
+	logSkip(Default(), slog.LevelDebug, fmt.Sprintf(format, args...))
+}
+func Infof(format string, args ...any) {
+	logSkip(Default(), slog.LevelInfo, fmt.Sprintf(format, args...))
+}
+func Warnf(format string, args ...any) {
+	logSkip(Default(), slog.LevelWarn, fmt.Sprintf(format, args...))
+}
+func Errorf(format string, args ...any) {
+	logSkip(Default(), slog.LevelError, fmt.Sprintf(format, args...))
+}
 
 // logSkip emits a log record with caller depth adjusted for package-level functions.
 func logSkip(l Logger, level slog.Level, msg string, args ...any) {
@@ -91,7 +112,7 @@ func logSkip(l Logger, level slog.Level, msg string, args ...any) {
 }
 
 // With returns a new logger derived from the global with pre-attached fields.
-func With(args ...any) Logger { return global.With(args...) }
+func With(args ...any) Logger { return Default().With(args...) }
 
 // slogLogger wraps slog.Logger to implement Logger.
 type slogLogger struct {
@@ -120,14 +141,22 @@ func (l *slogLogger) log(level slog.Level, msg string, args ...any) {
 	_ = l.inner.Handler().Handle(context.Background(), r)
 }
 
-func (l *slogLogger) Debug(msg string, args ...any)  { l.log(slog.LevelDebug, msg, args...) }
-func (l *slogLogger) Info(msg string, args ...any)   { l.log(slog.LevelInfo, msg, args...) }
-func (l *slogLogger) Warn(msg string, args ...any)   { l.log(slog.LevelWarn, msg, args...) }
-func (l *slogLogger) Error(msg string, args ...any)  { l.log(slog.LevelError, msg, args...) }
-func (l *slogLogger) Debugf(format string, args ...any) { l.log(slog.LevelDebug, fmt.Sprintf(format, args...)) }
-func (l *slogLogger) Infof(format string, args ...any)  { l.log(slog.LevelInfo, fmt.Sprintf(format, args...)) }
-func (l *slogLogger) Warnf(format string, args ...any)  { l.log(slog.LevelWarn, fmt.Sprintf(format, args...)) }
-func (l *slogLogger) Errorf(format string, args ...any) { l.log(slog.LevelError, fmt.Sprintf(format, args...)) }
+func (l *slogLogger) Debug(msg string, args ...any) { l.log(slog.LevelDebug, msg, args...) }
+func (l *slogLogger) Info(msg string, args ...any)  { l.log(slog.LevelInfo, msg, args...) }
+func (l *slogLogger) Warn(msg string, args ...any)  { l.log(slog.LevelWarn, msg, args...) }
+func (l *slogLogger) Error(msg string, args ...any) { l.log(slog.LevelError, msg, args...) }
+func (l *slogLogger) Debugf(format string, args ...any) {
+	l.log(slog.LevelDebug, fmt.Sprintf(format, args...))
+}
+func (l *slogLogger) Infof(format string, args ...any) {
+	l.log(slog.LevelInfo, fmt.Sprintf(format, args...))
+}
+func (l *slogLogger) Warnf(format string, args ...any) {
+	l.log(slog.LevelWarn, fmt.Sprintf(format, args...))
+}
+func (l *slogLogger) Errorf(format string, args ...any) {
+	l.log(slog.LevelError, fmt.Sprintf(format, args...))
+}
 
 func (l *slogLogger) With(args ...any) Logger {
 	return &slogLogger{inner: l.inner.With(args...)}

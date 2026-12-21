@@ -2,6 +2,7 @@ package log_test
 
 import (
 	"bytes"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +75,73 @@ func TestSetDefault_Default(t *testing.T) {
 	if pkglog.Default() != custom {
 		t.Error("Default() should return the logger set by SetDefault()")
 	}
+}
+
+type noopLogger struct{}
+
+func (noopLogger) Debug(string, ...any)        {}
+func (noopLogger) Info(string, ...any)         {}
+func (noopLogger) Warn(string, ...any)         {}
+func (noopLogger) Error(string, ...any)        {}
+func (noopLogger) Debugf(string, ...any)       {}
+func (noopLogger) Infof(string, ...any)        {}
+func (noopLogger) Warnf(string, ...any)        {}
+func (noopLogger) Errorf(string, ...any)       {}
+func (n noopLogger) With(...any) pkglog.Logger { return n }
+
+func TestSetDefault_NilIgnored(t *testing.T) {
+	orig := pkglog.Default()
+	defer pkglog.SetDefault(orig)
+
+	custom := pkglog.New(pkglog.WithOutput(io.Discard))
+	pkglog.SetDefault(custom)
+	pkglog.SetDefault(nil)
+
+	if pkglog.Default() != custom {
+		t.Error("SetDefault(nil) should not overwrite the current default logger")
+	}
+}
+
+func TestSetDefault_Concurrent(t *testing.T) {
+	orig := pkglog.Default()
+	defer pkglog.SetDefault(orig)
+
+	discardLogger := pkglog.New(pkglog.WithOutput(io.Discard))
+	customLogger := noopLogger{}
+
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				if (id+j)%2 == 0 {
+					pkglog.SetDefault(discardLogger)
+				} else {
+					pkglog.SetDefault(customLogger)
+				}
+			}
+		}(i)
+	}
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				_ = pkglog.Default()
+				_ = pkglog.With("k", "v")
+				pkglog.Debug("d")
+				pkglog.Info("i")
+				pkglog.Warn("w")
+				pkglog.Error("e")
+				pkglog.Debugf("df %d", j)
+				pkglog.Infof("if %d", j)
+				pkglog.Warnf("wf %d", j)
+				pkglog.Errorf("ef %d", j)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestGlobalFunctions_NoPanic(t *testing.T) {
