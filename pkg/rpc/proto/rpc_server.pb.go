@@ -2260,6 +2260,7 @@ type InboundInfo struct {
 	ChainProtocol string                 `protobuf:"bytes,6,opt,name=chain_protocol,json=chainProtocol,proto3" json:"chain_protocol,omitempty"`
 	ChainTarget   string                 `protobuf:"bytes,7,opt,name=chain_target,json=chainTarget,proto3" json:"chain_target,omitempty"`
 	ChainRef      *ChainRef              `protobuf:"bytes,8,opt,name=chain_ref,json=chainRef,proto3" json:"chain_ref,omitempty"`
+	OutboundTag   string                 `protobuf:"bytes,9,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2348,6 +2349,13 @@ func (x *InboundInfo) GetChainRef() *ChainRef {
 		return x.ChainRef
 	}
 	return nil
+}
+
+func (x *InboundInfo) GetOutboundTag() string {
+	if x != nil {
+		return x.OutboundTag
+	}
+	return ""
 }
 
 type SetInboundGroupsReq struct {
@@ -2523,13 +2531,14 @@ func (x *ListInboundRsp) GetInbounds() []*InboundInfo {
 }
 
 type DeleteInboundByNameReq struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
-	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"` // "xray" / "snell" / "hysteria"
-	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`           // inbound tag
-	Force         bool                   `protobuf:"varint,4,opt,name=force,proto3" json:"force,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo   *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	Container      string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"` // "xray" / "snell" / "hysteria"
+	Name           string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`           // inbound tag
+	Force          bool                   `protobuf:"varint,4,opt,name=force,proto3" json:"force,omitempty"`
+	DeleteOutbound bool                   `protobuf:"varint,5,opt,name=delete_outbound,json=deleteOutbound,proto3" json:"delete_outbound,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *DeleteInboundByNameReq) Reset() {
@@ -2586,6 +2595,13 @@ func (x *DeleteInboundByNameReq) GetName() string {
 func (x *DeleteInboundByNameReq) GetForce() bool {
 	if x != nil {
 		return x.Force
+	}
+	return false
+}
+
+func (x *DeleteInboundByNameReq) GetDeleteOutbound() bool {
+	if x != nil {
+		return x.DeleteOutbound
 	}
 	return false
 }
@@ -3087,6 +3103,7 @@ type FastAddInboundReq struct {
 	Groups             []string               `protobuf:"bytes,17,rep,name=groups,proto3" json:"groups,omitempty"`
 	Remark             string                 `protobuf:"bytes,18,opt,name=remark,proto3" json:"remark,omitempty"`
 	ChainRef           *ChainRef              `protobuf:"bytes,19,opt,name=chain_ref,json=chainRef,proto3" json:"chain_ref,omitempty"`
+	OutboundTag        string                 `protobuf:"bytes,20,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
 	unknownFields      protoimpl.UnknownFields
 	sizeCache          protoimpl.SizeCache
 }
@@ -3254,10 +3271,18 @@ func (x *FastAddInboundReq) GetChainRef() *ChainRef {
 	return nil
 }
 
+func (x *FastAddInboundReq) GetOutboundTag() string {
+	if x != nil {
+		return x.OutboundTag
+	}
+	return ""
+}
+
 type FastAddInboundRsp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
 	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	OutboundTag   string                 `protobuf:"bytes,3,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3302,6 +3327,13 @@ func (x *FastAddInboundRsp) GetCode() int32 {
 func (x *FastAddInboundRsp) GetMsg() string {
 	if x != nil {
 		return x.Msg
+	}
+	return ""
+}
+
+func (x *FastAddInboundRsp) GetOutboundTag() string {
+	if x != nil {
+		return x.OutboundTag
 	}
 	return ""
 }
@@ -6443,7 +6475,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0eexit_node_name\x18\x02 \x01(\tR\fexitNodeName\x12%\n" +
 	"\x0eexit_container\x18\x03 \x01(\tR\rexitContainer\x12(\n" +
 	"\x10exit_inbound_tag\x18\x04 \x01(\tR\x0eexitInboundTag\x12\x19\n" +
-	"\brelay_id\x18\x05 \x01(\tR\arelayId\"\x8a\x02\n" +
+	"\brelay_id\x18\x05 \x01(\tR\arelayId\"\xad\x02\n" +
 	"\vInboundInfo\x12\x1c\n" +
 	"\tcontainer\x18\x01 \x01(\tR\tcontainer\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
@@ -6452,7 +6484,8 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x06remark\x18\x05 \x01(\tR\x06remark\x12%\n" +
 	"\x0echain_protocol\x18\x06 \x01(\tR\rchainProtocol\x12!\n" +
 	"\fchain_target\x18\a \x01(\tR\vchainTarget\x12,\n" +
-	"\tchain_ref\x18\b \x01(\v2\x0f.proto.ChainRefR\bchainRef\"\x9a\x01\n" +
+	"\tchain_ref\x18\b \x01(\v2\x0f.proto.ChainRefR\bchainRef\x12!\n" +
+	"\foutbound_tag\x18\t \x01(\tR\voutboundTag\"\x9a\x01\n" +
 	"\x13SetInboundGroupsReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
 	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x12\n" +
@@ -6463,12 +6496,13 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0eListInboundRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x12.\n" +
-	"\binbounds\x18\x03 \x03(\v2\x12.proto.InboundInfoR\binbounds\"\x9b\x01\n" +
+	"\binbounds\x18\x03 \x03(\v2\x12.proto.InboundInfoR\binbounds\"\xc4\x01\n" +
 	"\x16DeleteInboundByNameReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
 	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x14\n" +
-	"\x05force\x18\x04 \x01(\bR\x05force\"]\n" +
+	"\x05force\x18\x04 \x01(\bR\x05force\x12'\n" +
+	"\x0fdelete_outbound\x18\x05 \x01(\bR\x0edeleteOutbound\"]\n" +
 	"\x0eUpdateProxyReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x10\n" +
 	"\x03tag\x18\x02 \x01(\tR\x03tag\"6\n" +
@@ -6496,7 +6530,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x06domain\x18\x02 \x01(\tR\x06domain\"8\n" +
 	"\x10ObtainNewCertRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
-	"\x03msg\x18\x02 \x01(\tR\x03msg\"\xbc\x06\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\"\xdf\x06\n" +
 	"\x11FastAddInboundReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12B\n" +
 	"\x12inboundBuilderType\x18\x02 \x01(\x0e2\x12.proto.BuilderTypeR\x12inboundBuilderType\x12@\n" +
@@ -6517,13 +6551,15 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\tchain_uri\x18\x10 \x01(\tR\bchainUri\x12\x16\n" +
 	"\x06groups\x18\x11 \x03(\tR\x06groups\x12\x16\n" +
 	"\x06remark\x18\x12 \x01(\tR\x06remark\x12,\n" +
-	"\tchain_ref\x18\x13 \x01(\v2\x0f.proto.ChainRefR\bchainRef\x1a>\n" +
+	"\tchain_ref\x18\x13 \x01(\v2\x0f.proto.ChainRefR\bchainRef\x12!\n" +
+	"\foutbound_tag\x18\x14 \x01(\tR\voutboundTag\x1a>\n" +
 	"\x10ExtraParamsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"9\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\\\n" +
 	"\x11FastAddInboundRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
-	"\x03msg\x18\x02 \x01(\tR\x03msg\"\x9e\x01\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\x12!\n" +
+	"\foutbound_tag\x18\x03 \x01(\tR\voutboundTag\"\x9e\x01\n" +
 	"\x0fTransferCertReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x16\n" +
 	"\x06domain\x18\x02 \x01(\tR\x06domain\x12\x1b\n" +

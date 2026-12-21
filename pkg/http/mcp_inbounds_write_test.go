@@ -346,9 +346,7 @@ func TestInboundDeleteByNameEndpoint_HTTP(t *testing.T) {
 			t.Fatalf("unexpected RPC DeleteInboundByNameReq: %+v", got)
 		}
 
-		wantHelp := `DELETE /api/inbounds
-	按 container 类型 + name 删除 inbound
-	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "force": false}`
+		wantHelp := inboundDeleteByNameHelp
 		if (&InboundDeleteByNameHandler{}).help() != wantHelp {
 			t.Fatalf("legacy InboundDeleteByNameHandler.help() drifted")
 		}
@@ -766,7 +764,7 @@ func TestMCP_InboundsWriteEndpoints(t *testing.T) {
 
 		// delete_inbound schema
 		delSchema := parseToolSchema(t, byName["delete_inbound"])
-		for _, field := range []string{"target", "container", "name", "force"} {
+		for _, field := range []string{"target", "container", "name", "force", "delete_outbound"} {
 			if p, ok := delSchema.Properties[field]; !ok || p.Description == "" {
 				t.Errorf("delete_inbound schema missing property or description for %q", field)
 			}
@@ -790,7 +788,7 @@ func TestMCP_InboundsWriteEndpoints(t *testing.T) {
 			"obfs", "obfs_password", "up", "down", "masquerade", "ignore_client_bandwidth",
 			"congestion_controller", "udp_relay_mode", "zero_rtt_handshake", "heartbeat_interval", "disable_sni",
 			"padding_scheme", "idle_session_check_interval_seconds", "idle_session_timeout_seconds", "min_idle_session",
-			"inbound_type", "chain_uri", "chain_target", "groups", "remark",
+			"inbound_type", "chain_uri", "chain_target", "outbound_tag", "groups", "remark",
 		}
 		if len(fastSchema.Properties) != len(expectedFastFields) {
 			t.Fatalf("fast_add_inbound property count=%d, want %d", len(fastSchema.Properties), len(expectedFastFields))

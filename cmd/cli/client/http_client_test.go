@@ -725,8 +725,8 @@ func TestChainRelayHTTPClientPayloads(t *testing.T) {
 		t.Fatalf("unexpected chain_target payload: %+v, want %+v", lastBody["chain_target"], wantTarget)
 	}
 
-	// DeleteInboundByName omits force when false and sets force=true when true.
-	if _, err := DeleteInboundByName(srv.URL, "tok", "exit-b", "snell", "snell-direct", false); err != nil {
+	// DeleteInboundByName omits force and delete_outbound when false and sets them when true.
+	if _, err := DeleteInboundByName(srv.URL, "tok", "exit-b", "snell", "snell-direct", false, false); err != nil {
 		t.Fatalf("DeleteInboundByName force=false: %v", err)
 	}
 	if lastMethod != http.MethodDelete || lastPath != "/api/inbounds" {
@@ -735,12 +735,36 @@ func TestChainRelayHTTPClientPayloads(t *testing.T) {
 	if _, exists := lastBody["force"]; exists {
 		t.Fatalf("expected force omitted when false, got %+v", lastBody)
 	}
-
-	if _, err := DeleteInboundByName(srv.URL, "tok", "exit-b", "snell", "snell-direct", true); err != nil {
-		t.Fatalf("DeleteInboundByName force=true: %v", err)
+	if _, exists := lastBody["delete_outbound"]; exists {
+		t.Fatalf("expected delete_outbound omitted when false, got %+v", lastBody)
 	}
-	if lastBody["force"] != true || lastBody["container"] != "snell" || lastBody["name"] != "snell-direct" {
-		t.Fatalf("expected force=true in DeleteInboundByName body, got %+v", lastBody)
+
+	if _, err := DeleteInboundByName(srv.URL, "tok", "exit-b", "snell", "snell-direct", true, true); err != nil {
+		t.Fatalf("DeleteInboundByName force=true delete_outbound=true: %v", err)
+	}
+	if lastBody["force"] != true || lastBody["delete_outbound"] != true || lastBody["container"] != "snell" || lastBody["name"] != "snell-direct" {
+		t.Fatalf("expected force=true and delete_outbound=true in DeleteInboundByName body, got %+v", lastBody)
+	}
+
+	// FastAddInbound sends outbound_tag when set and omits when empty.
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{
+		Target:      "entry-a",
+		Protocol:    "vless",
+		OutboundTag: "hk-exit",
+	}); err != nil {
+		t.Fatalf("FastAddInbound outbound_tag: %v", err)
+	}
+	if lastBody["outbound_tag"] != "hk-exit" {
+		t.Fatalf("expected outbound_tag=hk-exit, got %+v", lastBody)
+	}
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{
+		Target:   "entry-a",
+		Protocol: "vless",
+	}); err != nil {
+		t.Fatalf("FastAddInbound direct: %v", err)
+	}
+	if _, exists := lastBody["outbound_tag"]; exists {
+		t.Fatalf("expected outbound_tag omitted when empty, got %+v", lastBody)
 	}
 }
 

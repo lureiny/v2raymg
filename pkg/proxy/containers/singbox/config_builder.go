@@ -45,6 +45,11 @@ func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, sta
 	sorted := append(([]*SingboxInbound)(nil), inbounds...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Tag() < sorted[j].Tag() })
 
+	outboundSet := make(map[string]struct{}, len(standaloneOutbounds))
+	for _, ob := range standaloneOutbounds {
+		outboundSet[ob.Tag] = struct{}{}
+	}
+
 	renderedInbounds := make([]map[string]any, 0, len(sorted))
 	outbounds := []map[string]any{
 		{
@@ -74,25 +79,36 @@ func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, sta
 		renderedInbounds = append(renderedInbounds, entries...)
 
 		if isChain {
-			rawURI := strings.TrimSpace(inb.GetChainOutboundURI())
-			if rawURI == "" {
-				return nil, fmt.Errorf("singbox: chain inbound %q has empty chain_outbound_uri", inb.Tag())
+			if obTag := strings.TrimSpace(inb.GetOutboundTag()); obTag != "" {
+				if _, ok := outboundSet[obTag]; !ok {
+					return nil, fmt.Errorf("singbox: chain inbound %q references missing outbound %q", inb.Tag(), obTag)
+				}
+				rules = append(rules, map[string]any{
+					"inbound":  routeInboundTags,
+					"action":   "route",
+					"outbound": chain.OutboundKernelTag(obTag),
+				})
+			} else {
+				rawURI := strings.TrimSpace(inb.GetChainOutboundURI())
+				if rawURI == "" {
+					return nil, fmt.Errorf("singbox: chain inbound %q has empty chain_outbound_uri", inb.Tag())
+				}
+				spec, err := chain.ParseURI(rawURI)
+				if err != nil {
+					return nil, fmt.Errorf("singbox: parse chain uri for %q: %w", inb.Tag(), err)
+				}
+				outTag := chainOutboundTag(inb.Tag())
+				renderedObs, err := chain.RenderSingboxOutbounds(outTag, spec)
+				if err != nil {
+					return nil, fmt.Errorf("singbox: render chain outbound for %q: %w", inb.Tag(), err)
+				}
+				outbounds = append(outbounds, renderedObs...)
+				rules = append(rules, map[string]any{
+					"inbound":  routeInboundTags,
+					"action":   "route",
+					"outbound": outTag,
+				})
 			}
-			spec, err := chain.ParseURI(rawURI)
-			if err != nil {
-				return nil, fmt.Errorf("singbox: parse chain uri for %q: %w", inb.Tag(), err)
-			}
-			outTag := chainOutboundTag(inb.Tag())
-			renderedObs, err := chain.RenderSingboxOutbounds(outTag, spec)
-			if err != nil {
-				return nil, fmt.Errorf("singbox: render chain outbound for %q: %w", inb.Tag(), err)
-			}
-			outbounds = append(outbounds, renderedObs...)
-			rules = append(rules, map[string]any{
-				"inbound":  routeInboundTags,
-				"action":   "route",
-				"outbound": outTag,
-			})
 		}
 	}
 

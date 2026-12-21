@@ -299,6 +299,13 @@ func TestOutboundHTTP_ValidationAndStatusMapping(t *testing.T) {
 	}
 
 	mockA.deleteFn = func(context.Context, *proto.DeleteOutboundReq) (*proto.OutboundOpRsp, error) {
+		return &proto.OutboundOpRsp{Code: 602, Msg: "outbound xray:ob1 is still referenced by active inbound(s): chain-in; delete referencing inbound(s) first"}, nil
+	}
+	if code, resp := doJSON(http.MethodDelete, "/api/outbounds/ob1?container=xray", adminHdr, nil); code != http.StatusConflict || !strings.Contains(resp, "still referenced by") {
+		t.Errorf("delete code 602 mapping: got %d want 409 (body=%s)", code, resp)
+	}
+
+	mockA.deleteFn = func(context.Context, *proto.DeleteOutboundReq) (*proto.OutboundOpRsp, error) {
 		return &proto.OutboundOpRsp{Code: 601, Msg: "unsupported container"}, nil
 	}
 	if code, _ := doJSON(http.MethodDelete, "/api/outbounds/ob1?container=snell", adminHdr, nil); code != http.StatusBadRequest {

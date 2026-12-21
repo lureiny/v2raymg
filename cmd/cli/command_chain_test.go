@@ -123,7 +123,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 		"", "", "", "", "", false,
 		"", "", false, "", false,
 		"", 0, 0, 0,
-		"", "", "vip", "via exit-b",
+		"", "", "", "vip", "via exit-b",
 		"exit-b", "snell", "snell-direct", "relay.example.com",
 		"", "", "",
 	); err != nil {
@@ -145,7 +145,26 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 		t.Fatalf("unexpected chain_target: %+v, want %+v", capturedBody["chain_target"], wantTarget)
 	}
 
-	// 2. Reject mixing -chain_uri with -chain_node before making any HTTP call.
+	// 1b. fastAddInbound with -outbound_tag sends outbound_tag and leaves tag empty (server assigns).
+	if err := fastAddInbound(
+		"entry-a", "", "vless", "tcp", "", "xray", "reality",
+		"", "", "", false, 14444,
+		false, false, false,
+		"", "", "", "", "", "", false,
+		"", "", "", "", "", false,
+		"", "", false, "", false,
+		"", 0, 0, 0,
+		"", "", "hk-shared", "vip", "via shared",
+		"", "", "", "",
+		"", "", "",
+	); err != nil {
+		t.Fatalf("fastAddInbound with outbound_tag: %v", err)
+	}
+	if capturedBody["outbound_tag"] != "hk-shared" || capturedBody["tag"] != "" {
+		t.Fatalf("unexpected outbound_tag request body: %+v", capturedBody)
+	}
+
+	// 2. Reject mixing -chain_uri / -outbound_tag / -chain_node before making any HTTP call.
 	beforeCount := reqCount
 	err := fastAddInbound(
 		"entry-a", "", "vless", "tcp", "", "xray", "reality",
@@ -155,19 +174,49 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 		"", "", "", "", "", false,
 		"", "", false, "", false,
 		"", 0, 0, 0,
-		"chain", "socks5://1.2.3.4:1080", "", "",
+		"chain", "socks5://1.2.3.4:1080", "", "", "",
 		"exit-b", "snell", "snell-direct", "",
 		"", "", "",
 	)
 	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
 		t.Fatalf("expected mutually exclusive error when mixing chain_uri and chain_target flags, got %v", err)
 	}
+	err = fastAddInbound(
+		"entry-a", "", "vless", "tcp", "", "xray", "reality",
+		"", "", "", false, 14443,
+		false, false, false,
+		"", "", "", "", "", "", false,
+		"", "", "", "", "", false,
+		"", "", false, "", false,
+		"", 0, 0, 0,
+		"chain", "socks5://1.2.3.4:1080", "hk-shared", "", "",
+		"", "", "", "",
+		"", "", "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected mutually exclusive error when mixing chain_uri and outbound_tag flags, got %v", err)
+	}
+	err = fastAddInbound(
+		"entry-a", "", "vless", "tcp", "", "xray", "reality",
+		"", "", "", false, 14443,
+		false, false, false,
+		"", "", "", "", "", "", false,
+		"", "", "", "", "", false,
+		"", "", false, "", false,
+		"", 0, 0, 0,
+		"", "", "hk-shared", "", "",
+		"exit-b", "snell", "snell-direct", "",
+		"", "", "",
+	)
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected mutually exclusive error when mixing outbound_tag and chain_target flags, got %v", err)
+	}
 	if reqCount != beforeCount {
 		t.Fatalf("expected client-side rejection without HTTP request, got reqCount %d -> %d", beforeCount, reqCount)
 	}
 
 	// 3. InitPromptAndRegister validates suggest-to-param arity for FastAddInbound & DeleteInboundByName,
-	// and DeleteInboundByName -force=true sends force=true.
+	// and DeleteInboundByName -force=true -delete_outbound=true sends both flags.
 	// Use a temp cwd so go-prompt does not leave .prompt.history in the repository.
 	t.Chdir(t.TempDir())
 	p := InitPromptAndRegister()
@@ -180,6 +229,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 			containerSuggest,
 			tagSuggest,
 			forceSuggest,
+			deleteOutboundSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 		prompt.WithCallback(func(res []reflect.Value) {
@@ -193,14 +243,14 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 	if err := delH.CheckAndInitHandler(); err != nil {
 		t.Fatalf("DeleteInboundByName CheckAndInitHandler: %v", err)
 	}
-	if err := delH.Run("DeleteInboundByName -target exit-b -container snell -tag snell-direct -force=true"); err != nil {
+	if err := delH.Run("DeleteInboundByName -target exit-b -container snell -tag snell-direct -force=true -delete_outbound=true"); err != nil {
 		t.Fatalf("DeleteInboundByName Run failed: %v", err)
 	}
 	if callbackErr != nil {
 		t.Fatalf("unexpected DeleteInboundByName callback err: %v", callbackErr)
 	}
-	if capturedMethod != http.MethodDelete || capturedPath != "/api/inbounds" || capturedBody["force"] != true || capturedBody["name"] != "snell-direct" {
-		t.Fatalf("unexpected DeleteInboundByName -force=true request: %s %s %+v", capturedMethod, capturedPath, capturedBody)
+	if capturedMethod != http.MethodDelete || capturedPath != "/api/inbounds" || capturedBody["force"] != true || capturedBody["delete_outbound"] != true || capturedBody["name"] != "snell-direct" {
+		t.Fatalf("unexpected DeleteInboundByName -force=true -delete_outbound=true request: %s %s %+v", capturedMethod, capturedPath, capturedBody)
 	}
 
 	// 4. GetSuggest autocomplete for -chain_node, -chain_container, and -chain_inbound.
@@ -233,19 +283,7 @@ func TestCLI_ChainRelayCommandsAndSuggests(t *testing.T) {
 	})
 
 	fastH := prompt.NewHandlerInfo("FastAddInbound", fastAddInbound,
-		prompt.WithSuggests([]prompt.Suggest{
-			targetSuggest, tagSuggest, protocolSuggest, streamSuggest, domainSuggest,
-			containerSuggest, securitySuggest, realityTargetSuggest, realityServerNamesSuggest, realityShortIDsSuggest,
-			isXtlsSuggest, portSuggest,
-			skipCertVerifySuggest, selfSignedSuggest, sniffingEnabledSuggest,
-			pluginSuggest, pluginModeSuggest, pluginHostSuggest, pluginPathSuggest, pluginPasswordSuggest, pluginVersionSuggest, pluginTLSSuggest,
-			obfsSuggest, obfsPasswordSuggest, upSuggest, downSuggest, masqueradeSuggest, ignoreClientBandwidthSuggest,
-			congestionControllerSuggest, udpRelayModeSuggest, zeroRTTHandshakeSuggest, heartbeatIntervalSuggest, disableSNISuggest,
-			paddingSchemeSuggest, idleSessionCheckIntervalSecondsSuggest, idleSessionTimeoutSecondsSuggest, minIdleSessionSuggest,
-			inboundTypeSuggest, chainURISuggest, inboundGroupsSuggest, remarkSuggest,
-			chainNodeSuggest, chainContainerSuggest, chainInboundSuggest, chainHostOverrideSuggest,
-			certFileSuggest, keyFileSuggest, extraParamsSuggest,
-		}),
+		prompt.WithSuggests(fastAddInboundSuggests),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 	if err := fastH.CheckAndInitHandler(); err != nil {

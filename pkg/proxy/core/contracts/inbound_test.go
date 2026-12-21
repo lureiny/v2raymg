@@ -173,6 +173,7 @@ func TestChainRef_CloneIsEmptyAndJSON(t *testing.T) {
 
 	meta := contracts.InboundMeta{
 		InboundType: contracts.InboundTypeChain,
+		OutboundTag: "chain-hk",
 		ChainRef:    orig,
 	}
 	raw, err := json.Marshal(meta)
@@ -185,5 +186,8 @@ func TestChainRef_CloneIsEmptyAndJSON(t *testing.T) {
 	}
 	if !reflect.DeepEqual(decoded.ChainRef, orig) {
 		t.Errorf("JSON round-trip ChainRef = %+v, want %+v", decoded.ChainRef, orig)
+	}
+	if decoded.OutboundTag != "chain-hk" {
+		t.Errorf("JSON round-trip OutboundTag = %q, want chain-hk", decoded.OutboundTag)
 	}
 }

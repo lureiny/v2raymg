@@ -377,14 +377,24 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 		t.Fatalf("FastAddInbound chain-sh: %v", err)
 	}
 
-	// Verify InboundStore record persisted all 4 fields explicitly.
+	// Verify InboundStore record unified onto outbound_tag and cleared URI/ChainRef.
 	rec, err := sm.InboundStore().Get("chain-sh")
 	if err != nil || rec == nil {
 		t.Fatalf("InboundStore.Get(chain-sh) = (%+v, %v)", rec, err)
 	}
-	if rec.InboundType != "chain" || rec.ChainOutboundURI != "socks5://u:p@sh.example.com:1080#SH" ||
+	if rec.InboundType != "chain" || rec.OutboundTag != "chain-sh" ||
+		rec.ChainOutboundURI != "" || rec.ChainRefJSON != "" ||
 		rec.Remark != "Shanghai-Home" || !reflect.DeepEqual(rec.Groups, []string{"home-sh", "vip"}) {
-		t.Errorf("persisted record mismatch: %+v", rec)
+		t.Errorf("persisted inbound record mismatch: %+v", rec)
+	}
+	obRec, err := sm.OutboundStore().Get(string(contracts.ContainerMihomo), "chain-sh")
+	if err != nil || obRec == nil {
+		t.Fatalf("OutboundStore.Get(chain-sh) = (%+v, %v)", obRec, err)
+	}
+	if obRec.URI != "socks5://u:p@sh.example.com:1080#SH" ||
+		obRec.Remark != "Shanghai-Home" ||
+		obRec.ManagedBy != contracts.OutboundManagedByChainInbound {
+		t.Errorf("persisted outbound record mismatch: %+v", obRec)
 	}
 
 	// Also seed a legacy direct record with empty InboundType directly in DB.
@@ -431,6 +441,7 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 		t.Fatal("chain-sh missing after restore")
 	}
 	if chainMeta.InboundType != contracts.InboundTypeChain ||
+		chainMeta.OutboundTag != "chain-sh" ||
 		chainMeta.ChainOutboundURI != "socks5://u:p@sh.example.com:1080#SH" ||
 		chainMeta.Remark != "Shanghai-Home" ||
 		!reflect.DeepEqual(chainMeta.Groups, []string{"home-sh", "vip"}) {
@@ -457,11 +468,11 @@ func TestPersistAndRestore_ChainMetadataAndEmptyInboundTypeDefault(t *testing.T)
 		t.Errorf("mode/ipv6 = %v/%v, want rule/true", parsed["mode"], parsed["ipv6"])
 	}
 	proxies, _ := parsed["proxies"].([]any)
-	if len(proxies) != 1 || proxies[0].(map[string]any)["name"] != "__chain_out__:chain-sh" {
+	if len(proxies) != 1 || proxies[0].(map[string]any)["name"] != "__out__:chain-sh" {
 		t.Errorf("restored proxies = %#v", proxies)
 	}
 	rules, _ := parsed["rules"].([]any)
-	wantRules := []any{"IN-NAME,chain-sh,__chain_out__:chain-sh", "MATCH,DIRECT"}
+	wantRules := []any{"IN-NAME,chain-sh,__out__:chain-sh", "MATCH,DIRECT"}
 	if !reflect.DeepEqual(rules, wantRules) {
 		t.Errorf("restored rules = %#v, want %#v", rules, wantRules)
 	}

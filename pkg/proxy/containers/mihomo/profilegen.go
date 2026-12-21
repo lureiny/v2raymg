@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/params/protocolparams"
 )
@@ -91,7 +92,11 @@ func BuildListener(inb *MihomoInbound) (map[string]any, error) {
 		if inb.ListenAddr() != "127.0.0.1" {
 			return nil, fmt.Errorf("mihomo: chain inbound %q must listen on 127.0.0.1, got %q", inb.Tag(), inb.ListenAddr())
 		}
-		m["proxy"] = chainProxyName(inb.Tag())
+		if obTag := strings.TrimSpace(inb.GetOutboundTag()); obTag != "" {
+			m["proxy"] = chain.OutboundKernelTag(obTag)
+		} else {
+			m["proxy"] = chainProxyName(inb.Tag())
+		}
 	}
 
 	return m, nil

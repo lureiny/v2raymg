@@ -6,6 +6,13 @@ import (
 	"strings"
 )
 
+const (
+	// OutboundManagedByStandalone marks a user-managed standalone outbound.
+	OutboundManagedByStandalone = ""
+	// OutboundManagedByChainInbound marks an outbound owned and lifecycle-bound to a chain inbound.
+	OutboundManagedByChainInbound = "chain_inbound"
+)
+
 var (
 	// ErrOutboundExists is returned when adding an outbound whose tag already exists.
 	ErrOutboundExists = errors.New("outbound already exists")
@@ -58,4 +65,36 @@ func ValidateOutboundTag(tag string) error {
 		return fmt.Errorf("outbound tag %q is reserved", tag)
 	}
 	return nil
+}
+
+// DeriveChainOutboundTag derives a valid, collision-free outbound tag for a chain inbound.
+// If inboundTag already starts with "chain-", it is kept as the base; otherwise "chain-" is prepended.
+// The base is truncated to 64 characters and falls back to "chain-ob" if it fails ValidateOutboundTag.
+// When exists reports a collision, numeric suffixes (-2, -3, ...) are appended while preserving the 64-character limit.
+func DeriveChainOutboundTag(inboundTag string, exists func(string) bool) string {
+	trimmed := strings.TrimSpace(inboundTag)
+	base := trimmed
+	if !strings.HasPrefix(base, "chain-") {
+		base = "chain-" + base
+	}
+	if len(base) > 64 {
+		base = base[:64]
+	}
+	if ValidateOutboundTag(base) != nil {
+		base = "chain-ob"
+	}
+	if exists == nil || !exists(base) {
+		return base
+	}
+	for n := 2; ; n++ {
+		suffix := fmt.Sprintf("-%d", n)
+		prefix := base
+		if len(prefix)+len(suffix) > 64 {
+			prefix = prefix[:64-len(suffix)]
+		}
+		cand := prefix + suffix
+		if !exists(cand) {
+			return cand
+		}
+	}
 }

@@ -19,14 +19,15 @@ import (
 
 const fastAddInboundHelp = `POST /api/inbound/fast
 	快速添加指定配置的inbound
-	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "chain_target":{"node":"","container":"","inbound":"","host_override":""}, "groups":[], "remark":"", ...}
+	body: {"target":"", "tag":"", "protocol":"vless", "transport":"tcp", "domain":"", "security":"tls", "port":0, "inbound_type":"direct", "chain_uri":"", "chain_target":{"node":"","container":"","inbound":"","host_override":""}, "outbound_tag":"", "groups":[], "remark":"", ...}
 	protocol: vless, vmess, trojan, shadowsocks, hysteria2, tuic, anytls (hysteria2/tuic/anytls 仅 container=mihomo 或 singbox)
 	transport: tcp, ws, h2(http), grpc, httpupgrade, xhttp, splithttp (也可用 stream 字段, 向后兼容)
 	security: tls(默认), reality
 	domain: 证书域名 (tls 时使用); 为空则自签
 	inbound_type: direct(默认) 或 chain (仅 127.0.0.1 本地链式代理入口; container 需支持 chain outbound)
-	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, snell://, vless://, trojan://); direct 时禁止填写, 与 chain_target 互斥
-	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|singbox|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定, 与 chain_uri 互斥, 禁止自环与链式嵌套
+	chain_uri: inbound_type="chain" 时的上游出站 URI (如 socks5://, ss://, snell://, vless://, trojan://); direct 时禁止填写, 与 chain_target、outbound_tag 互斥 (新建时自动在统一 outbound 池创建 managed_by="chain_inbound" 出站并返回 outbound_tag)
+	chain_target: 集群内节点直连入站联动下游 {"node":"<出口节点名或node_id>","container":"xray|mihomo|singbox|snell|hysteria","inbound":"<出口直连inbound tag>","host_override":""}; 自动在出口节点分配隔离 relay 并绑定到统一 outbound (返回 outbound_tag), 与 chain_uri、outbound_tag 互斥, 禁止自环与链式嵌套
+	outbound_tag: 绑定目标容器内已有的命名出站 (支持多个 chain inbound 复用同一 outbound); direct 时禁止填写, 与 chain_uri、chain_target 互斥
 	groups: 允许访问的用户分组数组 (必须与 user.group 匹配；非空时覆盖节点 groups，空数组表示继承节点 group 限制，集群模式下空节点 groups 为 Fail-Closed)
 	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment 或出口节点-入站名)
 	reality_target, reality_server_names, reality_short_ids: Reality 参数
@@ -117,8 +118,9 @@ type FastAddInboundReq struct {
 	MinIdleSession                  int    `json:"min_idle_session,omitempty" jsonschema:"AnyTLS client-only minimum idle session count (0 uses runtime default)"`
 	// Chain proxy & inbound group access isolation fields.
 	InboundType string           `json:"inbound_type,omitempty" jsonschema:"Inbound exposure mode: 'direct' (default) or 'chain' (loopback-only local relay bound to 127.0.0.1)"`
-	ChainURI    string           `json:"chain_uri,omitempty" jsonschema:"Upstream proxy URI for 'chain' inbounds (mutually exclusive with chain_target; forbidden when 'direct')"`
-	ChainTarget *ChainTargetSpec `json:"chain_target,omitempty" jsonschema:"Cluster-internal exit node inbound target for 'chain' inbounds; automatically provisions a relay on the exit node (mutually exclusive with chain_uri; forbidden when 'direct')"`
+	ChainURI    string           `json:"chain_uri,omitempty" jsonschema:"Upstream proxy URI for 'chain' inbounds; auto-creates a managed outbound in the unified outbound pool (mutually exclusive with chain_target and outbound_tag; forbidden when 'direct')"`
+	ChainTarget *ChainTargetSpec `json:"chain_target,omitempty" jsonschema:"Cluster-internal exit node inbound target for 'chain' inbounds; automatically provisions a relay on the exit node and binds a managed outbound (mutually exclusive with chain_uri and outbound_tag; forbidden when 'direct')"`
+	OutboundTag string           `json:"outbound_tag,omitempty" jsonschema:"Existing named outbound tag in the target container to bind to a 'chain' inbound (mutually exclusive with chain_uri and chain_target; forbidden when 'direct')"`
 	Groups      []string         `json:"groups,omitempty" jsonschema:"Allowed user groups matching user.group (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode)"`
 	Remark      string           `json:"remark,omitempty" jsonschema:"Optional human-readable remark (chain inbounds default to the URI fragment if omitted)"`
 }
@@ -184,21 +186,37 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 		Scope:          ScopeAdmin,
 		Help:           fastAddInboundHelp,
 		MCPName:        "fast_add_inbound",
-		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type/chain_uri or cluster-internal chain_target), and inbound groups options (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode). Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, singbox, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo' or 'singbox'; chain outbounds require a ChainCapable container such as 'xray', 'mihomo', or 'singbox'). Target defaults to the local node when omitted.",
+		MCPDescription: "Quickly create and add a proxy inbound on the target cluster node(s) using high-level protocol, transport, security, container, chain proxy (inbound_type with mutually exclusive chain_uri, chain_target, or existing outbound_tag), and inbound groups options (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode). Chain inbounds return outbound_tag when bound to the unified outbound pool. Supports protocols vless, vmess, trojan, ss/shadowsocks, hysteria2, tuic, and anytls across xray, mihomo, singbox, hysteria, and snell containers (hysteria2/tuic/anytls require container 'mihomo' or 'singbox'; chain outbounds require a ChainCapable container such as 'xray', 'mihomo', or 'singbox'). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    false,
 		Execute: func(ctx context.Context, caller Caller, req FastAddInboundReq) (map[string]any, error) {
 			rawType := strings.TrimSpace(req.InboundType)
 			chainURI := strings.TrimSpace(req.ChainURI)
 			hasChainTarget := req.ChainTarget != nil
-			if chainURI != "" && hasChainTarget {
-				return nil, NewEndpointErr(400, "chain_uri and chain_target are mutually exclusive")
+			outboundTag := strings.TrimSpace(req.OutboundTag)
+			chainSourceCount := 0
+			if chainURI != "" {
+				chainSourceCount++
+			}
+			if hasChainTarget {
+				chainSourceCount++
+			}
+			if outboundTag != "" {
+				chainSourceCount++
+			}
+			if chainSourceCount > 1 {
+				return nil, NewEndpointErr(400, "chain_uri, chain_target, and outbound_tag are mutually exclusive")
+			}
+			if outboundTag != "" {
+				if err := contracts.ValidateOutboundTag(outboundTag); err != nil {
+					return nil, NewEndpointErr(400, fmt.Sprintf("invalid outbound_tag: %v", err))
+				}
 			}
 			var (
 				inboundType contracts.InboundType
 				err         error
 			)
-			if rawType == "" && (chainURI != "" || hasChainTarget) {
+			if rawType == "" && (chainURI != "" || hasChainTarget || outboundTag != "") {
 				inboundType = contracts.InboundTypeChain
 			} else {
 				inboundType, err = contracts.NormalizeInboundType(rawType)
@@ -206,14 +224,17 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 					return nil, NewEndpointErr(400, err.Error())
 				}
 			}
-			if inboundType == contracts.InboundTypeChain && chainURI == "" && !hasChainTarget {
-				return nil, NewEndpointErr(400, "chain_uri or chain_target is required when inbound_type is 'chain'")
+			if inboundType == contracts.InboundTypeChain && chainURI == "" && !hasChainTarget && outboundTag == "" {
+				return nil, NewEndpointErr(400, "chain_uri, chain_target, or outbound_tag is required when inbound_type is 'chain'")
 			}
 			if inboundType == contracts.InboundTypeDirect && chainURI != "" {
 				return nil, NewEndpointErr(400, "chain_uri must not be specified when inbound_type is 'direct'")
 			}
 			if inboundType == contracts.InboundTypeDirect && hasChainTarget {
 				return nil, NewEndpointErr(400, "chain_target must not be specified when inbound_type is 'direct'")
+			}
+			if inboundType == contracts.InboundTypeDirect && outboundTag != "" {
+				return nil, NewEndpointErr(400, "outbound_tag must not be specified when inbound_type is 'direct'")
 			}
 
 			var (
@@ -428,7 +449,7 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 			if rpcClient == nil {
 				return nil, NewEndpointErr(500, "local node not initialized")
 			}
-			_, failedList, _ := rpcClient.ReqToMultiEndNodeServer(ctx, client.FastAddInboundType, &proto.FastAddInboundReq{
+			succList, failedList, _ := rpcClient.ReqToMultiEndNodeServer(ctx, client.FastAddInboundType, &proto.FastAddInboundReq{
 				InboundBuilderType: getBuilderType(req.Protocol),
 				StreamBuilderType:  getBuilderType(transport), // legacy field for backward compat
 				Transport:          transport,                 // new string field
@@ -444,15 +465,27 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 				ExtraParams:        extra,
 				InboundType:        string(inboundType),
 				ChainUri:           chainURI,
+				OutboundTag:        outboundTag,
 				Groups:             inboundGroups,
 				Remark:             strings.TrimSpace(req.Remark),
 			}, s.GetClusterToken())
 			if len(failedList) != 0 {
 				errMsg := client.SanitizeChainURIError(joinFailedList(failedList), chainURI)
 				log.Errorf("Err=%s|Target=%s", errMsg, req.Target)
+				if outboundTag != "" {
+					return nil, NewEndpointErr(classifyFastAddOutboundTagError(errMsg), errMsg)
+				}
 				return nil, NewEndpointErr(500, errMsg)
 			}
-			return map[string]any{"code": 0, "msg": "ok"}, nil
+			resp := map[string]any{"code": 0, "msg": "ok"}
+			if len(nodes) == 1 {
+				if rsp, ok := succList[nodes[0].GetName()].(*proto.FastAddInboundRsp); ok && rsp != nil {
+					if boundTag := strings.TrimSpace(rsp.GetOutboundTag()); boundTag != "" {
+						resp["outbound_tag"] = boundTag
+					}
+				}
+			}
+			return resp, nil
 		},
 	}
 }
@@ -619,18 +652,30 @@ func (s *HttpServer) executeFastAddWithChainTarget(
 			ExitInboundTag: chainRefProto.GetExitInboundTag(),
 			RelayID:        chainRefProto.GetRelayId(),
 		}
+		boundTag := ""
+		if addRsp, ok := addSucc[entryNode.GetName()].(*proto.FastAddInboundRsp); ok && addRsp != nil {
+			boundTag = strings.TrimSpace(addRsp.GetOutboundTag())
+		}
 		if len(nodes) == 1 {
-			return map[string]any{
+			out := map[string]any{
 				"code":      0,
 				"msg":       "ok",
 				"tag":       entryTag,
 				"chain_ref": chainRefOut,
-			}, nil
+			}
+			if boundTag != "" {
+				out["outbound_tag"] = boundTag
+			}
+			return out, nil
 		}
-		results[entryNode.GetName()] = map[string]any{
+		entryRes := map[string]any{
 			"tag":       entryTag,
 			"chain_ref": chainRefOut,
 		}
+		if boundTag != "" {
+			entryRes["outbound_tag"] = boundTag
+		}
+		results[entryNode.GetName()] = entryRes
 	}
 
 	if len(failedList) != 0 {
@@ -668,6 +713,25 @@ func generateChainTargetTag(protocol string) (string, error) {
 		protoPart = "vless"
 	}
 	return fmt.Sprintf("chain-%s-%s", protoPart, hex.EncodeToString(raw[:])), nil
+}
+
+func classifyFastAddOutboundTagError(errMsg string) int {
+	lower := strings.ToLower(errMsg)
+	switch {
+	case strings.Contains(lower, "outbound") && strings.Contains(lower, "not found"):
+		return http.StatusNotFound
+	case strings.Contains(lower, "does not support"),
+		strings.Contains(lower, "invalid outbound_tag"),
+		strings.Contains(lower, "invalid tag"),
+		strings.Contains(lower, "invalid groups"),
+		strings.Contains(lower, "forbids"),
+		strings.Contains(lower, "must not"),
+		strings.Contains(lower, "mutually exclusive"),
+		strings.Contains(lower, "must be 127.0.0.1"):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func classifyProvisionErrStatus(errMsg string) int {

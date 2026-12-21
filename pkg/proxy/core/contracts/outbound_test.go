@@ -173,3 +173,81 @@ func TestOutboundSentinelErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestOutboundManagedByConstants(t *testing.T) {
+	if contracts.OutboundManagedByStandalone != "" {
+		t.Errorf("OutboundManagedByStandalone = %q, want empty", contracts.OutboundManagedByStandalone)
+	}
+	if contracts.OutboundManagedByChainInbound != "chain_inbound" {
+		t.Errorf("OutboundManagedByChainInbound = %q, want chain_inbound", contracts.OutboundManagedByChainInbound)
+	}
+}
+
+func TestDeriveChainOutboundTag(t *testing.T) {
+	t.Run("normal tag adds chain prefix", func(t *testing.T) {
+		if got := contracts.DeriveChainOutboundTag("vless-hk", nil); got != "chain-vless-hk" {
+			t.Errorf("got %q, want chain-vless-hk", got)
+		}
+		if got := contracts.DeriveChainOutboundTag("  vless-hk  ", nil); got != "chain-vless-hk" {
+			t.Errorf("got %q, want chain-vless-hk", got)
+		}
+	})
+
+	t.Run("existing chain prefix preserved", func(t *testing.T) {
+		if got := contracts.DeriveChainOutboundTag("chain-hk", nil); got != "chain-hk" {
+			t.Errorf("got %q, want chain-hk", got)
+		}
+	})
+
+	t.Run("truncates over 64 chars", func(t *testing.T) {
+		longTag := strings.Repeat("a", 70)
+		got := contracts.DeriveChainOutboundTag(longTag, nil)
+		if len(got) != 64 {
+			t.Fatalf("len(got) = %d, want 64 (%q)", len(got), got)
+		}
+		if !strings.HasPrefix(got, "chain-") {
+			t.Errorf("got %q missing chain- prefix", got)
+		}
+		if err := contracts.ValidateOutboundTag(got); err != nil {
+			t.Errorf("derived tag invalid: %v", err)
+		}
+
+		longPrefixed := "chain-" + strings.Repeat("b", 80)
+		gotPrefixed := contracts.DeriveChainOutboundTag(longPrefixed, nil)
+		if len(gotPrefixed) != 64 || !strings.HasPrefix(gotPrefixed, "chain-") {
+			t.Fatalf("unexpected truncated prefixed tag: %q (len=%d)", gotPrefixed, len(gotPrefixed))
+		}
+	})
+
+	t.Run("collision resolution appends numeric suffix within 64 chars", func(t *testing.T) {
+		taken := map[string]bool{
+			"chain-hk":   true,
+			"chain-hk-2": true,
+		}
+		got := contracts.DeriveChainOutboundTag("hk", func(tag string) bool { return taken[tag] })
+		if got != "chain-hk-3" {
+			t.Errorf("got %q, want chain-hk-3", got)
+		}
+
+		longBase := "chain-" + strings.Repeat("z", 58) // len 64
+		takenLong := map[string]bool{
+			longBase:             true,
+			longBase[:62] + "-2": true,
+		}
+		gotLong := contracts.DeriveChainOutboundTag(longBase, func(tag string) bool { return takenLong[tag] })
+		wantLong := longBase[:62] + "-3"
+		if gotLong != wantLong || len(gotLong) != 64 {
+			t.Errorf("got %q (len=%d), want %q (len=64)", gotLong, len(gotLong), wantLong)
+		}
+	})
+
+	t.Run("invalid tag falls back to chain-ob", func(t *testing.T) {
+		if got := contracts.DeriveChainOutboundTag("bad:tag", nil); got != "chain-ob" {
+			t.Errorf("got %q, want chain-ob", got)
+		}
+		taken := map[string]bool{"chain-ob": true}
+		if got := contracts.DeriveChainOutboundTag("bad/tag", func(tag string) bool { return taken[tag] }); got != "chain-ob-2" {
+			t.Errorf("got %q, want chain-ob-2", got)
+		}
+	})
+}

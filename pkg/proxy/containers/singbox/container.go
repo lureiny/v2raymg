@@ -319,15 +319,29 @@ func (c *SingboxContainer) ValidateChainURI(rawURI string) error {
 	return nil
 }
 
-// GetInboundMeta returns chain and access-group metadata for tag.
+// GetInboundMeta returns chain and access-group metadata for tag. For chain
+// inbounds bound via OutboundTag, ChainOutboundURI and ChainRef are enriched
+// dynamically from the referenced outbound spec.
 func (c *SingboxContainer) GetInboundMeta(tag string) (contracts.InboundMeta, bool) {
 	c.inboundsMu.Lock()
 	inb, exists := c.inbounds[tag]
-	c.inboundsMu.Unlock()
 	if !exists {
+		c.inboundsMu.Unlock()
 		return contracts.InboundMeta{}, false
 	}
-	return inb.Meta(), true
+	meta := c.enrichInboundMetaLocked(inb.Meta())
+	c.inboundsMu.Unlock()
+	return meta, true
+}
+
+func (c *SingboxContainer) enrichInboundMetaLocked(meta contracts.InboundMeta) contracts.InboundMeta {
+	if meta.OutboundTag != "" {
+		if ob, ok := c.outbounds[meta.OutboundTag]; ok {
+			meta.ChainOutboundURI = ob.URI
+			meta.ChainRef = ob.ChainRef.Clone()
+		}
+	}
+	return meta
 }
 
 // SetInboundGroups updates an inbound's access groups in memory and InboundStore
@@ -502,7 +516,7 @@ func (c *SingboxContainer) FastAddInbound(tag string, params map[string]any) err
 		}
 	}()
 
-	meta, listen, listenAddr, err := c.parseFastAddMetadata(tag, params)
+	meta, chainURI, chainRef, listen, listenAddr, err := c.parseFastAddMetadata(tag, params)
 	if err != nil {
 		return err
 	}
@@ -532,7 +546,7 @@ func (c *SingboxContainer) FastAddInbound(tag string, params map[string]any) err
 		inb.SetUserManager(c.userMgr)
 	}
 
-	if err := c.addInboundLocked(tag, inb); err != nil {
+	if err := c.addInboundWithChainLocked(tag, inb, chainURI, chainRef); err != nil {
 		return err
 	}
 	committed = true
@@ -615,47 +629,57 @@ func isPathWithinDir(baseDir, target string) bool {
 	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func (c *SingboxContainer) parseFastAddMetadata(tag string, params map[string]any) (contracts.InboundMeta, string, string, error) {
+func (c *SingboxContainer) parseFastAddMetadata(tag string, params map[string]any) (contracts.InboundMeta, string, *contracts.ChainRef, string, string, error) {
 	rawType, err := optionalParamString(params, "inbound_type")
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", err
+		return contracts.InboundMeta{}, "", nil, "", "", err
 	}
 	chainURI, err := optionalParamString(params, "chain_uri")
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", err
+		return contracts.InboundMeta{}, "", nil, "", "", err
 	}
 	chainURI = strings.TrimSpace(chainURI)
 
+	outboundTag, err := optionalParamString(params, "outbound_tag")
+	if err != nil {
+		return contracts.InboundMeta{}, "", nil, "", "", err
+	}
+	outboundTag = strings.TrimSpace(outboundTag)
+
+	if chainURI != "" && outboundTag != "" {
+		return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: chain_uri and outbound_tag are mutually exclusive")
+	}
+
 	remark, err := optionalParamString(params, "remark")
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", err
+		return contracts.InboundMeta{}, "", nil, "", "", err
 	}
 	remark = strings.TrimSpace(remark)
 
 	listen, err := optionalParamString(params, "listen")
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", err
+		return contracts.InboundMeta{}, "", nil, "", "", err
 	}
 	listen = strings.TrimSpace(listen)
 
 	listenAddr, err := optionalParamString(params, "listen_addr")
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", err
+		return contracts.InboundMeta{}, "", nil, "", "", err
 	}
 	listenAddr = strings.TrimSpace(listenAddr)
 
 	rawGroups, err := parseGroupsParam(params["groups"])
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", err
+		return contracts.InboundMeta{}, "", nil, "", "", err
 	}
 	inboundGroups, err := contracts.NormalizeGroups(rawGroups)
 	if err != nil {
-		return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: %w", err)
+		return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: %w", err)
 	}
 
 	var inboundType contracts.InboundType
 	if strings.TrimSpace(rawType) == "" {
-		if chainURI != "" {
+		if chainURI != "" || outboundTag != "" {
 			inboundType = contracts.InboundTypeChain
 		} else {
 			inboundType = contracts.InboundTypeDirect
@@ -663,46 +687,51 @@ func (c *SingboxContainer) parseFastAddMetadata(tag string, params map[string]an
 	} else {
 		inboundType, err = contracts.NormalizeInboundType(rawType)
 		if err != nil {
-			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: %w", err)
+			return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: %w", err)
 		}
 	}
 
-	if inboundType == contracts.InboundTypeChain && chainURI == "" {
-		return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain_uri is required when inbound_type is %q", contracts.InboundTypeChain)
+	if inboundType == contracts.InboundTypeChain && chainURI == "" && outboundTag == "" {
+		return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: chain_uri or outbound_tag is required when inbound_type is %q", contracts.InboundTypeChain)
 	}
 	if inboundType == contracts.InboundTypeDirect && chainURI != "" {
-		return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain_uri must be empty when inbound_type is %q", contracts.InboundTypeDirect)
+		return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: chain_uri must be empty when inbound_type is %q", contracts.InboundTypeDirect)
+	}
+	if inboundType == contracts.InboundTypeDirect && outboundTag != "" {
+		return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: outbound_tag must be empty when inbound_type is %q", contracts.InboundTypeDirect)
 	}
 
+	var chainRef *contracts.ChainRef
 	if inboundType == contracts.InboundTypeChain {
 		if listen != "" && listen != "127.0.0.1" {
-			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got listen=%q)", tag, listen)
+			return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got listen=%q)", tag, listen)
 		}
 		if listenAddr != "" && listenAddr != "127.0.0.1" {
-			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got listen_addr=%q)", tag, listenAddr)
+			return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: chain inbound %q must listen on 127.0.0.1 (got listen_addr=%q)", tag, listenAddr)
 		}
-		if err := c.ValidateChainURI(chainURI); err != nil {
-			return contracts.InboundMeta{}, "", "", fmt.Errorf("singbox: validate chain_uri for %q: %w", tag, err)
-		}
-		if remark == "" {
-			if spec, parseErr := chain.ParseURI(chainURI); parseErr == nil {
-				remark = strings.TrimSpace(spec.Remark)
+		if outboundTag != "" {
+			if err := contracts.ValidateOutboundTag(outboundTag); err != nil {
+				return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: %w", err)
 			}
+		} else {
+			if err := c.ValidateChainURI(chainURI); err != nil {
+				return contracts.InboundMeta{}, "", nil, "", "", fmt.Errorf("singbox: validate chain_uri for %q: %w", tag, err)
+			}
+			if remark == "" {
+				if spec, parseErr := chain.ParseURI(chainURI); parseErr == nil {
+					remark = strings.TrimSpace(spec.Remark)
+				}
+			}
+			chainRef = extractChainRefParam(params)
 		}
-	}
-
-	chainRef := extractChainRefParam(params)
-	if inboundType != contracts.InboundTypeChain {
-		chainRef = nil
 	}
 
 	return contracts.InboundMeta{
-		InboundType:      inboundType,
-		Groups:           inboundGroups,
-		ChainOutboundURI: chainURI,
-		Remark:           remark,
-		ChainRef:         chainRef,
-	}, listen, listenAddr, nil
+		InboundType: inboundType,
+		Groups:      inboundGroups,
+		OutboundTag: outboundTag,
+		Remark:      remark,
+	}, chainURI, chainRef, listen, listenAddr, nil
 }
 
 func optionalParamString(params map[string]any, key string) (string, error) {
@@ -758,28 +787,111 @@ func (c *SingboxContainer) claimPortForParams(params map[string]any) (map[string
 }
 
 func (c *SingboxContainer) addInboundLocked(tag string, inb *SingboxInbound) error {
+	return c.addInboundWithChainLocked(tag, inb, "", nil)
+}
+
+func (c *SingboxContainer) addInboundWithChainLocked(tag string, inb *SingboxInbound, chainURI string, chainRef *contracts.ChainRef) error {
 	c.inboundsMu.Lock()
 	defer c.inboundsMu.Unlock()
 
+	if c.isClosed() {
+		return fmt.Errorf("singbox: container is closed")
+	}
 	if _, exists := c.inbounds[tag]; exists {
 		return fmt.Errorf("singbox: inbound %q already exists", tag)
 	}
 
-	prevSnapshot := c.snapshotInboundsLocked()
-	nextSnapshot := append(slices.Clone(prevSnapshot), inb)
+	prevInbounds := c.snapshotInboundsLocked()
+	nextInbounds := append(slices.Clone(prevInbounds), inb)
+	prevOutbounds := c.snapshotOutboundsLocked()
+	nextOutbounds := prevOutbounds
+
+	var newOb *contracts.OutboundSpec
+	meta := inb.Meta()
+	if meta.InboundType == contracts.InboundTypeChain {
+		if obTag := strings.TrimSpace(meta.OutboundTag); obTag != "" {
+			ob, ok := c.outbounds[obTag]
+			if !ok {
+				return fmt.Errorf("singbox: outbound %q: %w", obTag, contracts.ErrOutboundNotFound)
+			}
+			if strings.TrimSpace(meta.Remark) == "" {
+				meta.Remark = strings.TrimSpace(ob.Remark)
+				if meta.Remark == "" {
+					if spec, parseErr := chain.ParseURI(ob.URI); parseErr == nil {
+						meta.Remark = strings.TrimSpace(spec.Remark)
+					}
+				}
+			}
+			meta.OutboundTag = obTag
+			meta.ChainOutboundURI = ""
+			meta.ChainRef = nil
+			inb.SetMeta(meta)
+		} else if chainURI != "" {
+			obTag := contracts.DeriveChainOutboundTag(tag, func(cand string) bool {
+				_, ok := c.outbounds[cand]
+				return ok
+			})
+			now := time.Now().Unix()
+			ob := contracts.OutboundSpec{
+				Tag:           obTag,
+				ContainerType: contracts.ContainerSingbox,
+				URI:           chainURI,
+				Remark:        meta.Remark,
+				ChainRef:      chainRef.Clone(),
+				ManagedBy:     contracts.OutboundManagedByChainInbound,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			}
+			newOb = &ob
+			meta.OutboundTag = obTag
+			meta.ChainOutboundURI = ""
+			meta.ChainRef = nil
+			inb.SetMeta(meta)
+			nextOutbounds = append(slices.Clone(prevOutbounds), ob.Clone())
+		}
+	}
+
+	obStore := c.outboundStore()
+	if newOb != nil && obStore != nil {
+		if err := obStore.Save(outboundSpecToRecord(*newOb)); err != nil {
+			return fmt.Errorf("singbox: persist chain outbound %q: %w", newOb.Tag, err)
+		}
+	}
 
 	if err := c.persistInbound(inb); err != nil {
+		if newOb != nil && obStore != nil {
+			if obErr := obStore.Delete(string(contracts.ContainerSingbox), newOb.Tag); obErr != nil {
+				log.Errorf("singbox: rollback outbound delete for %q failed: %v", newOb.Tag, obErr)
+				return fmt.Errorf("singbox: persist inbound and rollback outbound: %w", errors.Join(err, obErr))
+			}
+		}
 		return fmt.Errorf("singbox: persist inbound: %w", err)
 	}
 
-	if err := c.applyConfigLocked(prevSnapshot, nextSnapshot); err != nil {
+	if err := c.applyConfigWithOutboundsLocked(prevInbounds, nextInbounds, nextOutbounds); err != nil {
+		rollbackErrs := make([]error, 0, 2)
 		if storeErr := c.deleteInboundRecord(tag); storeErr != nil {
 			log.Errorf("singbox: rollback store delete for %q failed: %v", tag, storeErr)
-			return fmt.Errorf("singbox: apply config and rollback: %w", errors.Join(err, storeErr))
+			rollbackErrs = append(rollbackErrs, storeErr)
+		}
+		if newOb != nil && obStore != nil {
+			if obErr := obStore.Delete(string(contracts.ContainerSingbox), newOb.Tag); obErr != nil {
+				log.Errorf("singbox: rollback outbound delete for %q failed: %v", newOb.Tag, obErr)
+				rollbackErrs = append(rollbackErrs, obErr)
+			}
+		}
+		if len(rollbackErrs) > 0 {
+			return fmt.Errorf("singbox: apply config and rollback: %w", errors.Join(append([]error{err}, rollbackErrs...)...))
 		}
 		return fmt.Errorf("singbox: apply config: %w", err)
 	}
 
+	if newOb != nil {
+		if c.outbounds == nil {
+			c.outbounds = make(map[string]contracts.OutboundSpec)
+		}
+		c.outbounds[newOb.Tag] = newOb.Clone()
+	}
 	c.inbounds[tag] = inb
 	return nil
 }
@@ -910,15 +1022,23 @@ func (c *SingboxContainer) persistInbound(inb *SingboxInbound) error {
 	if inboundType == "" {
 		inboundType = string(contracts.InboundTypeDirect)
 	}
+	outboundTag := strings.TrimSpace(meta.OutboundTag)
+	chainOutboundURI := meta.ChainOutboundURI
+	chainRefJSON := marshalChainRefJSON(meta.ChainRef)
+	if outboundTag != "" {
+		chainOutboundURI = ""
+		chainRefJSON = ""
+	}
 	rec := &store.InboundRecord{
 		Tag:              inb.Tag(),
 		ContainerType:    string(contracts.ContainerSingbox),
 		NativeJSON:       native,
 		InboundType:      inboundType,
 		Groups:           meta.Groups,
-		ChainOutboundURI: meta.ChainOutboundURI,
+		ChainOutboundURI: chainOutboundURI,
+		OutboundTag:      outboundTag,
 		Remark:           meta.Remark,
-		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
+		ChainRefJSON:     chainRefJSON,
 	}
 	return c.storeMgr.InboundStore().Save(rec)
 }
@@ -943,6 +1063,13 @@ type restoredInboundsState struct {
 // loadInboundsFromStoreLocked reads persisted singbox records into a fresh map without
 // mutating c.inbounds until the caller commits. Caller MUST hold c.inboundsMu.
 func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState, error) {
+	if _, err := c.storeMgr.MigrateLegacyChainInbounds(); err != nil {
+		return nil, fmt.Errorf("migrate legacy chain inbounds: %w", err)
+	}
+	nextOutbounds, err := c.loadOutboundsFromStoreLocked()
+	if err != nil {
+		return nil, err
+	}
 	records, err := c.storeMgr.InboundStore().Load()
 	if err != nil {
 		return nil, err
@@ -968,11 +1095,32 @@ func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState
 			log.Warnf("singbox: skip inbound record %q with invalid inbound_type %q: %v", rec.Tag, rec.InboundType, err)
 			continue
 		}
+		var obTag, chainURI string
+		var chainRef *contracts.ChainRef
 		if inboundType == contracts.InboundTypeChain {
-			if err := c.ValidateChainURI(rec.ChainOutboundURI); err != nil {
-				log.Warnf("singbox: skip chain inbound record %q with invalid chain_outbound_uri (%s): %v",
-					rec.Tag, chain.RedactURI(rec.ChainOutboundURI), err)
-				continue
+			obTag = strings.TrimSpace(rec.OutboundTag)
+			if obTag != "" {
+				if _, ok := nextOutbounds[obTag]; !ok {
+					log.Warnf("singbox: skip chain inbound record %q referencing missing outbound %q (fail-closed)",
+						rec.Tag, obTag)
+					continue
+				}
+				chainURI = ""
+				chainRef = nil
+			} else {
+				if err := c.ValidateChainURI(rec.ChainOutboundURI); err != nil {
+					log.Warnf("singbox: skip chain inbound record %q with invalid chain_outbound_uri (%s): %v",
+						rec.Tag, chain.RedactURI(rec.ChainOutboundURI), err)
+					continue
+				}
+				chainURI = rec.ChainOutboundURI
+				if strings.TrimSpace(rec.ChainRefJSON) != "" {
+					var refErr error
+					chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
+					if refErr != nil {
+						log.Warnf("singbox: invalid chain_ref_json for inbound %q, ignoring: %v", rec.Tag, refErr)
+					}
+				}
 			}
 			if inb.ListenAddr() != "127.0.0.1" {
 				inb.DefaultInbound.SetListenAddr("127.0.0.1")
@@ -986,18 +1134,11 @@ func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState
 			log.Warnf("singbox: skip inbound record %q with invalid groups: %v", rec.Tag, err)
 			continue
 		}
-		var chainRef *contracts.ChainRef
-		if inboundType == contracts.InboundTypeChain && strings.TrimSpace(rec.ChainRefJSON) != "" {
-			var refErr error
-			chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
-			if refErr != nil {
-				log.Warnf("singbox: invalid chain_ref_json for inbound %q, ignoring: %v", rec.Tag, refErr)
-			}
-		}
 		inb.SetMeta(contracts.InboundMeta{
 			InboundType:      inboundType,
 			Groups:           inboundGroups,
-			ChainOutboundURI: rec.ChainOutboundURI,
+			ChainOutboundURI: chainURI,
+			OutboundTag:      obTag,
 			Remark:           rec.Remark,
 			ChainRef:         chainRef,
 		})
@@ -1025,11 +1166,6 @@ func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState
 	snapshot := make([]*SingboxInbound, 0, len(nextInbounds))
 	for _, inb := range nextInbounds {
 		snapshot = append(snapshot, inb)
-	}
-
-	nextOutbounds, err := c.loadOutboundsFromStoreLocked()
-	if err != nil {
-		return nil, err
 	}
 
 	return &restoredInboundsState{

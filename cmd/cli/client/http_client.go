@@ -195,6 +195,7 @@ type FastAddInboundRequest struct {
 	InboundType string
 	ChainURI    string
 	ChainTarget *ChainTargetSpec
+	OutboundTag string
 	Groups      []string
 	Remark      string
 }
@@ -320,6 +321,9 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 	}
 	if req.ChainTarget != nil {
 		body["chain_target"] = req.ChainTarget
+	}
+	if req.OutboundTag != "" {
+		body["outbound_tag"] = req.OutboundTag
 	}
 	if len(req.Groups) > 0 {
 		body["groups"] = req.Groups
@@ -649,7 +653,7 @@ func ListInboundsStructured(host, token, target string) (map[string][]*proto.Inb
 	return result, nil
 }
 
-func DeleteInboundByName(host, token, target, container, name string, force bool) (string, error) {
+func DeleteInboundByName(host, token, target, container, name string, force, deleteOutbound bool) (string, error) {
 	result := ""
 	cb := func(resp *http.Response) error {
 		d, err := readBody(resp)
@@ -667,6 +671,9 @@ func DeleteInboundByName(host, token, target, container, name string, force bool
 	}
 	if force {
 		body["force"] = true
+	}
+	if deleteOutbound {
+		body["delete_outbound"] = true
 	}
 	err := DoDeleteRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err

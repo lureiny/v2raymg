@@ -1,6 +1,6 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-12-08 (v10 - 新增 Mode B `singbox` / `sing-box` 容器支持：7 协议入站、10 协议链式出站、`chain_target` 联动与动态容器启停)
+> 更新时间: 2026-12-21 (v11 - Stage 2 链式入站与统一 Outbound 池融合：Migration v23 `inbounds.outbound_tag`、启动幂等迁移、引用保护 `409 Conflict` 与 `delete_outbound` 显式级联删除)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
@@ -79,17 +79,17 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | POST | `/api/rotateInboundPort` | User | 指定 inbound 端口轮换 |
 | POST | `/api/rotateAllPorts` | User | 全部端口轮换 |
 | **Inbound 管理** |
-| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，含 `chain_ref`，支持按 `container`/`src_tag` 过滤） |
+| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，含 `outbound_tag`、`chain_ref`，支持按 `container`/`src_tag` 过滤） |
 | POST | `/api/inbound` | Admin | 添加 inbound（raw JSON） |
-| POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 `direct` / `chain` / 集群内 `chain_target`、`snell://` 出站与 inbound `groups`） |
-| GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、`groups`、`chain_ref` 与脱敏链式摘要） |
+| POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 `direct` / `chain` / 集群内 `chain_target` / 绑定已有 `outbound_tag` 与 inbound `groups`，链式创建返回 `outbound_tag`） |
+| GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、`groups`、`outbound_tag`、`chain_ref` 与脱敏链式摘要） |
 | PUT | `/api/inbounds/groups` | Admin | 动态更新 inbound 允许的用户组（`groups`），免重启生效 |
-| DELETE | `/api/inbounds` | Admin | 删除 inbound（按容器+名称；支持 `force`、`409 Conflict` 引用保护与上游级联吊销） |
+| DELETE | `/api/inbounds` | Admin | 删除 inbound（按容器+名称；支持 `force`、`delete_outbound`、`409 Conflict` 引用保护；默认保留绑定 outbound 及 relay） |
 | **Outbound 管理** |
-| GET | `/api/outbounds` | Admin | 列出所有独立 outbound（脱敏摘要，不含原始 `uri`） |
+| GET | `/api/outbounds` | Admin | 列出所有 outbound（脱敏摘要，不含原始 `uri`，含 `managed_by`） |
 | POST | `/api/outbounds` | Admin | 添加独立 outbound（支持外部 `uri` 或集群内 `chain_target`） |
-| PUT | `/api/outbounds/:tag` | Admin | 更新独立 outbound（支持外部 `uri` 或集群内 `chain_target`，自动级联吊销旧 relay） |
-| DELETE | `/api/outbounds/:tag` | Admin | 删除独立 outbound（关联 `chain_ref` 时级联吊销出口 relay） |
+| PUT | `/api/outbounds/:tag` | Admin | 更新 outbound（支持外部 `uri` 或集群内 `chain_target`，自动级联吊销旧 relay） |
+| DELETE | `/api/outbounds/:tag` | Admin | 删除 outbound（仍被活跃入站引用时返回 `409 Conflict`；否则删除并级联吊销出口 relay） |
 | **证书管理** |
 | GET | `/api/getCerts` | Admin | 列出证书 |
 | POST | `/api/cert` | Admin | 申请证书 |
@@ -599,9 +599,10 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `inbound_type` | string | `"direct"` 或 `"chain"` |
 | `groups` | []string | 允许使用该 inbound 的用户组（为空时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（为空时省略） |
-| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要 |
-| `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
-| `chain_ref` | object | 仅使用 `chain_target` 创建的集群内联动入站返回：`exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
+| `outbound_tag` | string | 仅绑定统一 outbound 池的 `chain` 入站返回；指向目标容器内 `outbounds` 表的出站 tag（`chain_protocol`/`chain_target`/`chain_ref` 由该出站实时丰富） |
+| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（统一从绑定 outbound 解析） |
+| `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址（统一从绑定 outbound 解析） |
+| `chain_ref` | object | 仅关联集群内 relay 的链式入站返回（所有权已迁移至对应 outbound）：`exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
 | `extensions` | object | 容器扩展参数深拷贝（已强制剥离 `chain_uri`/`chain_outbound_uri`） |
 | `native` | object | 容器原生 JSON 配置快照 |
 
@@ -644,6 +645,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
   "inbound_type": "direct",
   "chain_uri": "",
   "chain_target": null,
+  "outbound_tag": "",
   "groups": [],
   "remark": "",
   "flow": "",
@@ -687,11 +689,12 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 字段 | 类型 | 必填 | 说明 |
 |------|------|------|------|
-| `inbound_type` | string | 否 | `"direct"`（默认）或 `"chain"`（1:1 绑定上游代理出站的链式入口）。省略 `inbound_type` 但传入非空 `chain_uri` 或 `chain_target` 时自动归一为 `"chain"` |
-| `chain_uri` | string | 条件必填 | 上游代理 URI；`inbound_type="chain"` 时与 `chain_target` 二选一且互斥，`"direct"` 时禁止传入（违反均返回 `400`）。支持 `vless://`、`vmess://`、`trojan://`、`ss://`、`snell://`、`hysteria2://`/`hy2://`、`tuic://`、`anytls://`、`socks5://`、`http://`/`https://`（受目标容器能力约束） |
-| `chain_target` | object | 条件必填 | 集群内出口节点直连入站联动目标 `{ "node", "container", "inbound", "host_override?" }`（Option A 自动在出口节点分配隔离 relay 端口/凭据并绑定到入口节点）；与 `chain_uri` 互斥，禁止 `"all"`、禁止自环（入口与出口同一节点）、禁止链式嵌套（目标必须为 `direct` 入站） |
+| `inbound_type` | string | 否 | `"direct"`（默认）或 `"chain"`（绑定统一出站池的链式入口）。省略 `inbound_type` 但传入非空 `chain_uri`、`chain_target` 或 `outbound_tag` 时自动归一为 `"chain"` |
+| `chain_uri` | string | 条件必填 | 上游代理 URI（一键兼容模式）：`inbound_type="chain"` 时自动在统一 `outbounds` 表中创建 `managed_by="chain_inbound"` 的出站并返回 `outbound_tag`；与 `chain_target`、`outbound_tag` 三选一且互斥，`"direct"` 时禁止传入（违反均返回 `400`）。支持 `vless://`、`vmess://`、`trojan://`、`ss://`、`snell://`、`hysteria2://`/`hy2://`、`tuic://`、`anytls://`、`socks5://`、`http://`/`https://`（受目标容器能力约束） |
+| `chain_target` | object | 条件必填 | 集群内出口节点直连入站联动目标 `{ "node", "container", "inbound", "host_override?" }`（Option A 自动在出口节点分配隔离 relay，并在入口统一 `outbounds` 表创建 `managed_by="chain_inbound"` 出站绑定到新入站，返回 `outbound_tag` 与 `chain_ref`）；与 `chain_uri`、`outbound_tag` 互斥，禁止 `"all"`、禁止自环（入口与出口同一节点）、禁止链式嵌套（目标必须为 `direct` 入站） |
+| `outbound_tag` | string | 条件必填 | 目标容器内已存在的命名出站 tag（允许多个 `chain` 入站共享复用同一 outbound，包括独立出站与迁移后的托管出站）；与 `chain_uri`、`chain_target` 三选一且互斥，`"direct"` 时禁止传入；需匹配 `ValidateOutboundTag`，不存在返回 `404` |
 | `groups` | []string | 否 | 允许访问的用户分组数组（需匹配 `^[a-zA-Z0-9._-]{1,64}$`）。非空时覆盖 `node.groups`（仅要求 `user.group` 在该列表内即可访问）；为空（`[]`）时继承 `node.groups`（集群模式下空 `node.groups` 为 Fail-Closed） |
-| `remark` | string | 否 | 可选展示备注；`chain` 入站省略时自动取 `chain_uri` 的 `#fragment`（使用 `chain_target` 时默认为 `<exit_node>-<exit_inbound>`），仍为空时回退为 `tag` |
+| `remark` | string | 否 | 可选展示备注；`chain` 入站省略时自动取 `chain_uri` 的 `#fragment`（使用 `outbound_tag` 时取目标出站的 `remark`/URI fragment；使用 `chain_target` 时默认为 `<exit_node>-<exit_inbound>`），仍为空时回退为 `tag` |
 
 **`chain_target` 子字段说明（集群内节点联动下游）:**
 
@@ -702,7 +705,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `inbound` | string | **是** | 出口节点目标 `direct` 入站 tag（如 `xray`/`mihomo` 自建直连入站，或 Mode A 固定 tag `snell-default` / `hysteria-default`）；禁止指向 `chain` 入站（嵌套返回 `400`） |
 | `host_override` | string | 否 | 覆盖写入入口节点 `outbound_uri` 的出口连接主机/域名（例如反代/中转入口域名；省略时按出口节点 `proxy_host` → `s.Host` 顺序回退） |
 
-> **CLI 对应命令**：交互式 CLI 中可使用 `FastAddInbound ... -chain_node <node|id> -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]`（不可与 `-chain_uri` 混用；`-inbound_type` 与 `-stream` 默认留空由服务端按链式/协议自动识别，支持 `-self_signed` 或 `-cert_file <path> -key_file <path>` 及 `-extra_params '<compact-json>'`）。
+> **CLI 对应命令**：交互式 CLI 中可使用 `FastAddInbound ... -outbound_tag <tag>` 绑定已有出站，或 `-chain_node <node|id> -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]` 创建集群联动出站与入站（`-chain_uri`、`-outbound_tag` 与 `-chain_*` 互斥；`-inbound_type` 与 `-stream` 默认留空由服务端按链式/协议自动识别，支持 `-self_signed` 或 `-cert_file <path> -key_file <path>` 及 `-extra_params '<compact-json>'`）。
 
 **集群内联动创建示例（入口节点 `node-entry` `mihomo` → 出口节点 `node-exit` `xray` 直连入站）:**
 ```json
@@ -723,13 +726,22 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 ```
 
 **Response (200):**
-- 普通请求 / `chain_uri` 请求：`{"code": 0, "msg": "ok"}`
-- `chain_target` 单入口节点请求：
+- 普通 `direct` 请求：`{"code": 0, "msg": "ok"}`
+- `chain_uri`（一键兼容）或 `outbound_tag` 单节点请求（非空时返回实际绑定的 `outbound_tag`）：
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "outbound_tag": "chain-my-entry"
+}
+```
+- `chain_target` 单入口节点请求（同步返回自动创建并绑定的 `outbound_tag`）：
 ```json
 {
   "code": 0,
   "msg": "ok",
   "tag": "chain-vless-a1b2c3",
+  "outbound_tag": "chain-chain-vless-a1b2c3",
   "chain_ref": {
     "exit_node_id": "550e8400-e29b-41d4-a716-446655440000",
     "exit_node_name": "node-exit",
@@ -739,16 +751,17 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
   }
 }
 ```
-- `chain_target` 多入口节点请求：`{"code": 0, "msg": "ok", "results": {"<node>": {"tag": "...", "chain_ref": {...}}}}`
+- `chain_target` 多入口节点请求：`{"code": 0, "msg": "ok", "results": {"<node>": {"tag": "...", "outbound_tag": "...", "chain_ref": {...}}}}`
 - **Option A 凭据隔离与无污染**：出口节点容器内不新增任何用户或修改现有直连入站，`chain_relays` 专属 Forward 端口（内部用户名 `__relay:<relay_id>`）不进入 `users`、`/sub`、用户流量统计或 `/api/metrics`；`xray` / `mihomo` / `singbox` / `snell` 复用入站既有共享凭据，`hysteria`（Mode A）额外签发每条 relay 独立的 `auth_token`。`outbound_uri` 与 `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或错误消息中；若入口创建失败会同步执行 `RevokeChainRelay` 回滚（5s 超时保护）。出口容器禁用/重启用及节点进程重启会自动保留原 `bind_port` 恢复 relay。
 
 **Error（`POST /api/inbound/fast`）:**
-- `400`：参数不合法，含 `chain_uri` 与 `chain_target` 同时传入、`direct` 入站传 `chain_uri`/`chain_target`、`chain_target.node` 为空/`"all"`/重名歧义、自环、目标容器/入站不存在或 `disabled`、试图嵌套 `chain` 入站、不支持作为下游的协议（如 `xray` 下游仅支持 `vless`/`vmess`/`trojan`/`shadowsocks`/`socks5`/`http`），或非法 `tag`/`groups`
+- `400`：参数不合法，含 `chain_uri`/`chain_target`/`outbound_tag` 互斥冲突、`direct` 入站传 `chain_uri`/`chain_target`/`outbound_tag`、`outbound_tag` 格式非法或容器不支持、 `chain_target.node` 为空/`"all"`/重名歧义、自环、目标容器/入站不存在或 `disabled`、试图嵌套 `chain` 入站、不支持作为下游的协议（如 `xray` 下游仅支持 `vless`/`vmess`/`trojan`/`shadowsocks`/`socks5`/`http`），或非法 `tag`/`groups`
+- `404`：指定 `outbound_tag` 在目标容器中不存在
 - `502`：入口或出口节点未就绪/未注册集群（`"no available node"` / `"no available exit node"` / gRPC 传输超时或不可达）
 - `500`：入口节点创建失败（已触发出口 relay 自动回滚；错误信息经 `SanitizeChainURIError` 脱敏，含 SIP002 `ss://` 与 `vmess://` base64 解码密钥）
 
 **链式代理关键约束与安全策略:**
-- **1:1 不可变绑定**：仅允许在**新建 inbound** 时绑定 `inbound_type="chain"` 与 `chain_uri` / `chain_target`，不支持原地修改已有 inbound 的类型或后端 URI（如需更换上游，请先 `DELETE /api/inbounds` 再新建）。
+- **统一 Outbound 池与启动幂等迁移（Stage 2, Migration v23）**：所有 `chain` 入站统一通过 `inbounds.outbound_tag` 引用 `outbounds` 表记录，支持多个链式入站复用同一命名出站（含 `PUT /api/outbounds/:tag` 原地热更新上游并保持所有入站引用不变）；**`ChainRelay` 生命周期所有权已从入站迁至 outbound**。服务启动时会自动幂等迁移历史遗留链式入站：将其 `chain_outbound_uri` / `chain_ref_json` 转存为 `managed_by="chain_inbound"` 的 `outbounds` 记录，回填 `inbounds.outbound_tag` 并清空旧列（`chain_outbound_uri`、`chain_ref_json`）。
 - **容器能力矩阵**（可通过 `GET /api/containers` 的 `details[].supports_chain` 查询）：
   - `mihomo`（`supports_chain: true`）：支持 `vless`、`vmess`、`trojan`、`ss`、`snell`（v1..v5，`obfs`/`obfs-host`）、`hysteria2`/`hy2`、`tuic`、`anytls`、`socks5`、`http`/`https` 后端出站；入站同时支持 `vless`/`vmess`/`trojan`/`ss`/`hysteria2`/`tuic`/`anytls`。
   - `singbox`（`supports_chain: true`）：入站支持 `vless`/`vmess`/`trojan`/`ss`（plain 及原生 `shadow-tls` v1–v3 伴生入站）/`hysteria2`/`tuic`/`anytls`（传输支持 `tcp`/`ws`/`grpc`/`httpupgrade`/`h2`，不支持 `xhttp`/`splithttp`；所有 TLS 入站强制 `cert_file`+`key_file`，Reality 仅支持单个 `server_names`，拒绝 `reject_unknown_sni` 与 `reality_min_client_ver`）；链式出站支持 `vless`、`vmess`（拒绝非 `none` `header_type`）、`trojan`（不支持 `flow`）、`ss`（含 `shadow-tls` 伴生出站+`detour` 及内置 `obfs-local`/`v2ray-plugin`）、`hysteria2`/`hy2`（支持 `salamander`/`gecko` 混淆；`pinSHA256` 仅支持 32 字节 Base64 SPKI，拒绝 hex/证书哈希 pin）、`tuic`、`anytls`、`socks5`、`http`/`https`、`snell`（**仅支持 v4 含 `obfs_mode`/`obfs_host` 与 v6**；v1–v3 与 v5 需改用 `mihomo`）。详见 [singbox-container.md](singbox-container.md)。
@@ -1088,9 +1101,10 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `inbound_type` | string | `"direct"` 或 `"chain"` |
 | `groups` | []string | 允许访问的用户组（为空或未设置时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（非空时返回） |
-| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`snell`、`socks5`） |
-| `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址 |
-| `chain_ref` | object | 仅使用 `chain_target` 创建的集群内联动入站返回，包含 `exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
+| `outbound_tag` | string | 仅绑定统一 outbound 池的 `chain` 入站返回 |
+| `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`snell`、`socks5`，从绑定 outbound 实时解析） |
+| `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址（从绑定 outbound 实时解析） |
+| `chain_ref` | object | 仅关联集群内 relay 的链式入站返回（从绑定 outbound 实时解析），包含 `exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
 
 > **安全脱敏**：`GET /api/inbounds`（及对应 MCP 工具 `list_inbounds`）绝不返回包含密码、UUID、私钥等凭据的原始 `chain_uri`，仅返回脱敏后的 `chain_protocol` 与 `chain_target`。
 
@@ -1131,7 +1145,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 #### DELETE /api/inbounds - 删除 Inbound（按容器+名称）
 
-删除指定 inbound；若为 `inbound_type="chain"` 入站，会同步拆除关联的链式出站与专属路由规则；若关联了集群内 `chain_ref.relay_id`，会在本地删除完成后同步 best-effort 级联调用出口节点 `RevokeChainRelay` 吊销对应下游 relay（出口节点离线/不可达时仅记警告日志，不影响本地删除成功）。如需更换 `chain_uri`/`chain_target` 或在 `direct` / `chain` 间切换，需先调用本接口删除再通过 `POST /api/inbound/fast` 重建。
+删除指定 inbound；若为绑定了统一 `outbound_tag` 的 `chain` 入站，会仅拆除该入站自身与其路由规则：**默认（`delete_outbound: false`）保留关联 outbound 及其 `ChainRelay`（不级联吊销）**；显式传入 `delete_outbound: true` 时会先原子预检是否仍有其他活跃入站引用该 outbound（若有则返回 `409 Conflict`，且既不删除入站也不删除出站），仅在无其他引用时一并删除该 outbound 并在释放锁后同步 best-effort 级联吊销其 `ChainRelay`。对于尚未绑定 `outbound_tag` 的遗留 `chain_ref` 入站，仍保持删除时级联吊销旧行为。
 
 **Request:**
 ```json
@@ -1139,11 +1153,13 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
   "target": "节点名",
   "container": "xray|snell|hysteria|mihomo|singbox",
   "name": "inbound-tag",
-  "force": false
+  "force": false,
+  "delete_outbound": false
 }
 ```
 - `container` 和 `name` 必填（`container` 经 `NormalizeContainerType` 归一化，支持 `hysteria2` → `hysteria`、`sing-box` → `singbox`，**空串直接拒绝，绝不默认映射到 `xray`**）。
-- **下游引用冲突保护（409 Conflict）**：若目标入站正被活跃上游 `chain` 入站引用，默认（`force: false`）返回 `409`（RPC Code `602`）列出引用来源 `source_node:source_tag`；显式传入 `force: true` 可强制删除并吊销本节点关联的 chain relay 规则。
+- `delete_outbound`（可选，默认 `false`）：仅对绑定了 `outbound_tag` 的链式入站生效；为 `false` 时保留绑定 outbound 及其 exit relay；为 `true` 时在无其他活跃入站引用该 outbound 的前提下一并删除 outbound 并级联吊销 exit relay。
+- **下游引用冲突保护（409 Conflict）**：若目标出口入站正被活跃上游 `chain` 入站或 outbound 引用，默认（`force: false`）返回 `409`（RPC Code `602`）列出引用来源 `source_node:source_tag`（或 `source_node:outbound:<tag>`）；显式传入 `force: true` 可强制删除并吊销本节点关联的 chain relay 规则。若指定 `delete_outbound: true` 但目标入站绑定的 outbound 仍被其他活跃入站引用，同样原子返回 `409`（RPC Code `602`），入站与出站均不会被删除。
 - **Mode A 容器特殊语义（`snell` / `hysteria`）**：删除 `snell-default` / `hysteria-default` 不会停止容器进程，而是持久化 `inboundEnabled=false`（Fail-Closed）并拆除所有活跃用户的转发规则；该禁用状态跨进程重启及容器禁用/重新启用周期均保持 Fail-Closed，直至显式重建启用。
 
 **Response (200):**
@@ -1153,11 +1169,13 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 **Error & 语义说明:**
 - `400`：`"container is required"` / `"name is required"`
-- `409 Conflict`：目标直连入站正被活跃上游链式入站引用且未传 `force: true`（RPC Code `602`，示例：`"node: node-exit > err: inbound xray:direct-vless-exit is referenced by active chain inbound(s): node-entry:chain-vless-a1b2c3; delete upstream chain inbound(s) first or pass force=true"`）
+- `409 Conflict`：
+  1. 目标直连入站正被活跃上游链式入站/outbound 引用且未传 `force: true`（RPC Code `602`）；
+  2. 传入 `delete_outbound: true` 但绑定的 outbound 仍被其他活跃入站引用（RPC Code `602`，原子拒绝、不删除任何资源）。
 - `500`：目标容器或入站不存在等执行失败
 - `502`：`"no available node"`
-- 注：删除上游 `chain` 入站仅吊销下游对应 `ChainRelay`，**保持出口节点原有直连入站与直连用户继续可用**；出口节点暂时离线时仍返回 `200` 并记录警告日志（不阻断上游本地删除）。
-- **CLI 对应命令**：`DeleteInboundByName -target <node|all> -container <type> -tag <tag> [-force]`。
+- 注：删除上游 outbound（或带 `delete_outbound: true` 删除唯一引用的上游 `chain` 入站）仅吊销下游对应 `ChainRelay`，**保持出口节点原有直连入站与直连用户继续可用**；出口节点暂时离线时仍返回 `200` 并记录警告日志（不阻断上游本地删除）。
+- **CLI 对应命令**：`DeleteInboundByName -target <node|all> -container <type> -tag <tag> [-force] [-delete_outbound]`。
 
 ---
 
@@ -1181,7 +1199,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `target` | string | 脱敏后的 `host:port` 目标地址 |
 | `remark` | string | 可选展示备注 |
 | `chain_ref` | object | 可选；使用 `chain_target` 创建时返回 `{exit_node_id, exit_node_name, exit_container, exit_inbound_tag, relay_id}` |
-| `managed_by` | string | 可选；`""` 表示独立管理（`"chain_inbound"` 保留给后续阶段） |
+| `managed_by` | string | 可选；`""` 表示独立管理，`"chain_inbound"` 表示由链式入站创建/迁移的托管出站（同样支持通过 `/api/outbounds` 查看与更新；若仍被活跃入站引用则禁止删除） |
 | `created_at` | int64 | 创建时间（Unix 秒；`PUT` 更新时保留） |
 | `updated_at` | int64 | 最近更新时间（Unix 秒） |
 
@@ -1391,9 +1409,9 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 ---
 
-#### DELETE /api/outbounds/:tag - 删除独立 Outbound
+#### DELETE /api/outbounds/:tag - 删除 Outbound
 
-删除指定 `(container, tag)` 的 outbound；若关联了 `chain_ref.relay_id`，会在释放锁之后同步 best-effort 级联吊销出口节点上的对应 relay（出口节点暂时离线时仅记录警告，不阻断本地删除）。
+删除指定 `(container, tag)` 的 outbound。删除前会在 `inboundOpMu` + `WithContainer` 下同时校验实时容器元数据与 `InboundStore.ListByOutbound`；若仍被任何活跃入站引用则返回 `409 Conflict`（RPC Code `602`）列出引用入站 tag，拒绝删除（需先删除引用入站，或对唯一引用的链式入站传入 `delete_outbound: true`）。确认无引用并成功删除后，若该 outbound 关联了 `chain_ref.relay_id`，会在释放锁之后同步 best-effort 级联吊销出口节点上的对应 relay（出口节点暂时离线时仅记录警告，不阻断本地删除）。
 
 **Path:** `:tag` - outbound tag（需 `url.PathEscape(tag)`）
 
@@ -1430,6 +1448,7 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 **Error:**
 - `400`：缺少 `container`/`tag`、非法 `tag` 或容器不支持 `OutboundManager`
 - `404`：目标 `(container, tag)` 不存在（`ErrOutboundNotFound`）
+- `409`：目标 outbound 仍被一个或多个活跃入站引用（RPC Code `602`，需先删除引用入站）
 - `502`：`"no available node"`
 - `500`：全部目标节点删除失败或内部错误
 
@@ -2043,7 +2062,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | `401` | 未认证 | 未提供 Token、Token 无效或需 JWT 身份上下文 |
 | `403` | 权限不足 | 非 Admin 访问管理接口、密码错误 |
 | `404` | 资源不存在 | 证书、outbound 不存在、MCP 未启用（`/mcp`）等 |
-| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站引用的下游入站（未传 `force: true`），或添加已存在的 outbound `tag` |
+| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站/outbound 引用的出口入站（未传 `force: true`）、尝试删除仍被活跃入站引用的 outbound、带 `delete_outbound: true` 删除共享 outbound 的入站，或添加已存在的 outbound `tag` |
 | `500` | 服务端错误 | RPC 调用失败、内部处理出错 |
 | `502` | 节点不可用 | 目标节点无法连接或不存在 |
 

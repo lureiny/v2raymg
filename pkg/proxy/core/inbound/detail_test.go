@@ -1019,6 +1019,7 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 	meta := &contracts.InboundMeta{
 		InboundType:      contracts.InboundTypeChain,
 		ChainOutboundURI: "hy2://__relay_relay-uuid-99:super-secret-token@203.0.113.20:30001?sni=hk.example.com#HK",
+		OutboundTag:      "chain-with-ref-ob",
 		Remark:           "HK Relay",
 		ChainRef:         ref,
 	}
@@ -1028,6 +1029,9 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("BuildDetail: %v", err)
+	}
+	if d.OutboundTag != "chain-with-ref-ob" {
+		t.Errorf("Detail.OutboundTag = %q, want chain-with-ref-ob", d.OutboundTag)
 	}
 	if d.ChainRef == nil {
 		t.Fatal("expected Detail.ChainRef to be populated")
@@ -1055,6 +1059,9 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 	if err := json.Unmarshal([]byte(sanitized), &parsed); err != nil {
 		t.Fatalf("json.Unmarshal(sanitized): %v", err)
 	}
+	if parsed["outbound_tag"] != "chain-with-ref-ob" {
+		t.Errorf("outbound_tag missing or redacted after MCP sanitize: %#v", parsed["outbound_tag"])
+	}
 	gotRef, ok := parsed["chain_ref"].(map[string]any)
 	if !ok {
 		t.Fatalf("chain_ref missing or wrong type after MCP sanitize: %v", parsed["chain_ref"])
@@ -1072,7 +1079,7 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 		}
 	}
 
-	// Empty ChainRef or non-chain inbound must omit Detail.ChainRef.
+	// Empty ChainRef or non-chain inbound must omit Detail.ChainRef (and direct omits OutboundTag).
 	dEmptyRef, err := inbound.BuildDetail(contracts.ContainerMihomo, inb, &contracts.InboundMeta{
 		InboundType: contracts.InboundTypeChain,
 		ChainRef:    &contracts.ChainRef{},
@@ -1086,6 +1093,7 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 
 	dDirect, err := inbound.BuildDetail(contracts.ContainerXray, inb, &contracts.InboundMeta{
 		InboundType: contracts.InboundTypeDirect,
+		OutboundTag: "ignored-direct-ob",
 		ChainRef:    &contracts.ChainRef{ExitNodeID: "ignored", RelayID: "ignored"},
 	}, nil)
 	if err != nil {
@@ -1093,6 +1101,9 @@ func TestBuildDetail_And_SanitizeDetailJSONForMCP_ChainRef(t *testing.T) {
 	}
 	if dDirect.ChainRef != nil {
 		t.Errorf("expected nil ChainRef on direct inbound, got %+v", dDirect.ChainRef)
+	}
+	if dDirect.OutboundTag != "" {
+		t.Errorf("expected empty OutboundTag on direct inbound, got %q", dDirect.OutboundTag)
 	}
 }
 

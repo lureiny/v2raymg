@@ -69,6 +69,7 @@ type MihomoInbound struct {
 	inboundType      contracts.InboundType
 	groups           []string
 	chainOutboundURI string
+	outboundTag      string
 	remark           string
 	chainRef         *contracts.ChainRef
 }
@@ -269,6 +270,7 @@ func (i *MihomoInbound) Extra() map[string]any {
 		"security":     string(i.Security()),
 		"inbound_type": string(i.GetInboundType()),
 	}
+	setNonEmptyString(extra, "outbound_tag", i.GetOutboundTag())
 	if i.ProtocolParams == nil {
 		extra["legacy_shared_cred"] = true
 		setNonEmptyString(extra, "cipher", i.SharedCred.Cipher)
@@ -412,6 +414,13 @@ func (i *MihomoInbound) GetChainOutboundURI() string {
 	return i.chainOutboundURI
 }
 
+// GetOutboundTag returns the bound outbound tag for chain inbounds.
+func (i *MihomoInbound) GetOutboundTag() string {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.outboundTag
+}
+
 // GetRemark returns the optional inbound remark.
 func (i *MihomoInbound) GetRemark() string {
 	i.metaMu.RLock()
@@ -451,6 +460,7 @@ func (i *MihomoInbound) Meta() contracts.InboundMeta {
 		InboundType:      t,
 		Groups:           slices.Clone(i.groups),
 		ChainOutboundURI: i.chainOutboundURI,
+		OutboundTag:      i.outboundTag,
 		Remark:           i.remark,
 		ChainRef:         i.chainRef.Clone(),
 	}
@@ -468,6 +478,11 @@ func (i *MihomoInbound) SetMeta(meta contracts.InboundMeta) {
 	i.groups = slices.Clone(meta.Groups)
 	i.chainOutboundURI = meta.ChainOutboundURI
 	i.remark = meta.Remark
+	if t == contracts.InboundTypeChain {
+		i.outboundTag = strings.TrimSpace(meta.OutboundTag)
+	} else {
+		i.outboundTag = ""
+	}
 	if t == contracts.InboundTypeChain && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
 		i.chainRef = meta.ChainRef.Clone()
 	} else {

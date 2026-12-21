@@ -187,6 +187,18 @@ func (m *mockChainRelayEndNodeAccessClient) DeleteInboundByName(ctx context.Cont
 	return m.delRsp, m.delErr
 }
 
+type mockFastAddEndNodeAccessClient struct {
+	proto.EndNodeAccessClient
+	gotReq *proto.FastAddInboundReq
+	rsp    *proto.FastAddInboundRsp
+	err    error
+}
+
+func (m *mockFastAddEndNodeAccessClient) FastAddInbound(ctx context.Context, in *proto.FastAddInboundReq, opts ...grpc.CallOption) (*proto.FastAddInboundRsp, error) {
+	m.gotReq = in
+	return m.rsp, m.err
+}
+
 func TestSetInboundGroupsAndChainClientRPC(t *testing.T) {
 	if getReqAndCallbakcFunc(SetInboundGroupsReqType) == nil {
 		t.Fatal("SetInboundGroupsReqType must be registered by init()")
@@ -214,6 +226,7 @@ func TestSetInboundGroupsAndChainClientRPC(t *testing.T) {
 					Remark:        "HK Exit",
 					ChainProtocol: "socks5",
 					ChainTarget:   "1.2.3.4:1080",
+					OutboundTag:   "chain-hy2-chain",
 				},
 			},
 		},
@@ -246,7 +259,7 @@ func TestSetInboundGroupsAndChainClientRPC(t *testing.T) {
 		t.Fatalf("ReqListInbound failed: %v", err)
 	}
 	inbs := listRes.([]*proto.InboundInfo)
-	if len(inbs) != 1 || inbs[0].GetInboundType() != "chain" || inbs[0].GetChainProtocol() != "socks5" || inbs[0].GetChainTarget() != "1.2.3.4:1080" || inbs[0].GetRemark() != "HK Exit" {
+	if len(inbs) != 1 || inbs[0].GetInboundType() != "chain" || inbs[0].GetChainProtocol() != "socks5" || inbs[0].GetChainTarget() != "1.2.3.4:1080" || inbs[0].GetRemark() != "HK Exit" || inbs[0].GetOutboundTag() != "chain-hy2-chain" {
 		t.Fatalf("ReqListInbound dropped chain metadata: %+v", inbs)
 	}
 
@@ -335,14 +348,68 @@ func TestChainRelayClientRPC_AndDeleteConflict602(t *testing.T) {
 		t.Fatalf("expected 'relay store down', got %v", err)
 	}
 
-	// 4. ReqDeleteInboundByName preserves 602 conflict phrase
-	delReqBytes, _ := pb.Marshal(&proto.DeleteInboundByNameReq{Container: "hysteria", Name: "hysteria-default"})
+	// 4. ReqDeleteInboundByName preserves 602 conflict code prefix and message, and forwards DeleteOutbound
+	delReqBytes, _ := pb.Marshal(&proto.DeleteInboundByNameReq{Container: "hysteria", Name: "hysteria-default", DeleteOutbound: true})
 	conflictMsg := "inbound hysteria:hysteria-default is referenced by active chain inbound(s): entry-a:chain-hy; delete upstream chain inbound(s) first or pass force=true"
 	mcDel := &mockChainRelayEndNodeAccessClient{
 		delRsp: &proto.InboundOpRsp{Code: 602, Msg: conflictMsg},
 	}
-	if _, err := ReqDeleteInboundByName(context.Background(), delReqBytes, mcDel, auth, "tok"); err == nil || err.Error() != conflictMsg {
-		t.Fatalf("expected conflict message %q, got %v", conflictMsg, err)
+	if _, err := ReqDeleteInboundByName(context.Background(), delReqBytes, mcDel, auth, "tok"); err == nil || err.Error() != "[code=602] "+conflictMsg {
+		t.Fatalf("expected conflict message %q, got %v", "[code=602] "+conflictMsg, err)
+	}
+	if mcDel.gotDel == nil || !mcDel.gotDel.GetDeleteOutbound() {
+		t.Fatalf("expected DeleteOutbound=true forwarded, got %+v", mcDel.gotDel)
+	}
+	mcDelEmpty := &mockChainRelayEndNodeAccessClient{
+		delRsp: &proto.InboundOpRsp{Code: 602, Msg: ""},
+	}
+	wantEmpty602 := "[code=602] inbound is referenced by active chain inbound(s)"
+	if _, err := ReqDeleteInboundByName(context.Background(), delReqBytes, mcDelEmpty, auth, "tok"); err == nil || err.Error() != wantEmpty602 {
+		t.Fatalf("expected empty 602 fallback %q, got %v", wantEmpty602, err)
+	}
+}
+
+func TestReqFastAddInbound_ReturnsResponseAndSanitizesErrors(t *testing.T) {
+	auth := NewNodeAuthInfo("tok", &proto.Node{Name: "n1"}, &proto.Node{Name: "dst"})
+	const secretURI = "socks5://alice:super-secret-pass@203.0.113.10:1080#hk"
+	reqBytes, err := pb.Marshal(&proto.FastAddInboundReq{
+		ContainerType: "xray",
+		Tag:           "chain-in",
+		InboundType:   "chain",
+		ChainUri:      secretURI,
+		OutboundTag:   "hk-exit",
+	})
+	if err != nil {
+		t.Fatalf("marshal FastAddInboundReq: %v", err)
+	}
+
+	mOK := &mockFastAddEndNodeAccessClient{
+		rsp: &proto.FastAddInboundRsp{Code: 0, OutboundTag: "chain-chain-in"},
+	}
+	res, err := ReqFastAddInbound(context.Background(), reqBytes, mOK, auth, "tok")
+	if err != nil {
+		t.Fatalf("ReqFastAddInbound unexpected err: %v", err)
+	}
+	rsp, ok := res.(*proto.FastAddInboundRsp)
+	if !ok || rsp == nil || rsp.GetOutboundTag() != "chain-chain-in" {
+		t.Fatalf("expected *proto.FastAddInboundRsp with OutboundTag=chain-chain-in, got %#v", res)
+	}
+	if mOK.gotReq == nil || mOK.gotReq.GetOutboundTag() != "hk-exit" {
+		t.Fatalf("expected OutboundTag=hk-exit forwarded, got %+v", mOK.gotReq)
+	}
+
+	mCodeErr := &mockFastAddEndNodeAccessClient{
+		rsp: &proto.FastAddInboundRsp{Code: 601, Msg: "bad uri " + secretURI + " pass=super-secret-pass"},
+	}
+	if _, err := ReqFastAddInbound(context.Background(), reqBytes, mCodeErr, auth, "tok"); err == nil || strings.Contains(err.Error(), "super-secret-pass") {
+		t.Fatalf("expected sanitized business error, got %v", err)
+	}
+
+	mNetErr := &mockFastAddEndNodeAccessClient{
+		err: errors.New("dial failed for " + secretURI),
+	}
+	if _, err := ReqFastAddInbound(context.Background(), reqBytes, mNetErr, auth, "tok"); err == nil || strings.Contains(err.Error(), "super-secret-pass") {
+		t.Fatalf("expected sanitized transport error, got %v", err)
 	}
 }
 

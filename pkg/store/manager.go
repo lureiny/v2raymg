@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // StoreManager provides unified access to all persistence stores.
@@ -12,6 +13,7 @@ import (
 // ContainerStateStore, ChainRelayStore, OneTimeSubTokenStore, and OutboundStore.
 type StoreManager struct {
 	db                   *DB
+	migrateMu            sync.Mutex
 	userStore            UserStore
 	inboundStore         InboundStore
 	containerStateStore  ContainerStateStore
@@ -46,12 +48,7 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 		return nil, err
 	}
 
-	// Tighten perms on the DB file and its WAL/SHM sidecars (created by the
-	// migrations above): the users table holds plaintext auth_token, which the
-	// sqlite driver would otherwise leave world-readable (0644).
-	secureSQLiteFiles(dsn)
-
-	return &StoreManager{
+	sm := &StoreManager{
 		db:                   db,
 		userStore:            NewSQLiteUserStore(db),
 		inboundStore:         NewSQLiteInboundStore(db),
@@ -59,7 +56,19 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 		chainRelayStore:      NewSQLiteChainRelayStore(db),
 		oneTimeSubTokenStore: NewSQLiteOneTimeSubTokenStore(db),
 		outboundStore:        NewSQLiteOutboundStore(db),
-	}, nil
+	}
+
+	if _, err := sm.MigrateLegacyChainInbounds(); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	// Tighten perms on the DB file and its WAL/SHM sidecars (created by the
+	// migrations above): the users table holds plaintext auth_token, which the
+	// sqlite driver would otherwise leave world-readable (0644).
+	secureSQLiteFiles(dsn)
+
+	return sm, nil
 }
 
 // secureSQLiteFiles chmods the sqlite database and its -wal/-shm sidecars to

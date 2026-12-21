@@ -318,7 +318,13 @@ var (
 
 	chainURISuggest = prompt.Suggest{
 		Text:        "chain_uri",
-		Description: "upstream proxy URI for chain inbound (e.g. socks5://user:pass@host:port#remark)",
+		Description: "upstream proxy URI for chain inbound (e.g. socks5://user:pass@host:port#remark; mutually exclusive with -outbound_tag and -chain_*)",
+		Default:     "",
+	}
+
+	outboundTagSuggest = prompt.Suggest{
+		Text:        "outbound_tag",
+		Description: "existing named outbound tag for chain inbound (mutually exclusive with -chain_uri and -chain_*)",
 		Default:     "",
 	}
 
@@ -360,7 +366,13 @@ var (
 
 	forceSuggest = prompt.Suggest{
 		Text:        "force",
-		Description: "force deletion even if active chain inbounds reference this inbound",
+		Description: "force deletion even if active chain inbounds or outbounds reference this exit inbound",
+		Default:     false,
+	}
+
+	deleteOutboundSuggest = prompt.Suggest{
+		Text:        "delete_outbound",
+		Description: "also delete the chain inbound's bound outbound and revoke its exit relay (fails with 409 if shared)",
 		Default:     false,
 	}
 

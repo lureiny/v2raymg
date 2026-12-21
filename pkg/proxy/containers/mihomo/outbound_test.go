@@ -207,23 +207,26 @@ func TestMihomoOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 		t.Fatalf("JSON marshaled OutboundSpec leaked URI: %s", jsonBytes)
 	}
 
-	// ListOutbounds sorted ascending and deep-cloned.
+	// ListOutbounds sorted ascending and deep-cloned (includes auto-created chain-in outbound).
 	list := c.ListOutbounds()
-	if len(list) != 2 || list[0].Tag != "alpha" || list[1].Tag != "zebra" {
-		t.Fatalf("ListOutbounds = %+v, want [alpha, zebra]", list)
+	if len(list) != 3 || list[0].Tag != "alpha" || list[1].Tag != "chain-in" || list[2].Tag != "zebra" {
+		t.Fatalf("ListOutbounds = %+v, want [alpha, chain-in, zebra]", list)
 	}
-	list[1].ChainRef.ExitNodeID = "mutated-after-list"
+	if list[1].ManagedBy != contracts.OutboundManagedByChainInbound {
+		t.Fatalf("chain-in ManagedBy = %q, want %q", list[1].ManagedBy, contracts.OutboundManagedByChainInbound)
+	}
+	list[2].ChainRef.ExitNodeID = "mutated-after-list"
 	gotZ3, _ := c.GetOutbound("zebra")
 	if gotZ3.ChainRef.ExitNodeID != "n-1" {
 		t.Fatalf("ChainRef not cloned on ListOutbounds: %+v", gotZ3.ChainRef)
 	}
 
-	// Verify live config contains chain inbound + both standalone outbounds.
+	// Verify live config contains unified chain-in outbound + both standalone outbounds.
 	cfg := srv.latestConfig(t)
 	proxies := yamlMapSlice(t, cfg, "proxies")
 	if len(proxies) != 3 ||
-		proxies[0]["name"] != "__chain_out__:chain-in" ||
-		proxies[1]["name"] != "__out__:alpha" ||
+		proxies[0]["name"] != "__out__:alpha" ||
+		proxies[1]["name"] != "__out__:chain-in" ||
 		proxies[2]["name"] != "__out__:zebra" {
 		t.Fatalf("unexpected proxies after adds: %#v", proxies)
 	}
@@ -269,7 +272,7 @@ func TestMihomoOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 		t.Fatalf("zebra proxy not updated in live config: %#v", proxies[2])
 	}
 	rules := yamlStringSlice(t, cfg, "rules")
-	if len(rules) != 2 || rules[0] != "IN-NAME,chain-in,__chain_out__:chain-in" {
+	if len(rules) != 2 || rules[0] != "IN-NAME,chain-in,__out__:chain-in" {
 		t.Fatalf("chain inbound rules altered: %v", rules)
 	}
 
@@ -297,8 +300,16 @@ func TestMihomoOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 	}
 	cfg = srv.latestConfig(t)
 	proxies = yamlMapSlice(t, cfg, "proxies")
-	if len(proxies) != 2 || proxies[0]["name"] != "__chain_out__:chain-in" || proxies[1]["name"] != "__out__:alpha" {
+	if len(proxies) != 2 || proxies[0]["name"] != "__out__:alpha" || proxies[1]["name"] != "__out__:chain-in" {
 		t.Fatalf("unexpected proxies after remove: %#v", proxies)
+	}
+
+	// RemoveInboundConfig leaves the auto-created chain-in outbound alive.
+	if err := c.RemoveInboundConfig("chain-in"); err != nil {
+		t.Fatalf("RemoveInboundConfig chain-in: %v", err)
+	}
+	if _, ok := c.GetOutbound("chain-in"); !ok {
+		t.Fatal("RemoveInboundConfig must keep chain-in outbound alive")
 	}
 }
 
@@ -571,14 +582,17 @@ func TestMihomoOutbound_RestoreLoadingCorruptSkipAndRetry(t *testing.T) {
 	}
 
 	list := c.ListOutbounds()
-	if len(list) != 2 || list[0].Tag != "good-a" || list[1].Tag != "good-b" {
-		t.Fatalf("ListOutbounds after Restore = %+v, want [good-a, good-b]", list)
+	if len(list) != 3 || list[0].Tag != "chain-in-chain" || list[1].Tag != "good-a" || list[2].Tag != "good-b" {
+		t.Fatalf("ListOutbounds after Restore = %+v, want [chain-in-chain, good-a, good-b]", list)
 	}
-	if list[0].ChainRef != nil {
-		t.Fatalf("expected corrupt chain_ref_json to be ignored, got %+v", list[0].ChainRef)
+	if list[0].ManagedBy != contracts.OutboundManagedByChainInbound {
+		t.Fatalf("migrated outbound ManagedBy = %q, want %q", list[0].ManagedBy, contracts.OutboundManagedByChainInbound)
 	}
-	if list[1].ChainRef == nil || list[1].ChainRef.ExitNodeID != "n-b" {
-		t.Fatalf("expected valid chain_ref preserved, got %+v", list[1].ChainRef)
+	if list[1].ChainRef != nil {
+		t.Fatalf("expected corrupt chain_ref_json to be ignored, got %+v", list[1].ChainRef)
+	}
+	if list[2].ChainRef == nil || list[2].ChainRef.ExitNodeID != "n-b" {
+		t.Fatalf("expected valid chain_ref preserved, got %+v", list[2].ChainRef)
 	}
 	if _, ok := c.GetOutbound("stale"); ok {
 		t.Fatal("stale outbound must be cleared on Restore")
@@ -590,12 +604,12 @@ func TestMihomoOutbound_RestoreLoadingCorruptSkipAndRetry(t *testing.T) {
 	for _, p := range proxies {
 		gotNames = append(gotNames, p["name"].(string))
 	}
-	wantNames := []string{"__chain_out__:in-chain", "__out__:good-a", "__out__:good-b"}
+	wantNames := []string{"__out__:chain-in-chain", "__out__:good-a", "__out__:good-b"}
 	if !reflect.DeepEqual(gotNames, wantNames) {
 		t.Fatalf("restored proxies = %v, want %v", gotNames, wantNames)
 	}
 	rules := yamlStringSlice(t, cfg, "rules")
-	wantRules := []string{"IN-NAME,in-chain,__chain_out__:in-chain", "MATCH,DIRECT"}
+	wantRules := []string{"IN-NAME,in-chain,__out__:chain-in-chain", "MATCH,DIRECT"}
 	if !reflect.DeepEqual(rules, wantRules) {
 		t.Fatalf("restored rules = %v, want %v", rules, wantRules)
 	}

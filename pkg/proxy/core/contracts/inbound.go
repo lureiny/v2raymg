@@ -47,6 +47,7 @@ type InboundMeta struct {
 	InboundType      InboundType `json:"inbound_type,omitempty"`
 	Groups           []string    `json:"groups,omitempty"`
 	ChainOutboundURI string      `json:"chain_outbound_uri,omitempty"`
+	OutboundTag      string      `json:"outbound_tag,omitempty"`
 	Remark           string      `json:"remark,omitempty"`
 	ChainRef         *ChainRef   `json:"chain_ref,omitempty"`
 }

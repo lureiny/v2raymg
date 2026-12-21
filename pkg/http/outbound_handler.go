@@ -18,7 +18,7 @@ const (
 	listOutboundsHelp  = `GET /api/outbounds?target=<node|all>&container=<""|all|xray|mihomo|singbox> 获取节点独立出站列表（已脱敏，不包含原始 URI）`
 	addOutboundHelp    = `POST /api/outbounds 添加独立出站; body: {"target":"","container":"xray|mihomo|singbox","tag":"<tag>","uri":"<uri>","chain_target":{"node":"","node_id":"","container":"","inbound":"","host_override":""},"remark":""}`
 	updateOutboundHelp = `PUT /api/outbounds/:tag 更新独立出站; body: {"target":"","container":"xray|mihomo|singbox","uri":"<uri>","chain_target":{"node":"","node_id":"","container":"","inbound":"","host_override":""},"remark":""}`
-	deleteOutboundHelp = `DELETE /api/outbounds/:tag?target=<node>&container=<xray|mihomo|singbox> 删除独立出站`
+	deleteOutboundHelp = `DELETE /api/outbounds/:tag?target=<node>&container=<xray|mihomo|singbox> 删除独立出站（若仍被活跃入站引用则返回 409 Conflict）`
 )
 
 // OutboundSummary is the redacted representation of a standalone outbound.
@@ -547,7 +547,7 @@ func (s *HttpServer) outboundDeleteEndpoint() Endpoint[DeleteOutboundReq, map[st
 		Help:           deleteOutboundHelp,
 		OptionalBody:   true,
 		MCPName:        "delete_outbound",
-		MCPDescription: "Delete a standalone named outbound from a container ('xray', 'mihomo', or 'singbox') on target cluster node(s). Any attached cluster-internal chain relay is cascade-revoked on the exit node after deletion.",
+		MCPDescription: "Delete a named outbound from a container ('xray', 'mihomo', or 'singbox') on target cluster node(s). Returns 409 conflict if the outbound is still referenced by active inbound(s); otherwise deletes the outbound and cascade-revokes any attached cluster-internal chain relay on the exit node.",
 		ReadOnly:       false,
 		Destructive:    true,
 		Execute: func(ctx context.Context, caller Caller, req DeleteOutboundReq) (map[string]any, error) {
@@ -634,7 +634,8 @@ func classifyOutboundRPCError(errMsg string) int {
 	}
 	lower := strings.ToLower(errMsg)
 	switch {
-	case strings.Contains(lower, "already exists"):
+	case strings.Contains(lower, "already exists"),
+		strings.Contains(lower, "still referenced by"):
 		return http.StatusConflict
 	case strings.Contains(lower, "not found"):
 		return http.StatusNotFound

@@ -87,6 +87,7 @@ func InitPromptAndRegister() *prompt.Prompt {
 			containerSuggest,
 			tagSuggest,
 			forceSuggest,
+			deleteOutboundSuggest,
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -431,6 +432,7 @@ var fastAddInboundSuggests = []prompt.Suggest{
 	// Chain & inbound group isolation
 	inboundTypeSuggest,
 	chainURISuggest,
+	outboundTagSuggest,
 	inboundGroupsSuggest,
 	remarkSuggest,
 	chainNodeSuggest,
@@ -464,7 +466,7 @@ func fastAddInbound(
 	paddingScheme string,
 	idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession int,
 	// Chain & inbound group isolation
-	inboundType, chainURI, inboundGroups, remark,
+	inboundType, chainURI, outboundTag, inboundGroups, remark,
 	chainNode, chainContainer, chainInbound, chainHostOverride,
 	// Explicit cert & extra params
 	certFile, keyFile, extraParamsJSON string,
@@ -473,8 +475,20 @@ func fastAddInbound(
 		strings.TrimSpace(chainContainer) != "" ||
 		strings.TrimSpace(chainInbound) != "" ||
 		strings.TrimSpace(chainHostOverride) != ""
-	if strings.TrimSpace(chainURI) != "" && hasChainTarget {
-		return fmt.Errorf("chain_uri and -chain_node/-chain_container/-chain_inbound/-chain_host_override are mutually exclusive")
+	trimmedChainURI := strings.TrimSpace(chainURI)
+	trimmedOutboundTag := strings.TrimSpace(outboundTag)
+	chainSourceCount := 0
+	if trimmedChainURI != "" {
+		chainSourceCount++
+	}
+	if trimmedOutboundTag != "" {
+		chainSourceCount++
+	}
+	if hasChainTarget {
+		chainSourceCount++
+	}
+	if chainSourceCount > 1 {
+		return fmt.Errorf("chain_uri, outbound_tag, and -chain_node/-chain_container/-chain_inbound/-chain_host_override are mutually exclusive")
 	}
 	var chainTarget *client.ChainTargetSpec
 	if hasChainTarget {
@@ -520,7 +534,7 @@ func fastAddInbound(
 			domain = host
 		}
 	}
-	isChain := strings.EqualFold(strings.TrimSpace(inboundType), "chain") || strings.TrimSpace(chainURI) != "" || hasChainTarget
+	isChain := strings.EqualFold(strings.TrimSpace(inboundType), "chain") || trimmedChainURI != "" || trimmedOutboundTag != "" || hasChainTarget
 	if tag == "" && !isChain {
 		protoPrefix := protoLower
 		if protoPrefix == "" {
@@ -581,8 +595,9 @@ func fastAddInbound(
 		IdleSessionTimeoutSeconds:       idleSessionTimeoutSeconds,
 		MinIdleSession:                  minIdleSession,
 		InboundType:                     inboundType,
-		ChainURI:                        chainURI,
+		ChainURI:                        trimmedChainURI,
 		ChainTarget:                     chainTarget,
+		OutboundTag:                     trimmedOutboundTag,
 		Groups:                          parsedGroups,
 		Remark:                          remark,
 	})
@@ -667,6 +682,9 @@ func listInbounds(target string) error {
 			if it := inb.GetInboundType(); it != "" {
 				line += fmt.Sprintf(" type=%s", it)
 			}
+			if inb.GetOutboundTag() != "" {
+				line += fmt.Sprintf(" outbound=%s", inb.GetOutboundTag())
+			}
 			if inb.GetChainProtocol() != "" || inb.GetChainTarget() != "" {
 				line += fmt.Sprintf(" chain=%s://%s", inb.GetChainProtocol(), inb.GetChainTarget())
 			}
@@ -685,8 +703,8 @@ func listInbounds(target string) error {
 	return nil
 }
 
-func deleteInboundByName(target, containerType, name string, force bool) error {
-	result, err := client.DeleteInboundByName(getHost(), getAuthToken(), target, containerType, name, force)
+func deleteInboundByName(target, containerType, name string, force, deleteOutbound bool) error {
+	result, err := client.DeleteInboundByName(getHost(), getAuthToken(), target, containerType, name, force, deleteOutbound)
 	if err != nil {
 		return err
 	}

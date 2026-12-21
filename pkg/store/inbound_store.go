@@ -19,6 +19,7 @@ type InboundRecord struct {
 	ChainOutboundURI string
 	Remark           string
 	ChainRefJSON     string
+	OutboundTag      string
 }
 
 // InboundStore abstracts inbound persistence.
@@ -27,6 +28,8 @@ type InboundStore interface {
 	Load() ([]*InboundRecord, error)
 	// Get returns a single inbound record by tag, or (nil, nil) if not found.
 	Get(tag string) (*InboundRecord, error)
+	// ListByOutbound returns all inbound records bound to (containerType, outboundTag) ordered by tag ASC.
+	ListByOutbound(containerType, outboundTag string) ([]*InboundRecord, error)
 	// Save upserts an inbound record.
 	Save(rec *InboundRecord) error
 	// Delete removes the inbound record with the given tag.
@@ -38,12 +41,14 @@ type SQLiteInboundStore struct {
 	db *DB
 }
 
+var _ InboundStore = (*SQLiteInboundStore)(nil)
+
 // NewSQLiteInboundStore creates a new SQLiteInboundStore backed by db.
 func NewSQLiteInboundStore(db *DB) *SQLiteInboundStore {
 	return &SQLiteInboundStore{db: db}
 }
 
-const selectInboundColumns = `tag, container_type, cert_source, cert_domain, native_json, inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json`
+const selectInboundColumns = `tag, container_type, cert_source, cert_domain, native_json, inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json, outbound_tag`
 
 // Save upserts an inbound record. NativeJSON is pretty-printed (2-space indent) before writing.
 func (s *SQLiteInboundStore) Save(rec *InboundRecord) error {
@@ -69,10 +74,10 @@ func (s *SQLiteInboundStore) Save(rec *InboundRecord) error {
 	_, err = s.db.DB().Exec(`
 		INSERT OR REPLACE INTO inbounds (
 			tag, container_type, cert_source, cert_domain, native_json,
-			inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+			inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json, outbound_tag, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
 	`, rec.Tag, rec.ContainerType, rec.CertSource, rec.CertDomain, string(pretty),
-		inboundType, groupsJSON, rec.ChainOutboundURI, rec.Remark, rec.ChainRefJSON)
+		inboundType, groupsJSON, rec.ChainOutboundURI, rec.Remark, rec.ChainRefJSON, rec.OutboundTag)
 	if err != nil {
 		return fmt.Errorf("inbound_store.Save: %w", err)
 	}
@@ -114,12 +119,41 @@ func (s *SQLiteInboundStore) Get(tag string) (*InboundRecord, error) {
 	return r, nil
 }
 
+// ListByOutbound returns all inbound records bound to (containerType, outboundTag)
+// ordered by tag ASC. Empty containerType or outboundTag returns an empty non-nil slice.
+func (s *SQLiteInboundStore) ListByOutbound(containerType, outboundTag string) ([]*InboundRecord, error) {
+	if containerType == "" || outboundTag == "" {
+		return []*InboundRecord{}, nil
+	}
+	rows, err := s.db.DB().Query(
+		`SELECT `+selectInboundColumns+` FROM inbounds WHERE container_type = ? AND outbound_tag = ? ORDER BY tag ASC`,
+		containerType, outboundTag,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("inbound_store.ListByOutbound: %w", err)
+	}
+	defer rows.Close()
+
+	records := []*InboundRecord{}
+	for rows.Next() {
+		r, err := scanInboundRow(rows)
+		if err != nil {
+			return nil, fmt.Errorf("inbound_store.ListByOutbound scan: %w", err)
+		}
+		records = append(records, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("inbound_store.ListByOutbound rows: %w", err)
+	}
+	return records, nil
+}
+
 func scanInboundRow(scanner interface{ Scan(dest ...any) error }) (*InboundRecord, error) {
 	var r InboundRecord
 	var nativeStr, accessTagsStr string
 	if err := scanner.Scan(
 		&r.Tag, &r.ContainerType, &r.CertSource, &r.CertDomain, &nativeStr,
-		&r.InboundType, &accessTagsStr, &r.ChainOutboundURI, &r.Remark, &r.ChainRefJSON,
+		&r.InboundType, &accessTagsStr, &r.ChainOutboundURI, &r.Remark, &r.ChainRefJSON, &r.OutboundTag,
 	); err != nil {
 		return nil, err
 	}

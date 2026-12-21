@@ -110,6 +110,79 @@ func (s *qaEntryInboundStub) addChainInbound(tag string, ref *contracts.ChainRef
 	}
 }
 
+type qaUnifiedEntryStub struct {
+	*qaEntryInboundStub
+	outbounds map[string]contracts.OutboundSpec
+}
+
+func newQAUnifiedEntryStub(ct contracts.ContainerType) *qaUnifiedEntryStub {
+	s := &qaUnifiedEntryStub{
+		qaEntryInboundStub: newQAEntryInboundStub(ct),
+		outbounds:          make(map[string]contracts.OutboundSpec),
+	}
+	s.BaseContainer = container.NewBaseContainer(ct, s)
+	return s
+}
+
+func (s *qaUnifiedEntryStub) GetInboundMeta(tag string) (contracts.InboundMeta, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.metas[tag]
+	if !ok {
+		return contracts.InboundMeta{}, false
+	}
+	if m.OutboundTag != "" {
+		if ob, found := s.outbounds[m.OutboundTag]; found && m.ChainRef == nil && ob.ChainRef != nil {
+			m.ChainRef = ob.ChainRef.Clone()
+		}
+	}
+	return m, true
+}
+
+func (s *qaUnifiedEntryStub) AddOutbound(_ context.Context, spec contracts.OutboundSpec) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outbounds[spec.Tag] = spec.Clone()
+	return nil
+}
+
+func (s *qaUnifiedEntryStub) UpdateOutbound(_ context.Context, spec contracts.OutboundSpec) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.outbounds[spec.Tag] = spec.Clone()
+	return nil
+}
+
+func (s *qaUnifiedEntryStub) RemoveOutbound(_ context.Context, tag string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.outbounds[tag]; !ok {
+		return contracts.ErrOutboundNotFound
+	}
+	delete(s.outbounds, tag)
+	return nil
+}
+
+func (s *qaUnifiedEntryStub) GetOutbound(tag string) (contracts.OutboundSpec, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ob, ok := s.outbounds[tag]
+	if !ok {
+		return contracts.OutboundSpec{}, false
+	}
+	return ob.Clone(), true
+}
+
+func (s *qaUnifiedEntryStub) ListOutbounds() []contracts.OutboundSpec {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]contracts.OutboundSpec, 0, len(s.outbounds))
+	for _, ob := range s.outbounds {
+		out = append(out, ob.Clone())
+	}
+	return out
+}
+
 type qaStubInbound struct{ tag string }
 
 func (i *qaStubInbound) Tag() string                  { return i.tag }
@@ -399,6 +472,52 @@ func TestQA_HysteriaModeA_ChainRelayAndAuthHTTPFlow(t *testing.T) {
 		`{"target":"entry-a","container":"xray","name":"chain-hy-cascade"}`)
 	require.Equal(t, http.StatusOK, delStatus, "body=%s", delBody)
 	assertAuth403(authTok3)
+	assertAuth200(aliceUser.AuthToken, "alice")
+
+	// 7c. Unified Stage 2 chain inbound bound to outbound: default DELETE preserves outbound & relay;
+	// explicit DELETE /api/outbounds/:tag (or delete_outbound=true) revokes relay -> 403.
+	prov4, err := crm.Provision(chainrelay.ProvisionRequest{
+		ContainerType:    string(contracts.ContainerHysteria),
+		InboundTag:       "hysteria-default",
+		SourceNodeID:     "id-a",
+		SourceNodeName:   "entry-a",
+		SourceInboundTag: "outbound:ob-unified-4",
+		Host:             "203.0.113.44",
+	})
+	require.NoError(t, err)
+	authTok4 := prov4.Record.AuthToken
+	assertAuth200(authTok4, "__relay:"+prov4.RelayID)
+
+	unifiedEntry := newQAUnifiedEntryStub(contracts.ContainerXray)
+	unifiedEntry.outbounds["ob-unified-4"] = contracts.OutboundSpec{
+		Tag:           "ob-unified-4",
+		ContainerType: contracts.ContainerXray,
+		ManagedBy:     contracts.OutboundManagedByChainInbound,
+		ChainRef: &contracts.ChainRef{
+			ExitNodeID:     "id-b",
+			ExitNodeName:   "exit-hy",
+			ExitContainer:  "hysteria",
+			ExitInboundTag: "hysteria-default",
+			RelayID:        prov4.RelayID,
+		},
+	}
+	unifiedEntry.inbounds["chain-unified-4"] = &qaStubInbound{tag: "chain-unified-4"}
+	unifiedEntry.metas["chain-unified-4"] = contracts.InboundMeta{
+		InboundType: contracts.InboundTypeChain,
+		OutboundTag: "ob-unified-4",
+	}
+	entryCM.SetForTest(contracts.ContainerXray, unifiedEntry)
+
+	// Default delete_outbound=false preserves outbound and exit relay auth.
+	delKeepStatus, delKeepBody := qaDoHTTP(t, http.MethodDelete, ts.URL+"/api/inbounds", httpClusterSrv.token,
+		`{"target":"entry-a","container":"xray","name":"chain-unified-4"}`)
+	require.Equal(t, http.StatusOK, delKeepStatus, "body=%s", delKeepBody)
+	assertAuth200(authTok4, "__relay:"+prov4.RelayID)
+
+	// Subsequent DELETE /api/outbounds/ob-unified-4 revokes the exit relay -> 403.
+	delObStatus, delObBody := qaDoHTTP(t, http.MethodDelete, ts.URL+"/api/outbounds/ob-unified-4?target=entry-a&container=xray", httpClusterSrv.token, "")
+	require.Equal(t, http.StatusOK, delObStatus, "body=%s", delObBody)
+	assertAuth403(authTok4)
 	assertAuth200(aliceUser.AuthToken, "alice")
 }
 

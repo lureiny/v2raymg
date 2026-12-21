@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -220,17 +221,19 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	}
 
 	var (
-		protocol      string
-		transport     string
-		security      string
-		inboundType   contracts.InboundType
-		chainURI      string
-		chainRef      *contracts.ChainRef
-		inboundGroups []string
-		remark        string
-		tag           string
-		preErrCode    int32
-		preErrMsg     string
+		protocol         string
+		transport        string
+		security         string
+		inboundType      contracts.InboundType
+		chainURI         string
+		outboundTag      string
+		boundOutboundURI string
+		chainRef         *contracts.ChainRef
+		inboundGroups    []string
+		remark           string
+		tag              string
+		preErrCode       int32
+		preErrMsg        string
 	)
 	preErr := s.containerMgr.WithContainer(ct, func(c container.Container) error {
 		switch fastAddInboundReq.GetInboundBuilderType() {
@@ -283,8 +286,20 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 
 		rawType := strings.TrimSpace(fastAddInboundReq.GetInboundType())
 		chainURI = strings.TrimSpace(fastAddInboundReq.GetChainUri())
+		outboundTag = strings.TrimSpace(fastAddInboundReq.GetOutboundTag())
+		chainRef = protoChainRefToContracts(fastAddInboundReq.GetChainRef())
+		if chainURI != "" && outboundTag != "" {
+			preErrCode = 1020
+			preErrMsg = "chain_uri and outbound_tag are mutually exclusive"
+			return fmt.Errorf("%s", preErrMsg)
+		}
+		if outboundTag != "" && chainRef != nil && !chainRef.IsEmpty() {
+			preErrCode = 1020
+			preErrMsg = "outbound_tag and chain_ref are mutually exclusive"
+			return fmt.Errorf("%s", preErrMsg)
+		}
 		var err error
-		if rawType == "" && chainURI != "" {
+		if rawType == "" && (chainURI != "" || outboundTag != "") {
 			inboundType = contracts.InboundTypeChain
 		} else {
 			inboundType, err = contracts.NormalizeInboundType(rawType)
@@ -294,9 +309,9 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 				return err
 			}
 		}
-		if inboundType == contracts.InboundTypeChain && chainURI == "" {
+		if inboundType == contracts.InboundTypeChain && chainURI == "" && outboundTag == "" {
 			preErrCode = 1020
-			preErrMsg = "chain inbound requires chain_uri"
+			preErrMsg = "chain inbound requires chain_uri or outbound_tag"
 			return fmt.Errorf("%s", preErrMsg)
 		}
 		if inboundType == contracts.InboundTypeDirect && chainURI != "" {
@@ -304,7 +319,11 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 			preErrMsg = "direct inbound must not specify chain_uri"
 			return fmt.Errorf("%s", preErrMsg)
 		}
-		chainRef = protoChainRefToContracts(fastAddInboundReq.GetChainRef())
+		if inboundType == contracts.InboundTypeDirect && outboundTag != "" {
+			preErrCode = 1020
+			preErrMsg = "direct inbound must not specify outbound_tag"
+			return fmt.Errorf("%s", preErrMsg)
+		}
 		if inboundType == contracts.InboundTypeDirect && chainRef != nil && !chainRef.IsEmpty() {
 			preErrCode = 1020
 			preErrMsg = "direct inbound must not specify chain_ref"
@@ -354,25 +373,59 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 					}
 				}
 			}
-			cc, ok := c.(container.ChainCapable)
-			if !ok || !cc.SupportsChainOutbound() {
-				preErrCode = 1020
-				preErrMsg = fmt.Sprintf("container %s does not support chain outbound", c.Type())
-				return fmt.Errorf("%s", preErrMsg)
-			}
-			spec, err := chain.ParseAndValidate(chainURI, s.buildChainAddressPolicy())
-			if err != nil {
-				preErrCode = 1020
-				preErrMsg = fmt.Sprintf("invalid chain_uri (%s): %v", chain.RedactURI(chainURI), err)
-				return err
-			}
-			if err := cc.ValidateChainURI(chainURI); err != nil {
-				preErrCode = 1020
-				preErrMsg = fmt.Sprintf("container %s rejected chain_uri (%s): %v", c.Type(), chain.RedactURI(chainURI), err)
-				return err
-			}
-			if remark == "" {
-				remark = spec.Remark
+			if outboundTag != "" {
+				if err := contracts.ValidateOutboundTag(outboundTag); err != nil {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("invalid outbound_tag: %v", err)
+					return err
+				}
+				om, ok := c.(container.OutboundManager)
+				if !ok {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("container %s does not support outbound_tag", c.Type())
+					return fmt.Errorf("%s", preErrMsg)
+				}
+				if cc, ok := c.(container.ChainCapable); ok && !cc.SupportsChainOutbound() {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("container %s does not support chain outbound", c.Type())
+					return fmt.Errorf("%s", preErrMsg)
+				}
+				ob, ok := om.GetOutbound(outboundTag)
+				if !ok {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("outbound %q not found in container %s", outboundTag, c.Type())
+					return fmt.Errorf("%s", preErrMsg)
+				}
+				boundOutboundURI = ob.URI
+				if remark == "" {
+					remark = strings.TrimSpace(ob.Remark)
+				}
+				if remark == "" && strings.TrimSpace(ob.URI) != "" {
+					if spec, parseErr := chain.ParseURI(ob.URI); parseErr == nil && spec != nil {
+						remark = strings.TrimSpace(spec.Remark)
+					}
+				}
+			} else {
+				cc, ok := c.(container.ChainCapable)
+				if !ok || !cc.SupportsChainOutbound() {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("container %s does not support chain outbound", c.Type())
+					return fmt.Errorf("%s", preErrMsg)
+				}
+				spec, err := chain.ParseAndValidate(chainURI, s.buildChainAddressPolicy())
+				if err != nil {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("invalid chain_uri (%s): %v", chain.RedactURI(chainURI), err)
+					return err
+				}
+				if err := cc.ValidateChainURI(chainURI); err != nil {
+					preErrCode = 1020
+					preErrMsg = fmt.Sprintf("container %s rejected chain_uri (%s): %v", c.Type(), chain.RedactURI(chainURI), err)
+					return err
+				}
+				if remark == "" {
+					remark = spec.Remark
+				}
 			}
 		}
 		return nil
@@ -458,15 +511,24 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	// Enforce validated canonical chain & isolation metadata after extra_params merge.
 	reqParams["tag"] = tag
 	reqParams["inbound_type"] = string(inboundType)
-	reqParams["chain_uri"] = chainURI
 	reqParams["groups"] = inboundGroups
 	reqParams["remark"] = remark
+	delete(reqParams, "outbound_tag")
+	delete(reqParams, "chain_ref")
 	if inboundType == contracts.InboundTypeChain {
 		reqParams["listen"] = "127.0.0.1"
 		reqParams["listen_addr"] = "127.0.0.1"
-		if chainRef != nil && !chainRef.IsEmpty() {
-			reqParams["chain_ref"] = chainRef
+		if outboundTag != "" {
+			reqParams["outbound_tag"] = outboundTag
+			delete(reqParams, "chain_uri")
+		} else {
+			reqParams["chain_uri"] = chainURI
+			if chainRef != nil && !chainRef.IsEmpty() {
+				reqParams["chain_ref"] = chainRef
+			}
 		}
+	} else {
+		reqParams["chain_uri"] = chainURI
 	}
 
 	// Re-check cross-container tag uniqueness, resolve defaults, and execute container
@@ -525,17 +587,38 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 			reqParams[protocolparams.KeyDomain] = domain
 		}
 
+		if outboundTag != "" {
+			if om, ok := c.(container.OutboundManager); ok {
+				ob, exists := om.GetOutbound(outboundTag)
+				if !exists {
+					addErrCode = 1020
+					addErrMsg = fmt.Sprintf("outbound %q not found in container %s", outboundTag, c.Type())
+					return fmt.Errorf("%s", addErrMsg)
+				}
+				boundOutboundURI = ob.URI
+			}
+		}
+
 		if err := c.FastAddInbound(tag, reqParams); err != nil {
 			addErrCode = 1021
 			addErrMsg = err.Error()
 			return err
 		}
+		if mp, ok := c.(container.InboundMetaProvider); ok {
+			if meta, found := mp.GetInboundMeta(tag); found {
+				fastAddInboundRsp.OutboundTag = strings.TrimSpace(meta.OutboundTag)
+			}
+		}
 		return nil
 	})
 	if addErr != nil {
 		if addErrCode != 0 {
+			sanitizeURI := chainURI
+			if sanitizeURI == "" {
+				sanitizeURI = boundOutboundURI
+			}
 			fastAddInboundRsp.Code = addErrCode
-			fastAddInboundRsp.Msg = client.SanitizeChainURIError(addErrMsg, chainURI)
+			fastAddInboundRsp.Msg = client.SanitizeChainURIError(addErrMsg, sanitizeURI)
 		} else {
 			fastAddInboundRsp.Code = 1020
 			fastAddInboundRsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, rawContainerType)
@@ -676,6 +759,7 @@ func (s *EndNodeServer) ListInbound(ctx context.Context, req *proto.ListInboundR
 						info.Groups = append([]string(nil), meta.Groups...)
 					}
 					info.Remark = meta.Remark
+					info.OutboundTag = strings.TrimSpace(meta.OutboundTag)
 					if inboundType == contracts.InboundTypeChain && meta.ChainOutboundURI != "" {
 						info.ChainProtocol, info.ChainTarget = chain.SummarizeURI(meta.ChainOutboundURI)
 					}
@@ -744,11 +828,15 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 	s.inboundOpMu.Lock()
 
 	var (
-		chainRef    *contracts.ChainRef
-		listErr     error
-		conflictMsg string
-		removeErr   error
-		relays      []*store.ChainRelayRecord
+		boundOutboundTag  string
+		legacyChainRef    *contracts.ChainRef
+		outboundChainRef  *contracts.ChainRef
+		listErr           error
+		refCheckErr       error
+		conflictMsg       string
+		removeErr         error
+		removeOutboundErr error
+		relays            []*store.ChainRelayRecord
 	)
 	err := s.containerMgr.WithContainer(ct, func(c container.Container) error {
 		if s.chainRelayMgr != nil {
@@ -777,10 +865,28 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 		}
 
 		if mp, ok := c.(container.InboundMetaProvider); ok {
-			if meta, found := mp.GetInboundMeta(name); found && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
-				chainRef = meta.ChainRef.Clone()
+			if meta, found := mp.GetInboundMeta(name); found {
+				boundOutboundTag = strings.TrimSpace(meta.OutboundTag)
+				if boundOutboundTag == "" && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
+					legacyChainRef = meta.ChainRef.Clone()
+				}
 			}
 		}
+
+		// Pre-check shared outbound references BEFORE deleting the inbound so
+		// neither the inbound nor the outbound is removed on conflict.
+		if req.GetDeleteOutbound() && boundOutboundTag != "" {
+			var otherRefs []string
+			otherRefs, refCheckErr = s.findInboundsReferencingOutbound(c, ct, boundOutboundTag, name)
+			if refCheckErr != nil {
+				return refCheckErr
+			}
+			if len(otherRefs) > 0 {
+				conflictMsg = fmt.Sprintf("outbound %s:%s is still referenced by other active inbound(s): %s; omit delete_outbound or delete referencing inbound(s) first", ct, boundOutboundTag, strings.Join(otherRefs, ", "))
+				return fmt.Errorf("%s", conflictMsg)
+			}
+		}
+
 		removeErr = c.RemoveInboundConfig(name)
 		if removeErr != nil {
 			return removeErr
@@ -792,6 +898,20 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 					"container", string(ct), "name", name, "err", revokeErr)
 			}
 		}
+
+		if req.GetDeleteOutbound() && boundOutboundTag != "" {
+			if om, ok := c.(container.OutboundManager); ok {
+				var candidateRef *contracts.ChainRef
+				if ob, found := om.GetOutbound(boundOutboundTag); found && ob.ChainRef != nil && !ob.ChainRef.IsEmpty() {
+					candidateRef = ob.ChainRef.Clone()
+				}
+				if rmErr := om.RemoveOutbound(ctx, boundOutboundTag); rmErr != nil && !errors.Is(rmErr, contracts.ErrOutboundNotFound) {
+					removeOutboundErr = rmErr
+					return rmErr
+				}
+				outboundChainRef = candidateRef
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -799,6 +919,11 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 		if listErr != nil {
 			rsp.Code = 601
 			rsp.Msg = fmt.Sprintf("check chain relay references failed: %v", listErr)
+			return rsp, nil
+		}
+		if refCheckErr != nil {
+			rsp.Code = 601
+			rsp.Msg = fmt.Sprintf("check outbound references failed: %v", refCheckErr)
 			return rsp, nil
 		}
 		if conflictMsg != "" {
@@ -813,6 +938,14 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 			rsp.Msg = errMsg
 			return rsp, nil
 		}
+		if removeOutboundErr != nil {
+			sanitized := client.SanitizeChainURIError(removeOutboundErr.Error(), "")
+			errMsg := fmt.Sprintf("delete bound outbound %s failed: %s", boundOutboundTag, sanitized)
+			log.Error("DeleteInboundByName remove bound outbound failed", "container", req.GetContainer(), "name", name, "outbound_tag", boundOutboundTag, "err", sanitized)
+			rsp.Code = 601
+			rsp.Msg = errMsg
+			return rsp, nil
+		}
 		rsp.Code = 601
 		rsp.Msg = fmt.Sprintf("container %q not found", req.GetContainer())
 		return rsp, nil
@@ -821,12 +954,70 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 	// Release inboundOpMu BEFORE cascade gRPC I/O so remote network calls never block local inbound mutations.
 	s.inboundOpMu.Unlock()
 
-	if chainRef != nil && strings.TrimSpace(chainRef.RelayID) != "" {
-		s.cascadeRevokeChainRelay(chainRef)
+	if outboundChainRef != nil && strings.TrimSpace(outboundChainRef.RelayID) != "" {
+		s.cascadeRevokeChainRelay(outboundChainRef)
+	} else if legacyChainRef != nil && strings.TrimSpace(legacyChainRef.RelayID) != "" {
+		s.cascadeRevokeChainRelay(legacyChainRef)
 	}
 
 	log.Info("DeleteInboundByName success", "container", req.GetContainer(), "name", name)
 	return rsp, nil
+}
+
+// findInboundsReferencingOutbound returns the sorted, deduplicated list of inbound
+// tags in (c, ct) referencing outboundTag across both live container metadata and
+// InboundStore (when configured). It excludes excludeInbound when non-empty and
+// fails closed if InboundStore returns an error.
+func (s *EndNodeServer) findInboundsReferencingOutbound(c container.Container, ct contracts.ContainerType, outboundTag, excludeInbound string) ([]string, error) {
+	outboundTag = strings.TrimSpace(outboundTag)
+	excludeInbound = strings.TrimSpace(excludeInbound)
+	if outboundTag == "" {
+		return nil, nil
+	}
+
+	seen := make(map[string]struct{})
+	addTag := func(raw string) {
+		tag := strings.TrimSpace(raw)
+		if tag == "" || (excludeInbound != "" && tag == excludeInbound) {
+			return
+		}
+		seen[tag] = struct{}{}
+	}
+
+	if c != nil {
+		if mp, ok := c.(container.InboundMetaProvider); ok {
+			for _, inb := range c.ListInboundConfigs() {
+				if inb == nil {
+					continue
+				}
+				if meta, found := mp.GetInboundMeta(inb.Tag()); found && strings.TrimSpace(meta.OutboundTag) == outboundTag {
+					addTag(inb.Tag())
+				}
+			}
+		}
+	}
+
+	if s != nil && s.inboundStore != nil {
+		recs, err := s.inboundStore.ListByOutbound(string(ct), outboundTag)
+		if err != nil {
+			return nil, err
+		}
+		for _, rec := range recs {
+			if rec != nil {
+				addTag(rec.Tag)
+			}
+		}
+	}
+
+	if len(seen) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(seen))
+	for tag := range seen {
+		out = append(out, tag)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 func protoChainRefToContracts(ref *proto.ChainRef) *contracts.ChainRef {

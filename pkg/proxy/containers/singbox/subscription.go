@@ -28,12 +28,25 @@ func (c *SingboxContainer) GetUserSubscriptions(req contracts.SubscriptionReques
 		return nil, nil
 	}
 
-	inbounds := c.snapshotInbounds()
-	sort.Slice(inbounds, func(i, j int) bool { return inbounds[i].Tag() < inbounds[j].Tag() })
+	type inboundSubSnapshot struct {
+		inb  *SingboxInbound
+		meta contracts.InboundMeta
+	}
+	c.inboundsMu.Lock()
+	snapshots := make([]inboundSubSnapshot, 0, len(c.inbounds))
+	for _, inb := range c.inbounds {
+		snapshots = append(snapshots, inboundSubSnapshot{
+			inb:  inb,
+			meta: c.enrichInboundMetaLocked(inb.Meta()),
+		})
+	}
+	c.inboundsMu.Unlock()
+	sort.Slice(snapshots, func(i, j int) bool { return snapshots[i].inb.Tag() < snapshots[j].inb.Tag() })
 
-	specs := make([]contracts.SubscriptionSpec, 0, len(inbounds))
-	for _, inb := range inbounds {
-		if !c.userMgr.CanUserAccessInboundByUsername(req.User.Username, inb.GetGroups()) {
+	specs := make([]contracts.SubscriptionSpec, 0, len(snapshots))
+	for _, snap := range snapshots {
+		inb := snap.inb
+		if !c.userMgr.CanUserAccessInboundByUsername(req.User.Username, snap.meta.Groups) {
 			log.Debugf("singbox: subscription skip inbound %q for user %q (access denied)", inb.Tag(), req.User.Username)
 			continue
 		}
@@ -42,7 +55,7 @@ func (c *SingboxContainer) GetUserSubscriptions(req contracts.SubscriptionReques
 			log.Debugf("singbox: subscription skip inbound %q for user %q (no forward port mapping)", inb.Tag(), req.User.Username)
 			continue
 		}
-		spec, err := buildSubscriptionSpec(inb, req, port)
+		spec, err := buildSubscriptionSpecWithMeta(inb, snap.meta, req, port)
 		if err != nil {
 			if errors.Is(err, ErrProtocolNotSupported) {
 				log.Warnf("singbox: skip inbound %q with unsupported protocol in subscription: %v", inb.Tag(), err)
@@ -57,7 +70,10 @@ func (c *SingboxContainer) GetUserSubscriptions(req contracts.SubscriptionReques
 }
 
 func buildSubscriptionSpec(inb *SingboxInbound, req contracts.SubscriptionRequest, port uint32) (contracts.SubscriptionSpec, error) {
-	meta := inb.Meta()
+	return buildSubscriptionSpecWithMeta(inb, inb.Meta(), req, port)
+}
+
+func buildSubscriptionSpecWithMeta(inb *SingboxInbound, meta contracts.InboundMeta, req contracts.SubscriptionRequest, port uint32) (contracts.SubscriptionSpec, error) {
 	nodeName := chain.ResolveSubscriptionNodeName(req.NodeName, inb.Tag(), meta)
 	return buildSubscriptionSpecWithNodeName(inb, req.Host, port, req.User.Username, nodeName)
 }

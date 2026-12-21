@@ -48,6 +48,7 @@ type crInboundSummaryView struct {
 	Remark        string          `json:"remark,omitempty"`
 	ChainProtocol string          `json:"chain_protocol,omitempty"`
 	ChainTarget   string          `json:"chain_target,omitempty"`
+	OutboundTag   string          `json:"outbound_tag,omitempty"`
 	ChainRef      *crChainRefView `json:"chain_ref,omitempty"`
 }
 
@@ -60,22 +61,25 @@ type crInboundDetailView struct {
 	Remark        string          `json:"remark,omitempty"`
 	ChainProtocol string          `json:"chain_protocol,omitempty"`
 	ChainTarget   string          `json:"chain_target,omitempty"`
+	OutboundTag   string          `json:"outbound_tag,omitempty"`
 	ChainRef      *crChainRefView `json:"chain_ref,omitempty"`
 	Native        map[string]any  `json:"native,omitempty"`
 	Extensions    map[string]any  `json:"extensions,omitempty"`
 }
 
 type crFastAddRespView struct {
-	Code     int             `json:"code"`
-	Msg      string          `json:"msg"`
-	Tag      string          `json:"tag"`
-	ChainRef *crChainRefView `json:"chain_ref,omitempty"`
-	Results  []struct {
-		Node     string          `json:"node"`
-		Code     int             `json:"code"`
-		Msg      string          `json:"msg"`
-		Tag      string          `json:"tag"`
-		ChainRef *crChainRefView `json:"chain_ref,omitempty"`
+	Code        int             `json:"code"`
+	Msg         string          `json:"msg"`
+	Tag         string          `json:"tag"`
+	OutboundTag string          `json:"outbound_tag,omitempty"`
+	ChainRef    *crChainRefView `json:"chain_ref,omitempty"`
+	Results     []struct {
+		Node        string          `json:"node"`
+		Code        int             `json:"code"`
+		Msg         string          `json:"msg"`
+		Tag         string          `json:"tag"`
+		OutboundTag string          `json:"outbound_tag,omitempty"`
+		ChainRef    *crChainRefView `json:"chain_ref,omitempty"`
 	} `json:"results,omitempty"`
 }
 
@@ -171,14 +175,36 @@ func crFastAddOK(t *testing.T, srv *e2eServer, payload map[string]any) ([]byte, 
 
 func crDeleteInbound(t *testing.T, srv *e2eServer, targetNode, containerName, tag string, force bool) (int, []byte) {
 	t.Helper()
-	code, body, err := srv.apiDelete("/api/inbounds", map[string]any{
+	return crDeleteInboundWithOpts(t, srv, targetNode, containerName, tag, force, false)
+}
+
+func crDeleteInboundWithOpts(t *testing.T, srv *e2eServer, targetNode, containerName, tag string, force, deleteOutbound bool) (int, []byte) {
+	t.Helper()
+	payload := map[string]any{
 		"target":    targetNode,
 		"container": containerName,
 		"name":      tag,
 		"force":     force,
-	})
+	}
+	if deleteOutbound {
+		payload["delete_outbound"] = true
+	}
+	code, body, err := srv.apiDelete("/api/inbounds", payload)
 	if err != nil {
 		t.Fatalf("DELETE /api/inbounds transport error: %v", err)
+	}
+	return code, body
+}
+
+func crDeleteOutbound(t *testing.T, srv *e2eServer, targetNode, containerName, tag string) (int, []byte) {
+	t.Helper()
+	q := url.Values{
+		"target":    {targetNode},
+		"container": {containerName},
+	}
+	code, body, err := srv.apiDelete("/api/outbounds/"+url.PathEscape(tag)+"?"+q.Encode(), nil)
+	if err != nil {
+		t.Fatalf("DELETE /api/outbounds/%s transport error: %v", tag, err)
 	}
 	return code, body
 }
@@ -779,13 +805,13 @@ func TestClusterE2E_ChainRelay_TwoHopTrafficAndLifecycle(t *testing.T) {
 	crAssertProxyEchoWorks(t, "pair1-upstream1-both-active", mihomoBin, p1EntrySubURI, echo)
 	crAssertProxyEchoWorks(t, "pair1-upstream2-both-active", mihomoBin, p1Entry2SubURI, echo)
 
-	// Delete first upstream -> its relay closes while second upstream AND Node B human direct still work.
-	delCode, delBody := crDeleteInbound(t, nodeA, nodeA.name, "mihomo", p1EntryTag, false)
+	// Delete first upstream with delete_outbound=true -> its outbound and relay close while second upstream AND Node B human direct still work.
+	delCode, delBody := crDeleteInboundWithOpts(t, nodeA, nodeA.name, "mihomo", p1EntryTag, false, true)
 	if delCode != http.StatusOK {
-		t.Fatalf("DELETE first upstream failed (status=%d): %s", delCode, string(delBody))
+		t.Fatalf("DELETE first upstream (delete_outbound=true) failed (status=%d): %s", delCode, string(delBody))
 	}
 	if isPortOpen(fmt.Sprintf("127.0.0.1:%d", relay1Port)) {
-		t.Fatalf("relay1 port %d remained open after deleting first upstream", relay1Port)
+		t.Fatalf("relay1 port %d remained open after deleting first upstream with delete_outbound=true", relay1Port)
 	}
 	if !isPortOpen(fmt.Sprintf("127.0.0.1:%d", relay2Port)) {
 		t.Fatalf("relay2 port %d should remain open while second upstream is active", relay2Port)
@@ -793,7 +819,7 @@ func TestClusterE2E_ChainRelay_TwoHopTrafficAndLifecycle(t *testing.T) {
 	crAssertProxyEchoWorks(t, "pair1-upstream2-after-u1-delete", mihomoBin, p1Entry2SubURI, echo)
 	crAssertProxyEchoWorks(t, "pair1-direct-human-after-u1-delete", mihomoBin, p1ExitSubURI, echo)
 
-	// ── Deletion Protection & Cascade ──
+	// ── Deletion Protection & Stage 2 Outbound Decoupling ──
 	// Attempting to delete Node B direct inbound without force MUST return 409 Conflict naming upstream2.
 	conflictCode, conflictBody := crDeleteInbound(t, nodeA, nodeB.name, "xray", p1ExitTag, false)
 	if conflictCode != http.StatusConflict {
@@ -804,19 +830,40 @@ func TestClusterE2E_ChainRelay_TwoHopTrafficAndLifecycle(t *testing.T) {
 	}
 	crAssertProxyEchoWorks(t, "pair1-upstream2-after-409", mihomoBin, p1Entry2SubURI, echo)
 
-	// Delete remaining upstream -> returns 200, synchronously revokes relay2, Node B direct remains live,
-	// and now deleting Node B direct without force succeeds!
+	// Stage 2: Default DELETE (delete_outbound=false) deletes upstream2 inbound while KEEPING
+	// its auto-created outbound and Node B exit relay alive!
+	if p1Add2Resp.OutboundTag == "" {
+		t.Fatalf("expected non-empty outbound_tag on pair1-second-upstream fast-add response: %+v", p1Add2Resp)
+	}
 	del2Code, del2Body := crDeleteInbound(t, nodeA, nodeA.name, "mihomo", p1Entry2Tag, false)
 	if del2Code != http.StatusOK {
-		t.Fatalf("DELETE second upstream failed (status=%d): %s", del2Code, string(del2Body))
+		t.Fatalf("DELETE second upstream (default delete_outbound=false) failed (status=%d): %s", del2Code, string(del2Body))
+	}
+	if !isPortOpen(fmt.Sprintf("127.0.0.1:%d", relay2Port)) {
+		t.Fatalf("relay2 port %d closed on default delete_outbound=false; Stage 2 must keep outbound and exit relay alive", relay2Port)
+	}
+	if rem := crFindRelaysForInbound(crReadChainRelaysSQLite(t, crNodeDBPath(nodeB)), "xray", p1ExitTag); len(rem) != 1 {
+		t.Fatalf("expected 1 remaining relay on %s after default inbound delete, got %+v", p1ExitTag, rem)
+	}
+	stillConflictCode, stillConflictBody := crDeleteInbound(t, nodeA, nodeB.name, "xray", p1ExitTag, false)
+	if stillConflictCode != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict deleting exit inbound while detached outbound %q still holds relay, got %d: %s",
+			p1Add2Resp.OutboundTag, stillConflictCode, string(stillConflictBody))
+	}
+
+	// Explicitly deleting the detached outbound synchronously revokes relay2; Node B direct remains live
+	// and can now be deleted without force.
+	delObCode, delObBody := crDeleteOutbound(t, nodeA, nodeA.name, "mihomo", p1Add2Resp.OutboundTag)
+	if delObCode != http.StatusOK {
+		t.Fatalf("DELETE detached outbound %q failed (status=%d): %s", p1Add2Resp.OutboundTag, delObCode, string(delObBody))
 	}
 	if isPortOpen(fmt.Sprintf("127.0.0.1:%d", relay2Port)) {
-		t.Fatalf("relay2 port %d remained open after deleting final upstream (expected synchronous revoke)", relay2Port)
+		t.Fatalf("relay2 port %d remained open after deleting detached outbound %q", relay2Port, p1Add2Resp.OutboundTag)
 	}
 	if rem := crFindRelaysForInbound(crReadChainRelaysSQLite(t, crNodeDBPath(nodeB)), "xray", p1ExitTag); len(rem) != 0 {
-		t.Fatalf("expected 0 remaining relays on %s, got %+v", p1ExitTag, rem)
+		t.Fatalf("expected 0 remaining relays on %s after outbound delete, got %+v", p1ExitTag, rem)
 	}
-	crAssertProxyEchoWorks(t, "pair1-direct-human-after-cascade-revoke", mihomoBin, p1ExitSubURI, echo)
+	crAssertProxyEchoWorks(t, "pair1-direct-human-after-outbound-revoke", mihomoBin, p1ExitSubURI, echo)
 
 	delExitCode, delExitBody := crDeleteInbound(t, nodeA, nodeB.name, "xray", p1ExitTag, false)
 	if delExitCode != http.StatusOK {
@@ -1393,18 +1440,18 @@ func TestClusterE2E_ChainRelay_PersistenceAndRecovery(t *testing.T) {
 	crAssertProxyEchoWorks(t, "pers-nodeA-restart-mihomo-to-xray", mihomoBin, entryMihomoSubURI, echo)
 	crAssertProxyEchoWorks(t, "pers-nodeA-restart-xray-to-mihomo", mihomoBin, entryXraySubURI, echo)
 
-	// Subsequent DELETE on Node A still cascades revoke to Node B.
-	d1Code, d1Body := crDeleteInbound(t, nodeA, nodeA.name, "mihomo", entryMihomoTag, false)
+	// Subsequent DELETE on Node A with delete_outbound=true still cascades revoke to Node B.
+	d1Code, d1Body := crDeleteInboundWithOpts(t, nodeA, nodeA.name, "mihomo", entryMihomoTag, false, true)
 	if d1Code != http.StatusOK {
-		t.Fatalf("post-restart DELETE mihomo entry failed (%d): %s", d1Code, string(d1Body))
+		t.Fatalf("post-restart DELETE mihomo entry (delete_outbound=true) failed (%d): %s", d1Code, string(d1Body))
 	}
 	if isPortOpen(fmt.Sprintf("127.0.0.1:%d", xrayRelayPort)) {
 		t.Fatalf("xray relay port %d remained open after post-restart DELETE", xrayRelayPort)
 	}
 
-	d2Code, d2Body := crDeleteInbound(t, nodeA, nodeA.name, "xray", entryXrayTag, false)
+	d2Code, d2Body := crDeleteInboundWithOpts(t, nodeA, nodeA.name, "xray", entryXrayTag, false, true)
 	if d2Code != http.StatusOK {
-		t.Fatalf("post-restart DELETE xray entry failed (%d): %s", d2Code, string(d2Body))
+		t.Fatalf("post-restart DELETE xray entry (delete_outbound=true) failed (%d): %s", d2Code, string(d2Body))
 	}
 	if isPortOpen(fmt.Sprintf("127.0.0.1:%d", mihomoRelayPort)) {
 		t.Fatalf("mihomo relay port %d remained open after post-restart DELETE", mihomoRelayPort)

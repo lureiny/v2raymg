@@ -559,9 +559,9 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 
 		assert.Equal(t, []string{
 			"cli:rmrules:__chain_rule__:ch1",
-			"cli:rmo:__chain_out__:ch1",
-			"cli:ado:__chain_out__:ch1",
-			"cli:adrules:__chain_rule__:ch1:ch1->__chain_out__:ch1",
+			"cli:rmo:__out__:chain-ch1",
+			"cli:ado:__out__:chain-ch1",
+			"cli:adrules:__chain_rule__:ch1:ch1->__out__:chain-ch1",
 			"grpc:AddInbound:ch1",
 		}, h.snapshotEvents())
 
@@ -570,8 +570,22 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 		require.NotNil(t, rec)
 		assert.Equal(t, "chain", rec.InboundType)
 		assert.Equal(t, []string{"asia", "vip"}, rec.Groups)
-		assert.Equal(t, testChainVLESSURI, rec.ChainOutboundURI)
+		assert.Equal(t, "chain-ch1", rec.OutboundTag)
+		assert.Empty(t, rec.ChainOutboundURI)
+		assert.Empty(t, rec.ChainRefJSON)
 		assert.Equal(t, "CustomRemark", rec.Remark)
+
+		obRec, obErr := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ch1")
+		require.NoError(t, obErr)
+		require.NotNil(t, obRec)
+		assert.Equal(t, testChainVLESSURI, obRec.URI)
+		assert.Equal(t, "CustomRemark", obRec.Remark)
+		assert.Equal(t, contracts.OutboundManagedByChainInbound, obRec.ManagedBy)
+
+		meta, ok := exec.GetInboundMeta("ch1")
+		require.True(t, ok)
+		assert.Equal(t, "chain-ch1", meta.OutboundTag)
+		assert.Equal(t, testChainVLESSURI, meta.ChainOutboundURI)
 	})
 
 	t.Run("AddRule failure rolls back RemoveOutbound and releases port", func(t *testing.T) {
@@ -598,11 +612,16 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 
 		assert.Equal(t, []string{
 			"cli:rmrules:__chain_rule__:ch-rb1",
-			"cli:rmo:__chain_out__:ch-rb1",
-			"cli:ado:__chain_out__:ch-rb1",
-			"cli:rmo:__chain_out__:ch-rb1",
+			"cli:rmo:__out__:chain-ch-rb1",
+			"cli:ado:__out__:chain-ch-rb1",
+			"cli:rmo:__out__:chain-ch-rb1",
 		}, h.snapshotEvents())
 		assertNoInbound(t, exec, "ch-rb1")
+		_, hasOb := exec.GetOutbound("chain-ch-rb1")
+		assert.False(t, hasOb)
+		obRec, obErr := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ch-rb1")
+		require.NoError(t, obErr)
+		assert.Nil(t, obRec)
 		rec, getErr := h.storeMgr.InboundStore().Get("ch-rb1")
 		require.NoError(t, getErr)
 		assert.Nil(t, rec)
@@ -631,13 +650,18 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 
 		assert.Equal(t, []string{
 			"cli:rmrules:__chain_rule__:ch-rb2",
-			"cli:rmo:__chain_out__:ch-rb2",
-			"cli:ado:__chain_out__:ch-rb2",
-			"cli:adrules:__chain_rule__:ch-rb2:ch-rb2->__chain_out__:ch-rb2",
+			"cli:rmo:__out__:chain-ch-rb2",
+			"cli:ado:__out__:chain-ch-rb2",
+			"cli:adrules:__chain_rule__:ch-rb2:ch-rb2->__out__:chain-ch-rb2",
 			"cli:rmrules:__chain_rule__:ch-rb2",
-			"cli:rmo:__chain_out__:ch-rb2",
+			"cli:rmo:__out__:chain-ch-rb2",
 		}, h.snapshotEvents())
 		assertNoInbound(t, exec, "ch-rb2")
+		_, hasOb := exec.GetOutbound("chain-ch-rb2")
+		assert.False(t, hasOb)
+		obRec, obErr := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ch-rb2")
+		require.NoError(t, obErr)
+		assert.Nil(t, obRec)
 
 		// Port 36503 must be freed.
 		require.NoError(t, h.fm.AllocateSpecificPort(36503))
@@ -663,15 +687,20 @@ func TestFastAddInbound_ChainZeroLeakOrderAndRollbacks(t *testing.T) {
 
 		assert.Equal(t, []string{
 			"cli:rmrules:__chain_rule__:ch-rb3",
-			"cli:rmo:__chain_out__:ch-rb3",
-			"cli:ado:__chain_out__:ch-rb3",
-			"cli:adrules:__chain_rule__:ch-rb3:ch-rb3->__chain_out__:ch-rb3",
+			"cli:rmo:__out__:chain-ch-rb3",
+			"cli:ado:__out__:chain-ch-rb3",
+			"cli:adrules:__chain_rule__:ch-rb3:ch-rb3->__out__:chain-ch-rb3",
 			"grpc:AddInbound:ch-rb3",
 			"grpc:RemoveInbound:ch-rb3",
 			"cli:rmrules:__chain_rule__:ch-rb3",
-			"cli:rmo:__chain_out__:ch-rb3",
+			"cli:rmo:__out__:chain-ch-rb3",
 		}, h.snapshotEvents())
 		assertNoInbound(t, exec, "ch-rb3")
+		_, hasOb := exec.GetOutbound("chain-ch-rb3")
+		assert.False(t, hasOb)
+		obRec, obErr := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ch-rb3")
+		require.NoError(t, obErr)
+		assert.Nil(t, obRec)
 
 		require.NoError(t, h.fm.AllocateSpecificPort(36504))
 		h.fm.ReleasePort(36504)
@@ -716,8 +745,15 @@ func TestRemoveInboundConfig_ChainCleanupOrder(t *testing.T) {
 	assert.Equal(t, []string{
 		"grpc:RemoveInbound:ch-del",
 		"cli:rmrules:__chain_rule__:ch-del",
-		"cli:rmo:__chain_out__:ch-del",
 	}, h.snapshotEvents())
+
+	// Unified Stage 2 chain inbound keeps its __out__:chain-<tag> outbound alive on RemoveInboundConfig.
+	_, ok := exec.GetOutbound("chain-ch-del")
+	assert.True(t, ok, "RemoveInboundConfig must leave unified outbound intact")
+	h.mu.Lock()
+	_, hasOut := h.cliOutbounds["__out__:chain-ch-del"]
+	h.mu.Unlock()
+	assert.True(t, hasOut, "RemoveInboundConfig must leave live outbound intact")
 
 	// Store record, memory map, forward rules, temp cert files, and port claim must all be cleaned.
 	rec, err := h.storeMgr.InboundStore().Get("ch-del")
@@ -765,6 +801,7 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, contracts.InboundTypeChain, metaAfterNative.InboundType)
 		assert.Equal(t, []string{"vip"}, metaAfterNative.Groups)
+		assert.Equal(t, "chain-a-chain", metaAfterNative.OutboundTag)
 		assert.Equal(t, testChainVLESSURI, metaAfterNative.ChainOutboundURI)
 		assert.Equal(t, "SG", metaAfterNative.Remark)
 
@@ -783,10 +820,9 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		require.NoError(t, exec2.Restore(context.Background()))
 
 		assert.Equal(t, []string{
+			"cli:ado:__out__:chain-a-chain",
 			"cli:rmrules:__chain_rule__:a-chain",
-			"cli:rmo:__chain_out__:a-chain",
-			"cli:ado:__chain_out__:a-chain",
-			"cli:adrules:__chain_rule__:a-chain:a-chain->__chain_out__:a-chain",
+			"cli:adrules:__chain_rule__:a-chain:a-chain->__out__:chain-a-chain",
 			"grpc:AddInbound:a-chain",
 			"grpc:AddInbound:b-direct",
 		}, h.snapshotEvents())
@@ -795,6 +831,7 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, contracts.InboundTypeChain, meta.InboundType)
 		assert.Equal(t, []string{"vip"}, meta.Groups)
+		assert.Equal(t, "chain-a-chain", meta.OutboundTag)
 		assert.Equal(t, testChainVLESSURI, meta.ChainOutboundURI)
 		assert.Equal(t, "SG", meta.Remark)
 		// Returned Groups slice must be a clone.
@@ -852,10 +889,9 @@ func TestRestore_Restart_And_AddInboundNativePreservesMeta(t *testing.T) {
 		require.NoError(t, exec.Restart())
 		assert.True(t, exec.IsRunning())
 		assert.Equal(t, []string{
+			"cli:ado:__out__:chain-ch-restart",
 			"cli:rmrules:__chain_rule__:ch-restart",
-			"cli:rmo:__chain_out__:ch-restart",
-			"cli:ado:__chain_out__:ch-restart",
-			"cli:adrules:__chain_rule__:ch-restart:ch-restart->__chain_out__:ch-restart",
+			"cli:adrules:__chain_rule__:ch-restart:ch-restart->__out__:chain-ch-restart",
 			"grpc:AddInbound:ch-restart",
 		}, h.snapshotEvents())
 	})
@@ -1245,13 +1281,13 @@ func TestConcurrency_FastAddSameTagChainAndLifecycleOps(t *testing.T) {
 		_ = mustXrayInbound(t, exec, "race-chain")
 		h.mu.Lock()
 		_, hasInb := h.grpcInbounds["race-chain"]
-		_, hasOut := h.cliOutbounds["__chain_out__:race-chain"]
+		_, hasOut := h.cliOutbounds["__out__:chain-race-chain"]
 		outTag, hasRule := h.cliRules["__chain_rule__:race-chain"]
 		h.mu.Unlock()
 		assert.True(t, hasInb, "winner grpc inbound missing")
 		assert.True(t, hasOut, "winner chain outbound was clobbered by concurrent loser")
 		assert.True(t, hasRule, "winner chain routing rule was clobbered by concurrent loser")
-		assert.Equal(t, "__chain_out__:race-chain", outTag)
+		assert.Equal(t, "__out__:chain-race-chain", outTag)
 	})
 
 	t.Run("concurrent FastAddInbound, SetInboundGroups, RemoveInboundConfig, and handleUserEvent", func(t *testing.T) {
@@ -1616,11 +1652,18 @@ func TestRestore_LiveTagSkipped_AndFailClosedChainRollback(t *testing.T) {
 		h.clearEvents()
 		exec2 := h.newExecutor(t, "", "")
 		require.NoError(t, exec2.Restore(context.Background()))
-		assert.Empty(t, h.snapshotEvents(), "already-live inbound must be skipped during Restore")
+		// Outbound is replayed into exec2's runtime state, while the already-live inbound
+		// skips rule/inbound replay.
+		assert.Equal(t, []string{"cli:ado:__out__:chain-live-chain"}, h.snapshotEvents(),
+			"already-live inbound must not replay CLI routing or gRPC AddInbound during Restore")
 
 		inb, err := exec2.GetInboundConfig("live-chain")
 		require.NoError(t, err)
 		assert.Equal(t, uint32(36551), inb.Port())
+		meta, ok := exec2.GetInboundMeta("live-chain")
+		require.True(t, ok)
+		assert.Equal(t, "chain-live-chain", meta.OutboundTag)
+		assert.Equal(t, testChainVLESSURI, meta.ChainOutboundURI)
 	})
 
 	t.Run("chain rollback removes live inbound before removing rule and outbound", func(t *testing.T) {
@@ -1650,18 +1693,18 @@ func TestRestore_LiveTagSkipped_AndFailClosedChainRollback(t *testing.T) {
 		require.Error(t, err)
 
 		assert.Equal(t, []string{
+			"cli:ado:__out__:chain-ch-rb-live",
 			"cli:rmrules:__chain_rule__:ch-rb-live",
-			"cli:rmo:__chain_out__:ch-rb-live",
-			"cli:ado:__chain_out__:ch-rb-live",
-			"cli:adrules:__chain_rule__:ch-rb-live:ch-rb-live->__chain_out__:ch-rb-live",
+			"cli:adrules:__chain_rule__:ch-rb-live:ch-rb-live->__out__:chain-ch-rb-live",
 			"grpc:RemoveInbound:ch-rb-live",
 			"cli:rmrules:__chain_rule__:ch-rb-live",
-			"cli:rmo:__chain_out__:ch-rb-live",
 		}, h.snapshotEvents())
 		h.mu.Lock()
 		_, stillLive := h.grpcInbounds["ch-rb-live"]
+		_, hasOut := h.cliOutbounds["__out__:chain-ch-rb-live"]
 		h.mu.Unlock()
 		assert.False(t, stillLive)
+		assert.True(t, hasOut, "Restore rollback must not delete unified outbound")
 	})
 
 	t.Run("chain rollback aborts rule/outbound deletion when live inbound cannot be removed (Fail-Closed)", func(t *testing.T) {
@@ -1693,7 +1736,7 @@ func TestRestore_LiveTagSkipped_AndFailClosedChainRollback(t *testing.T) {
 		h.mu.Lock()
 		_, stillLive := h.grpcInbounds["ch-fail-closed"]
 		_, hasRule := h.cliRules["__chain_rule__:ch-fail-closed"]
-		_, hasOut := h.cliOutbounds["__chain_out__:ch-fail-closed"]
+		_, hasOut := h.cliOutbounds["__out__:chain-ch-fail-closed"]
 		h.mu.Unlock()
 
 		assert.True(t, stillLive)
@@ -1724,12 +1767,17 @@ func TestFailClosed_FastAddInbound_RemoveInboundConfig_And_Restore(t *testing.T)
 		h.mu.Lock()
 		_, stillLive := h.grpcInbounds["ch-fast-add-fc"]
 		_, hasRule := h.cliRules["__chain_rule__:ch-fast-add-fc"]
-		_, hasOut := h.cliOutbounds["__chain_out__:ch-fast-add-fc"]
+		_, hasOut := h.cliOutbounds["__out__:chain-ch-fast-add-fc"]
 		h.mu.Unlock()
 
 		assert.True(t, stillLive)
 		assert.True(t, hasRule, "rule must remain intact while inbound is live (fail-closed)")
 		assert.True(t, hasOut, "outbound must remain intact while inbound is live (fail-closed)")
+		_, hasMemOb := exec.GetOutbound("chain-ch-fast-add-fc")
+		assert.True(t, hasMemOb, "in-memory outbound must remain intact while inbound is live (fail-closed)")
+		obRec, obErr := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ch-fast-add-fc")
+		require.NoError(t, obErr)
+		assert.NotNil(t, obRec, "persisted outbound must remain intact while inbound is live (fail-closed)")
 	})
 
 	t.Run("FastAddInbound store Save error refuses to strip rule/outbound when RemoveInbound fails", func(t *testing.T) {
@@ -1754,12 +1802,17 @@ func TestFailClosed_FastAddInbound_RemoveInboundConfig_And_Restore(t *testing.T)
 		h.mu.Lock()
 		_, stillLive := h.grpcInbounds["ch-save-fc"]
 		_, hasRule := h.cliRules["__chain_rule__:ch-save-fc"]
-		_, hasOut := h.cliOutbounds["__chain_out__:ch-save-fc"]
+		_, hasOut := h.cliOutbounds["__out__:chain-ch-save-fc"]
 		h.mu.Unlock()
 
 		assert.True(t, stillLive)
 		assert.True(t, hasRule, "rule must remain intact while live inbound could not be removed")
 		assert.True(t, hasOut, "outbound must remain intact while live inbound could not be removed")
+		_, hasMemOb := exec.GetOutbound("chain-ch-save-fc")
+		assert.True(t, hasMemOb, "in-memory outbound must remain intact while live inbound could not be removed")
+		obRec, obErr := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ch-save-fc")
+		require.NoError(t, obErr)
+		assert.NotNil(t, obRec, "persisted outbound must remain intact while live inbound could not be removed")
 	})
 
 	t.Run("RemoveInboundConfig fails closed when RemoveInbound or post-check ListInbounds fails, and retries cleanly", func(t *testing.T) {
@@ -1785,7 +1838,7 @@ func TestFailClosed_FastAddInbound_RemoveInboundConfig_And_Restore(t *testing.T)
 		h.mu.Lock()
 		_, stillLive := h.grpcInbounds["ch-rm-fc"]
 		_, hasRule := h.cliRules["__chain_rule__:ch-rm-fc"]
-		_, hasOut := h.cliOutbounds["__chain_out__:ch-rm-fc"]
+		_, hasOut := h.cliOutbounds["__out__:chain-ch-rm-fc"]
 		h.mu.Unlock()
 		assert.True(t, stillLive)
 		assert.True(t, hasRule)
@@ -1804,7 +1857,7 @@ func TestFailClosed_FastAddInbound_RemoveInboundConfig_And_Restore(t *testing.T)
 		require.Error(t, err)
 		h.mu.Lock()
 		_, hasRuleAfterListErr := h.cliRules["__chain_rule__:ch-rm-fc"]
-		_, hasOutAfterListErr := h.cliOutbounds["__chain_out__:ch-rm-fc"]
+		_, hasOutAfterListErr := h.cliOutbounds["__out__:chain-ch-rm-fc"]
 		h.mu.Unlock()
 		assert.True(t, hasRuleAfterListErr)
 		assert.True(t, hasOutAfterListErr)
@@ -1845,7 +1898,7 @@ func TestFailClosed_FastAddInbound_RemoveInboundConfig_And_Restore(t *testing.T)
 
 		h.mu.Lock()
 		_, hasRule := h.cliRules["__chain_rule__:ch-list-fc"]
-		_, hasOut := h.cliOutbounds["__chain_out__:ch-list-fc"]
+		_, hasOut := h.cliOutbounds["__out__:chain-ch-list-fc"]
 		h.mu.Unlock()
 		assert.True(t, hasRule, "Restore must not strip chain rule when ListInbounds fails")
 		assert.True(t, hasOut, "Restore must not strip chain outbound when ListInbounds fails")

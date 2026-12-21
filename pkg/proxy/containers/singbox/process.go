@@ -434,6 +434,10 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 // if restarting onto nextSnapshot fails. When the process is NOT running yet, it still
 // validates BuildConfig succeeds. Caller MUST hold c.inboundsMu.
 func (c *SingboxContainer) applyConfigLocked(prevSnapshot, nextSnapshot []*SingboxInbound) error {
+	return c.applyConfigWithOutboundsLocked(prevSnapshot, nextSnapshot, c.snapshotOutboundsLocked())
+}
+
+func (c *SingboxContainer) applyConfigWithOutboundsLocked(prevSnapshot, nextSnapshot []*SingboxInbound, nextOutbounds []contracts.OutboundSpec) error {
 	c.mu.RLock()
 	closed := c.closed
 	c.mu.RUnlock()
@@ -441,7 +445,7 @@ func (c *SingboxContainer) applyConfigLocked(prevSnapshot, nextSnapshot []*Singb
 		return fmt.Errorf("singbox: container is closed")
 	}
 
-	newData, err := BuildConfigWithOutbounds(c.cfg, nextSnapshot, c.snapshotOutboundsLocked())
+	newData, err := BuildConfigWithOutbounds(c.cfg, nextSnapshot, nextOutbounds)
 	if err != nil {
 		return err
 	}

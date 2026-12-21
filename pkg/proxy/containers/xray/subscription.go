@@ -144,7 +144,7 @@ func generateSubscriptionSpec(in *XrayInbound, req contracts.SubscriptionRequest
 
 	extensions := buildSubscriptionExtensions(in, req.User)
 
-	nodeName := resolveSubscriptionNodeName(req.NodeName, in.tag, in.GetMeta())
+	nodeName := resolveSubscriptionNodeName(req.NodeName, in.tag, in.getEnrichedMeta())
 
 	spec := contracts.SubscriptionSpec{
 		Protocol:   in.protocol,

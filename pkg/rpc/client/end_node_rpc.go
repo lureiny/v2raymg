@@ -347,7 +347,7 @@ func ReqFastAddInbound(ctx context.Context, reqData []byte, endNodeAccessClient 
 	if rsp.GetCode() != 0 {
 		return nil, fmt.Errorf("%s", SanitizeChainURIError(rsp.GetMsg(), fastAddInboundReq.GetChainUri()))
 	}
-	return nil, nil
+	return rsp, nil
 }
 
 func ReqTransferCert(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
@@ -564,7 +564,7 @@ func ReqDeleteInboundByName(ctx context.Context, reqData []byte, endNodeAccessCl
 			if msg == "" {
 				msg = "inbound is referenced by active chain inbound(s)"
 			}
-			return nil, fmt.Errorf("%s", msg)
+			return nil, fmt.Errorf("[code=602] %s", msg)
 		}
 		return nil, fmt.Errorf("%s", rsp.GetMsg())
 	}

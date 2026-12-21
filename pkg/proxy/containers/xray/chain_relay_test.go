@@ -293,18 +293,26 @@ func TestExecutor_ChainRefPersistenceAndRestore(t *testing.T) {
 	require.True(t, ok)
 	assert.Nil(t, metaBadType.ChainRef)
 
-	// Verify SQLite records.
+	// Verify SQLite records (Stage 2 stores ChainRef in outbounds and clears inbounds.chain_ref_json).
 	recPtr, err := h.storeMgr.InboundStore().Get("chain-ptr")
 	require.NoError(t, err)
 	require.NotNil(t, recPtr)
-	assert.NotEmpty(t, recPtr.ChainRefJSON)
+	assert.Equal(t, "chain-ptr", recPtr.OutboundTag)
+	assert.Empty(t, recPtr.ChainRefJSON)
+	assert.Empty(t, recPtr.ChainOutboundURI)
+
+	obPtr, err := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-ptr")
+	require.NoError(t, err)
+	require.NotNil(t, obPtr)
+	assert.NotEmpty(t, obPtr.ChainRefJSON)
+	assert.Equal(t, contracts.OutboundManagedByChainInbound, obPtr.ManagedBy)
 
 	recDirect, err := h.storeMgr.InboundStore().Get("direct-ignore-ref")
 	require.NoError(t, err)
 	require.NotNil(t, recDirect)
 	assert.Empty(t, recDirect.ChainRefJSON)
 
-	// AddInboundNative against existing record preserves ChainRef.
+	// AddInboundNative against existing record preserves OutboundTag (and dynamic ChainRef enrichment).
 	native := mustXrayInbound(t, exec1, "chain-ptr").nativeJSON
 	h.mu.Lock()
 	delete(h.grpcInbounds, "chain-ptr")
@@ -326,11 +334,12 @@ func TestExecutor_ChainRefPersistenceAndRestore(t *testing.T) {
 	h.fm.ReleasePort(36622)
 	h.fm.ReleasePort(36623)
 
-	// Corrupt ChainRefJSON on chain-bad-ref-type to verify graceful degradation.
-	recBad, err := h.storeMgr.InboundStore().Get("chain-bad-ref-type")
+	// Corrupt ChainRefJSON on the outbound backing chain-bad-ref-type to verify graceful degradation.
+	obBad, err := h.storeMgr.OutboundStore().Get(string(contracts.ContainerXray), "chain-bad-ref-type")
 	require.NoError(t, err)
-	recBad.ChainRefJSON = "{not-valid-json"
-	require.NoError(t, h.storeMgr.InboundStore().Save(recBad))
+	require.NotNil(t, obBad)
+	obBad.ChainRefJSON = "{not-valid-json"
+	require.NoError(t, h.storeMgr.OutboundStore().Save(obBad))
 
 	exec2 := h.newExecutor(t, "", "")
 	require.NoError(t, exec2.Restore(context.Background()))

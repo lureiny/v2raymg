@@ -15,7 +15,7 @@ import (
 const inboundListHelp = `GET /api/inbounds
 	列出目标节点的所有 inbound（跨 xray/mihomo/singbox/snell/hysteria container）
 	query: target — 目标节点名、node_id 或 "all"（默认 "all"）
-	返回: {"node1": [{"container":"xray","name":"tag1","inbound_type":"direct|chain","groups":[...],"remark":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}], ...}`
+	返回: {"node1": [{"container":"xray","name":"tag1","inbound_type":"direct|chain","groups":[...],"remark":"...","outbound_tag":"...","chain_protocol":"...","chain_target":"...","chain_ref":{...}}], ...}`
 
 // InboundListReq is the request payload for GET /api/inbounds and MCP tool list_inbounds.
 type InboundListReq struct {
@@ -29,7 +29,7 @@ func (s *HttpServer) inboundListEndpoint() Endpoint[InboundListReq, any] {
 		Scope:          ScopeAdmin,
 		Help:           inboundListHelp,
 		MCPName:        "list_inbounds",
-		MCPDescription: "List all proxy inbounds across all containers (xray, snell, hysteria, mihomo) on the target cluster node(s), including chain_ref topology metadata when present. Target defaults to 'all' (every cluster node) or accepts a specific node name or node_id.",
+		MCPDescription: "List all proxy inbounds across all containers (xray, snell, hysteria, mihomo, singbox) on the target cluster node(s), including outbound_tag bindings and chain_ref topology metadata when present (enriched from the bound outbound). Target defaults to 'all' (every cluster node) or accepts a specific node name or node_id.",
 		ReadOnly:       true,
 		Execute: func(ctx context.Context, caller Caller, req InboundListReq) (any, error) {
 			target := req.Target
@@ -82,14 +82,17 @@ func (handler *InboundListHandler) help() string {
 
 const inboundDeleteByNameHelp = `DELETE /api/inbounds
 	按 container 类型 + name 删除 inbound
-	body: {"target": "", "container": "xray|snell|hysteria|mihomo", "name": "<inbound tag>", "force": false}`
+	body: {"target": "", "container": "xray|snell|hysteria|mihomo|singbox", "name": "<inbound tag>", "force": false, "delete_outbound": false}
+	force: 出口入站被活跃上游 chain inbound/outbound 引用时是否强制删除（默认 false 返回 409）
+	delete_outbound: 删除绑定了统一 outbound_tag 的 chain inbound 时是否一并删除其 outbound 并级联吊销 exit relay（默认 false 保留 outbound 及其 relay；若该 outbound 仍被其他入站引用则返回 409 且不删除入站或出站）`
 
 // InboundDeleteByNameReq is the request payload for DELETE /api/inbounds and MCP tool delete_inbound.
 type InboundDeleteByNameReq struct {
-	Target    string `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
-	Container string `json:"container" jsonschema:"Container type owning the inbound: 'xray', 'snell', 'hysteria', or 'mihomo' (required)"`
-	Name      string `json:"name" jsonschema:"Inbound tag/name to delete (required)"`
-	Force     bool   `json:"force,omitempty" jsonschema:"Force deletion even if active chain inbounds reference this inbound (revokes downstream relays)"`
+	Target         string `json:"target,omitempty" jsonschema:"Target node name, node_id, or 'all' (defaults to the local node when omitted)"`
+	Container      string `json:"container" jsonschema:"Container type owning the inbound: 'xray', 'snell', 'hysteria', 'mihomo', or 'singbox' (required)"`
+	Name           string `json:"name" jsonschema:"Inbound tag/name to delete (required)"`
+	Force          bool   `json:"force,omitempty" jsonschema:"Force deletion even if active chain inbounds or outbounds reference this exit inbound (revokes downstream relays)"`
+	DeleteOutbound bool   `json:"delete_outbound,omitempty" jsonschema:"When deleting a chain inbound bound to outbound_tag, also delete the bound outbound and cascade-revoke its exit relay (default false preserves the outbound and relay; fails with 409 if other active inbounds still reference it)"`
 }
 
 func (s *HttpServer) inboundDeleteByNameEndpoint() Endpoint[InboundDeleteByNameReq, map[string]any] {
@@ -99,7 +102,7 @@ func (s *HttpServer) inboundDeleteByNameEndpoint() Endpoint[InboundDeleteByNameR
 		Scope:          ScopeAdmin,
 		Help:           inboundDeleteByNameHelp,
 		MCPName:        "delete_inbound",
-		MCPDescription: "Delete an inbound by container type and inbound tag name on the target cluster node(s). Returns 409 conflict if referenced by active upstream chain inbounds unless force=true; deleting an upstream chain inbound automatically revokes its exit relay. Target defaults to the local node when omitted.",
+		MCPDescription: "Delete an inbound by container type and inbound tag name on the target cluster node(s). Returns 409 conflict if an exit inbound is referenced by active upstream chain inbounds/outbounds unless force=true. For unified chain inbounds bound via outbound_tag, the bound outbound and its exit relay are preserved by default (delete_outbound=false); pass delete_outbound=true to also delete the outbound and cascade-revoke its relay (returns 409 atomically if another active inbound still references that outbound). Target defaults to the local node when omitted.",
 		ReadOnly:       false,
 		Destructive:    true,
 		Execute: func(ctx context.Context, caller Caller, req InboundDeleteByNameReq) (map[string]any, error) {
@@ -121,13 +124,20 @@ func (s *HttpServer) inboundDeleteByNameEndpoint() Endpoint[InboundDeleteByNameR
 			_, failedList, _ := rpcClient.ReqToMultiEndNodeServer(
 				ctx,
 				client.DeleteInboundByNameReqType,
-				&proto.DeleteInboundByNameReq{Container: req.Container, Name: req.Name, Force: req.Force},
+				&proto.DeleteInboundByNameReq{
+					Container:      req.Container,
+					Name:           req.Name,
+					Force:          req.Force,
+					DeleteOutbound: req.DeleteOutbound,
+				},
 				s.GetClusterToken(),
 			)
 			if len(failedList) != 0 {
 				errMsg := joinFailedList(failedList)
 				log.Errorf("Err=%s|OpType=deleteInboundByName|Target=%s|Container=%s|Name=%s", errMsg, req.Target, req.Container, req.Name)
-				if strings.Contains(errMsg, "referenced by active chain inbound") {
+				if strings.Contains(errMsg, "[code=602]") ||
+					strings.Contains(errMsg, "referenced by active chain inbound") ||
+					strings.Contains(errMsg, "still referenced by") {
 					return nil, NewEndpointErr(409, errMsg)
 				}
 				return nil, NewEndpointErr(500, errMsg)

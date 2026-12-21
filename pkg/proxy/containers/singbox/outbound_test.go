@@ -231,7 +231,7 @@ func TestSingboxOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 		t.Fatalf("config mode = %v err = %v, want 0600", info.Mode().Perm(), err)
 	}
 	gotTags := singboxOutboundTags(t, readSingboxConfigMap(t, c.ConfigFile()))
-	wantTags := []string{"direct", "__chain_out__:chain-in", "__out__:alpha", "__out__:zebra:shadowtls", "__out__:zebra"}
+	wantTags := []string{"direct", "__out__:alpha", "__out__:chain-in", "__out__:zebra:shadowtls", "__out__:zebra"}
 	if !reflect.DeepEqual(gotTags, wantTags) {
 		t.Fatalf("disk outbound tags = %v, want %v", gotTags, wantTags)
 	}
@@ -258,10 +258,13 @@ func TestSingboxOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 	}
 
 	list := c.ListOutbounds()
-	if len(list) != 2 || list[0].Tag != "alpha" || list[1].Tag != "zebra" {
-		t.Fatalf("ListOutbounds = %+v, want [alpha, zebra]", list)
+	if len(list) != 3 || list[0].Tag != "alpha" || list[1].Tag != "chain-in" || list[2].Tag != "zebra" {
+		t.Fatalf("ListOutbounds = %+v, want [alpha, chain-in, zebra]", list)
 	}
-	list[1].ChainRef.ExitNodeID = "mutated-list"
+	if list[1].ManagedBy != contracts.OutboundManagedByChainInbound {
+		t.Fatalf("chain-in ManagedBy = %q, want %q", list[1].ManagedBy, contracts.OutboundManagedByChainInbound)
+	}
+	list[2].ChainRef.ExitNodeID = "mutated-list"
 	if gotZ3, _ := c.GetOutbound("zebra"); gotZ3.ChainRef.ExitNodeID != "n-1" {
 		t.Fatalf("ChainRef not cloned on ListOutbounds: %+v", gotZ3.ChainRef)
 	}
@@ -287,7 +290,7 @@ func TestSingboxOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 	}
 
 	gotTags = singboxOutboundTags(t, readSingboxConfigMap(t, c.ConfigFile()))
-	wantTags = []string{"direct", "__chain_out__:chain-in", "__out__:alpha", "__out__:zebra"}
+	wantTags = []string{"direct", "__out__:alpha", "__out__:chain-in", "__out__:zebra"}
 	if !reflect.DeepEqual(gotTags, wantTags) {
 		t.Fatalf("disk outbound tags after update = %v, want %v", gotTags, wantTags)
 	}
@@ -320,9 +323,17 @@ func TestSingboxOutbound_CRUD_Sort_Clone_PreserveFields(t *testing.T) {
 		t.Fatalf("zebra still in store: rec=%+v err=%v", rec, err)
 	}
 	gotTags = singboxOutboundTags(t, readSingboxConfigMap(t, c.ConfigFile()))
-	wantTags = []string{"direct", "__chain_out__:chain-in", "__out__:alpha"}
+	wantTags = []string{"direct", "__out__:alpha", "__out__:chain-in"}
 	if !reflect.DeepEqual(gotTags, wantTags) {
 		t.Fatalf("disk outbound tags after remove = %v, want %v", gotTags, wantTags)
+	}
+
+	// RemoveInboundConfig leaves the auto-created chain-in outbound alive.
+	if err := c.RemoveInboundConfig("chain-in"); err != nil {
+		t.Fatalf("RemoveInboundConfig chain-in: %v", err)
+	}
+	if _, ok := c.GetOutbound("chain-in"); !ok {
+		t.Fatal("RemoveInboundConfig must keep chain-in outbound alive")
 	}
 }
 
@@ -590,18 +601,21 @@ func TestSingboxOutbound_StartAndRestoreLoadingCorruptSkipAndUnchangedSkip(t *te
 	defer func() { _ = c.Stop() }()
 
 	list := c.ListOutbounds()
-	if len(list) != 2 || list[0].Tag != "good-a" || list[1].Tag != "good-b" {
-		t.Fatalf("ListOutbounds after Start = %+v, want [good-a, good-b]", list)
+	if len(list) != 3 || list[0].Tag != "chain-in-chain" || list[1].Tag != "good-a" || list[2].Tag != "good-b" {
+		t.Fatalf("ListOutbounds after Start = %+v, want [chain-in-chain, good-a, good-b]", list)
 	}
-	if list[0].ChainRef != nil {
-		t.Fatalf("expected corrupt chain_ref_json ignored, got %+v", list[0].ChainRef)
+	if list[0].ManagedBy != contracts.OutboundManagedByChainInbound {
+		t.Fatalf("migrated outbound ManagedBy = %q, want %q", list[0].ManagedBy, contracts.OutboundManagedByChainInbound)
 	}
-	if list[1].ChainRef == nil || list[1].ChainRef.ExitNodeID != "n-b" {
-		t.Fatalf("expected valid chain_ref preserved, got %+v", list[1].ChainRef)
+	if list[1].ChainRef != nil {
+		t.Fatalf("expected corrupt chain_ref_json ignored, got %+v", list[1].ChainRef)
+	}
+	if list[2].ChainRef == nil || list[2].ChainRef.ExitNodeID != "n-b" {
+		t.Fatalf("expected valid chain_ref preserved, got %+v", list[2].ChainRef)
 	}
 
 	gotTags := singboxOutboundTags(t, readSingboxConfigMap(t, c.ConfigFile()))
-	wantTags := []string{"direct", "__chain_out__:in-chain", "__out__:good-a", "__out__:good-b"}
+	wantTags := []string{"direct", "__out__:chain-in-chain", "__out__:good-a", "__out__:good-b"}
 	if !reflect.DeepEqual(gotTags, wantTags) {
 		t.Fatalf("disk outbound tags after Start = %v, want %v", gotTags, wantTags)
 	}
@@ -630,7 +644,7 @@ func TestSingboxOutbound_StartAndRestoreLoadingCorruptSkipAndUnchangedSkip(t *te
 		t.Fatal("Restore did not restart process after outbound change")
 	}
 	gotTags = singboxOutboundTags(t, readSingboxConfigMap(t, c.ConfigFile()))
-	wantTags = []string{"direct", "__chain_out__:in-chain", "__out__:good-a", "__out__:good-b", "__out__:good-c"}
+	wantTags = []string{"direct", "__out__:chain-in-chain", "__out__:good-a", "__out__:good-b", "__out__:good-c"}
 	if !reflect.DeepEqual(gotTags, wantTags) {
 		t.Fatalf("disk outbound tags after Restore = %v, want %v", gotTags, wantTags)
 	}

@@ -257,6 +257,17 @@ func (s *EndNodeServer) DeleteOutbound(ctx context.Context, req *proto.DeleteOut
 			errMsg = fmt.Sprintf("container %s does not support standalone outbounds", ct)
 			return fmt.Errorf("%s", errMsg)
 		}
+		refs, refErr := s.findInboundsReferencingOutbound(c, ct, tag, "")
+		if refErr != nil {
+			errCode = outboundErrCodeInternal
+			errMsg = fmt.Sprintf("check inbound references for outbound %s:%s failed: %v", ct, tag, refErr)
+			return refErr
+		}
+		if len(refs) > 0 {
+			errCode = outboundErrCodeConflict
+			errMsg = fmt.Sprintf("outbound %s:%s is still referenced by active inbound(s): %s; delete referencing inbound(s) first", ct, tag, strings.Join(refs, ", "))
+			return fmt.Errorf("%s", errMsg)
+		}
 		if prev, found := om.GetOutbound(tag); found && prev.ChainRef != nil && !prev.ChainRef.IsEmpty() {
 			prevChainRef = prev.ChainRef.Clone()
 		}

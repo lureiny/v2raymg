@@ -41,6 +41,7 @@ type Detail struct {
 	InboundType   contracts.InboundType   `json:"inbound_type"`
 	Groups        []string                `json:"groups,omitempty"`
 	Remark        string                  `json:"remark,omitempty"`
+	OutboundTag   string                  `json:"outbound_tag,omitempty"`
 	ChainProtocol string                  `json:"chain_protocol,omitempty"`
 	ChainTarget   string                  `json:"chain_target,omitempty"`
 	ChainRef      *contracts.ChainRef     `json:"chain_ref,omitempty"`
@@ -111,6 +112,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 	inboundType := contracts.InboundTypeDirect
 	var groups []string
 	var remark string
+	var outboundTag string
 	var chainProtocol, chainTarget string
 	var chainRef *contracts.ChainRef
 	if meta != nil {
@@ -124,6 +126,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 		}
 		remark = meta.Remark
 		if inboundType == contracts.InboundTypeChain {
+			outboundTag = meta.OutboundTag
 			if summarizeChain != nil && meta.ChainOutboundURI != "" {
 				chainProtocol, chainTarget = summarizeChain(meta.ChainOutboundURI)
 			}
@@ -144,6 +147,7 @@ func BuildDetail(containerType contracts.ContainerType, inb Inbound, meta *contr
 		InboundType:   inboundType,
 		Groups:        groups,
 		Remark:        remark,
+		OutboundTag:   outboundTag,
 		ChainProtocol: chainProtocol,
 		ChainTarget:   chainTarget,
 		ChainRef:      chainRef,

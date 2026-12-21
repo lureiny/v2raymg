@@ -878,15 +878,38 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 
 	t.Run("outbounds", func(t *testing.T) {
 		const (
-			obUser     = "e2e-ob-normal"
-			obPass     = "e2e-ob-pass-123456"
-			obTag      = "e2e-ob-ext"
-			obRelayTag = "e2e-ob-relay"
-			exitTag    = "e2e-ob-exit-in"
-			obSecret1  = "ob-secret-pw-1111"
-			obSecret2  = "ob-secret-pw-2222"
+			obUser      = "e2e-ob-normal"
+			obPass      = "e2e-ob-pass-123456"
+			obTag       = "e2e-ob-ext"
+			obRelayTag  = "e2e-ob-relay"
+			exitTag     = "e2e-ob-exit-in"
+			obSecret1   = "ob-secret-pw-1111"
+			obSecret2   = "ob-secret-pw-2222"
+			obSharedTag = "e2e-ob-shared"
+			sharedIn1   = "e2e-shared-in-1"
+			sharedIn2   = "e2e-shared-in-2"
+			sharedSec1  = "ob-shared-secret-1111"
+			sharedSec2  = "ob-shared-secret-2222"
+			oneClickEx1 = "e2e-ob-exit-1click-1"
+			oneClickEx2 = "e2e-ob-exit-1click-2"
+			oneClickIn1 = "e2e-1click-in-1"
+			oneClickIn2 = "e2e-1click-in-2"
 		)
+		var oneClickOb1, oneClickOb2 string
 		t.Cleanup(func() {
+			_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{"target": nodeA.name, "container": "mihomo", "name": sharedIn1})
+			_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{"target": nodeA.name, "container": "mihomo", "name": sharedIn2})
+			_, _, _ = nodeA.apiDelete("/api/outbounds/"+obSharedTag, map[string]any{"target": nodeA.name, "container": "mihomo"})
+			_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{"target": nodeA.name, "container": "mihomo", "name": oneClickIn1, "delete_outbound": true})
+			_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{"target": nodeA.name, "container": "mihomo", "name": oneClickIn2, "delete_outbound": true})
+			if oneClickOb1 != "" {
+				_, _, _ = nodeA.apiDelete("/api/outbounds/"+oneClickOb1, map[string]any{"target": nodeA.name, "container": "mihomo"})
+			}
+			if oneClickOb2 != "" {
+				_, _, _ = nodeA.apiDelete("/api/outbounds/"+oneClickOb2, map[string]any{"target": nodeA.name, "container": "mihomo"})
+			}
+			_, _, _ = nodeB.apiDelete("/api/inbounds", map[string]any{"target": nodeB.name, "container": "mihomo", "name": oneClickEx1, "force": true})
+			_, _, _ = nodeB.apiDelete("/api/inbounds", map[string]any{"target": nodeB.name, "container": "mihomo", "name": oneClickEx2, "force": true})
 			_, _, _ = nodeA.apiDelete("/api/outbounds/"+obTag, map[string]any{"target": nodeA.name, "container": "mihomo"})
 			_, _, _ = nodeA.apiDelete("/api/outbounds/"+obRelayTag, map[string]any{"target": nodeA.name, "container": "mihomo"})
 			_, _, _ = nodeB.apiDelete("/api/inbounds", map[string]any{"target": nodeB.name, "container": "mihomo", "name": exitTag})
@@ -1149,12 +1172,353 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		// Delete swapped outbound cleanly.
 		code, body, err = nodeA.apiDelete("/api/outbounds/"+obRelayTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
 		requireOK(t, "DELETE /api/outbounds/:tag after swap", code, body, err)
+
+		// 5. Stage 2: Shared outbound lifecycle on 3-node cluster.
+		code, body, err = nodeA.apiPost("/api/outbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"tag":       obSharedTag,
+			"uri":       "socks5://shareduser1:" + sharedSec1 + "@203.0.113.30:1080#SharedV1",
+			"remark":    "Shared OB v1",
+		})
+		requireOK(t, "POST /api/outbounds shared", code, body, err)
+
+		for _, inTag := range []string{sharedIn1, sharedIn2} {
+			code, body, err = nodeA.apiPost("/api/inbound/fast", map[string]any{
+				"target":       nodeA.name,
+				"tag":          inTag,
+				"container":    "mihomo",
+				"protocol":     "ss",
+				"method":       "2022-blake3-aes-256-gcm",
+				"inbound_type": "chain",
+				"outbound_tag": obSharedTag,
+				"groups":       []string{"default"},
+			})
+			requireOK(t, "POST /api/inbound/fast with outbound_tag "+inTag, code, body, err)
+			var fastResp struct {
+				OutboundTag string `json:"outbound_tag"`
+			}
+			if err := json.Unmarshal(body, &fastResp); err != nil {
+				t.Fatalf("decode fast-add %s: %v (body=%s)", inTag, err, truncate(string(body), 400))
+			}
+			if fastResp.OutboundTag != obSharedTag {
+				t.Fatalf("fast-add %s outbound_tag=%q, want %q (body=%s)", inTag, fastResp.OutboundTag, obSharedTag, truncate(string(body), 400))
+			}
+		}
+
+		assertSharedInboundViews := func(label, wantTarget, forbiddenUser, forbiddenSecret string) {
+			t.Helper()
+			// GET /api/inbounds from peer nodeC.
+			lCode, lBody, lErr := nodeC.apiGet("/api/inbounds", url.Values{"target": {nodeA.name}})
+			requireOK(t, label+" GET /api/inbounds", lCode, lBody, lErr)
+			rawList := string(lBody)
+			if strings.Contains(rawList, forbiddenSecret) || strings.Contains(rawList, forbiddenUser) ||
+				strings.Contains(rawList, "chain_uri") || strings.Contains(rawList, "chain_outbound_uri") {
+				t.Fatalf("SECURITY: %s GET /api/inbounds leaked secret/uri field: %s", label, truncate(rawList, 600))
+			}
+			var byNode map[string][]struct {
+				Container     string `json:"container"`
+				Name          string `json:"name"`
+				OutboundTag   string `json:"outbound_tag"`
+				ChainProtocol string `json:"chain_protocol"`
+				ChainTarget   string `json:"chain_target"`
+			}
+			if err := json.Unmarshal(lBody, &byNode); err != nil {
+				t.Fatalf("%s decode GET /api/inbounds: %v", label, err)
+			}
+			found := map[string]bool{}
+			for _, it := range byNode[nodeA.name] {
+				if it.Name == sharedIn1 || it.Name == sharedIn2 {
+					found[it.Name] = true
+					if it.OutboundTag != obSharedTag || it.ChainProtocol != "socks5" || it.ChainTarget != wantTarget {
+						t.Errorf("%s GET /api/inbounds[%s] unexpected: %+v (want outbound=%s target=%s)",
+							label, it.Name, it, obSharedTag, wantTarget)
+					}
+				}
+			}
+			if !found[sharedIn1] || !found[sharedIn2] {
+				t.Fatalf("%s GET /api/inbounds missing shared inbounds: %+v", label, found)
+			}
+
+			// GET /api/inbound for both tags.
+			for _, inTag := range []string{sharedIn1, sharedIn2} {
+				dCode, dBody, dErr := nodeC.apiGet("/api/inbound", url.Values{
+					"target":    {nodeA.name},
+					"src_tag":   {inTag},
+					"container": {"mihomo"},
+				})
+				requireOK(t, label+" GET /api/inbound "+inTag, dCode, dBody, dErr)
+				rawDet := string(dBody)
+				if strings.Contains(rawDet, forbiddenSecret) || strings.Contains(rawDet, forbiddenUser) ||
+					strings.Contains(rawDet, "chain_uri") || strings.Contains(rawDet, "chain_outbound_uri") {
+					t.Fatalf("SECURITY: %s GET /api/inbound(%s) leaked secret/uri field: %s", label, inTag, truncate(rawDet, 600))
+				}
+				var detMap map[string]string
+				if err := json.Unmarshal(dBody, &detMap); err != nil {
+					t.Fatalf("%s decode GET /api/inbound(%s) map: %v", label, inTag, err)
+				}
+				var det struct {
+					OutboundTag   string `json:"outbound_tag"`
+					ChainProtocol string `json:"chain_protocol"`
+					ChainTarget   string `json:"chain_target"`
+				}
+				if err := json.Unmarshal([]byte(detMap[nodeA.name]), &det); err != nil {
+					t.Fatalf("%s decode GET /api/inbound(%s) detail: %v", label, inTag, err)
+				}
+				if det.OutboundTag != obSharedTag || det.ChainProtocol != "socks5" || det.ChainTarget != wantTarget {
+					t.Errorf("%s GET /api/inbound(%s) unexpected: %+v (want outbound=%s target=%s)",
+						label, inTag, det, obSharedTag, wantTarget)
+				}
+			}
+		}
+
+		assertSharedInboundViews("initial-shared", "203.0.113.30:1080", "shareduser1", sharedSec1)
+
+		// Hot-update shared outbound and confirm both inbounds immediately reflect the new backend.
+		code, body, err = nodeA.apiPut("/api/outbounds/"+obSharedTag, map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"uri":       "socks5://shareduser2:" + sharedSec2 + "@203.0.113.31:2080#SharedV2",
+			"remark":    "Shared OB v2",
+		})
+		requireOK(t, "PUT /api/outbounds shared hot-update", code, body, err)
+		assertSharedInboundViews("updated-shared", "203.0.113.31:2080", "shareduser2", sharedSec2)
+
+		// DELETE /api/outbounds/:tag returns 409 while referenced by active inbounds.
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+obSharedTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		if err != nil {
+			t.Fatalf("DELETE referenced shared outbound: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("DELETE referenced shared outbound: got %d, want 409 (body=%s)", code, truncate(string(body), 400))
+		}
+		if !strings.Contains(string(body), sharedIn1) || !strings.Contains(string(body), sharedIn2) {
+			t.Errorf("DELETE referenced shared outbound 409 missing inbound refs: %s", truncate(string(body), 400))
+		}
+
+		// DELETE 1st inbound with delete_outbound=true returns 409 while 2nd inbound still references it;
+		// BOTH inbounds and the outbound remain intact!
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":          nodeA.name,
+			"container":       "mihomo",
+			"name":            sharedIn1,
+			"delete_outbound": true,
+		})
+		if err != nil {
+			t.Fatalf("DELETE sharedIn1 delete_outbound=true: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("DELETE sharedIn1 delete_outbound=true: got %d, want 409 (body=%s)", code, truncate(string(body), 400))
+		}
+		if !strings.Contains(string(body), sharedIn2) {
+			t.Errorf("DELETE sharedIn1 409 missing ref %q: %s", sharedIn2, truncate(string(body), 400))
+		}
+		assertSharedInboundViews("after-delete-outbound-409", "203.0.113.31:2080", "shareduser2", sharedSec2)
+
+		// Default DELETE (delete_outbound omitted/false) on 1st inbound returns 200, keeping outbound AND 2nd inbound alive.
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"name":      sharedIn1,
+		})
+		requireOK(t, "DELETE sharedIn1 default delete_outbound=false", code, body, err)
+
+		code, body, err = nodeC.apiGet("/api/inbound", url.Values{
+			"target":    {nodeA.name},
+			"src_tag":   {sharedIn2},
+			"container": {"mihomo"},
+		})
+		requireOK(t, "GET sharedIn2 after deleting sharedIn1", code, body, err)
+		code, body, err = nodeC.apiGet("/api/outbounds", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/outbounds after deleting sharedIn1", code, body, err)
+		if !strings.Contains(string(body), obSharedTag) {
+			t.Fatalf("shared outbound %q disappeared after default DELETE of sharedIn1: %s", obSharedTag, truncate(string(body), 500))
+		}
+
+		// DELETE 2nd inbound with delete_outbound=true deletes BOTH inbound AND outbound!
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":          nodeA.name,
+			"container":       "mihomo",
+			"name":            sharedIn2,
+			"delete_outbound": true,
+		})
+		requireOK(t, "DELETE sharedIn2 delete_outbound=true", code, body, err)
+
+		code, body, err = nodeC.apiGet("/api/outbounds", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/outbounds after deleting sharedIn2 with delete_outbound=true", code, body, err)
+		if strings.Contains(string(body), obSharedTag) {
+			t.Fatalf("shared outbound %q still present after delete_outbound=true on last inbound: %s", obSharedTag, truncate(string(body), 500))
+		}
+		code, body, err = nodeC.apiGet("/api/inbounds", url.Values{"target": {nodeA.name}})
+		requireOK(t, "GET /api/inbounds after deleting sharedIn2", code, body, err)
+		if strings.Contains(string(body), sharedIn1) || strings.Contains(string(body), sharedIn2) {
+			t.Fatalf("shared inbounds still present after deletion: %s", truncate(string(body), 600))
+		}
+
+		// 6. Stage 2: 1-click POST /api/inbound/fast with chain_target.
+		// (a) Default DELETE keeps outbound & exit relay alive; explicit DELETE /api/outbounds/:tag revokes relay.
+		code, body, err = nodeB.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeB.name,
+			"tag":          oneClickEx1,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"inbound_type": "direct",
+		})
+		requireOK(t, "POST /api/inbound/fast oneClickEx1", code, body, err)
+
+		code, body, err = nodeA.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeA.name,
+			"tag":          oneClickIn1,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"inbound_type": "chain",
+			"chain_target": map[string]any{
+				"node":          nodeB.name,
+				"container":     "mihomo",
+				"inbound":       oneClickEx1,
+				"host_override": "203.0.113.55",
+			},
+		})
+		requireOK(t, "POST /api/inbound/fast oneClickIn1 chain_target", code, body, err)
+		var oc1Resp struct {
+			OutboundTag string `json:"outbound_tag"`
+			ChainRef    *struct {
+				ExitInboundTag string `json:"exit_inbound_tag"`
+				RelayID        string `json:"relay_id"`
+			} `json:"chain_ref"`
+		}
+		if err := json.Unmarshal(body, &oc1Resp); err != nil {
+			t.Fatalf("decode oneClickIn1 resp: %v (body=%s)", err, truncate(string(body), 500))
+		}
+		if oc1Resp.OutboundTag == "" || oc1Resp.ChainRef == nil || oc1Resp.ChainRef.RelayID == "" {
+			t.Fatalf("oneClickIn1 missing outbound_tag or chain_ref: %+v (body=%s)", oc1Resp, truncate(string(body), 500))
+		}
+		oneClickOb1 = oc1Resp.OutboundTag
+
+		// GET /api/outbounds shows auto-created outbound with managed_by=="chain_inbound" and chain_ref attached.
+		code, body, err = nodeA.apiGet("/api/outbounds", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/outbounds for oneClickOb1", code, body, err)
+		var ocObs struct {
+			Nodes map[string][]struct {
+				Tag       string `json:"tag"`
+				ManagedBy string `json:"managed_by"`
+				ChainRef  *struct {
+					ExitInboundTag string `json:"exit_inbound_tag"`
+					RelayID        string `json:"relay_id"`
+				} `json:"chain_ref"`
+			} `json:"nodes"`
+		}
+		if err := json.Unmarshal(body, &ocObs); err != nil {
+			t.Fatalf("decode GET /api/outbounds for oneClickOb1: %v", err)
+		}
+		foundOC1 := false
+		for _, ob := range ocObs.Nodes[nodeA.name] {
+			if ob.Tag == oneClickOb1 {
+				foundOC1 = true
+				if ob.ManagedBy != "chain_inbound" || ob.ChainRef == nil || ob.ChainRef.RelayID != oc1Resp.ChainRef.RelayID || ob.ChainRef.ExitInboundTag != oneClickEx1 {
+					t.Fatalf("unexpected auto-created outbound %s: %+v", oneClickOb1, ob)
+				}
+			}
+		}
+		if !foundOC1 {
+			t.Fatalf("GET /api/outbounds missing auto-created outbound %q: %+v", oneClickOb1, ocObs.Nodes[nodeA.name])
+		}
+
+		// Default DELETE /api/inbounds (no delete_outbound) deletes inbound while keeping outbound AND exit relay alive.
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"name":      oneClickIn1,
+		})
+		requireOK(t, "DELETE oneClickIn1 default delete_outbound=false", code, body, err)
+
+		code, body, err = nodeB.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": "mihomo",
+			"name":      oneClickEx1,
+		})
+		if err != nil {
+			t.Fatalf("DELETE oneClickEx1 while detached outbound holds relay: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("DELETE oneClickEx1 after default inbound delete: got %d, want 409 (body=%s)", code, truncate(string(body), 400))
+		}
+
+		// DELETE /api/outbounds/:tag deletes outbound AND revokes exit relay -> exit inbound deletes 200.
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+oneClickOb1+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		requireOK(t, "DELETE oneClickOb1", code, body, err)
+		oneClickOb1 = ""
+
+		code, body, err = nodeB.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": "mihomo",
+			"name":      oneClickEx1,
+		})
+		requireOK(t, "DELETE oneClickEx1 after DELETE /api/outbounds", code, body, err)
+
+		// (b) 2nd 1-click chain_target deleted with delete_outbound=true revokes exit relay immediately.
+		code, body, err = nodeB.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeB.name,
+			"tag":          oneClickEx2,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"inbound_type": "direct",
+		})
+		requireOK(t, "POST /api/inbound/fast oneClickEx2", code, body, err)
+
+		code, body, err = nodeA.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeA.name,
+			"tag":          oneClickIn2,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"inbound_type": "chain",
+			"chain_target": map[string]any{
+				"node":          nodeB.name,
+				"container":     "mihomo",
+				"inbound":       oneClickEx2,
+				"host_override": "203.0.113.55",
+			},
+		})
+		requireOK(t, "POST /api/inbound/fast oneClickIn2 chain_target", code, body, err)
+		var oc2Resp struct {
+			OutboundTag string `json:"outbound_tag"`
+		}
+		if err := json.Unmarshal(body, &oc2Resp); err != nil || oc2Resp.OutboundTag == "" {
+			t.Fatalf("oneClickIn2 missing outbound_tag: err=%v body=%s", err, truncate(string(body), 500))
+		}
+		oneClickOb2 = oc2Resp.OutboundTag
+
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":          nodeA.name,
+			"container":       "mihomo",
+			"name":            oneClickIn2,
+			"delete_outbound": true,
+		})
+		requireOK(t, "DELETE oneClickIn2 delete_outbound=true", code, body, err)
+		oneClickOb2 = ""
+
+		code, body, err = nodeA.apiGet("/api/outbounds", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/outbounds after oneClickIn2 delete_outbound=true", code, body, err)
+		if strings.Contains(string(body), oc2Resp.OutboundTag) {
+			t.Fatalf("oneClickOb2 %q still present after delete_outbound=true: %s", oc2Resp.OutboundTag, truncate(string(body), 500))
+		}
+
+		code, body, err = nodeB.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": "mihomo",
+			"name":      oneClickEx2,
+		})
+		requireOK(t, "DELETE oneClickEx2 after oneClickIn2 delete_outbound=true", code, body, err)
 	})
 
 	const sharedChainTag = "e2e-chain-shared"
 	t.Cleanup(func() {
 		_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{
-			"target": "all", "container": "mihomo", "name": sharedChainTag,
+			"target": "all", "container": "mihomo", "name": sharedChainTag, "delete_outbound": true,
 		})
 	})
 

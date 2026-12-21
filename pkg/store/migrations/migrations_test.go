@@ -27,8 +27,117 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 22 {
-		t.Errorf("expected 22 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 23 {
+		t.Errorf("expected 23 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion23_InboundOutboundTag(t *testing.T) {
+	m := migrations.All[22] // version 23
+	if m.Version != 23 {
+		t.Fatalf("expected version 23, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"ALTER TABLE inbounds ADD COLUMN outbound_tag TEXT NOT NULL DEFAULT ''",
+		"idx_inbounds_outbound",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 23 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v23.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v23: %v", err)
+	}
+	if !indexExists(t, db, "idx_inbounds_outbound") {
+		t.Fatal("idx_inbounds_outbound index should exist after v23")
+	}
+
+	if _, err := db.DB().Exec(`INSERT INTO inbounds (tag, container_type, native_json) VALUES ('in-v23', 'xray', '{}')`); err != nil {
+		t.Fatalf("insert inbound: %v", err)
+	}
+	var outboundTag string
+	if err := db.DB().QueryRow(`SELECT outbound_tag FROM inbounds WHERE tag = 'in-v23'`).Scan(&outboundTag); err != nil {
+		t.Fatalf("scan outbound_tag default: %v", err)
+	}
+	if outboundTag != "" {
+		t.Errorf("outbound_tag default = %q, want empty", outboundTag)
+	}
+}
+
+func TestVersion23_UpgradeFromV22(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v22-upgrade.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if err := store.Migrate(db, migrations.All[:22]); err != nil {
+		_ = db.Close()
+		t.Fatalf("Migrate v1-22: %v", err)
+	}
+
+	if _, err := db.DB().Exec(`
+		INSERT INTO inbounds (
+			tag, container_type, cert_source, cert_domain, native_json,
+			inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json
+		) VALUES
+			('direct-1', 'xray', '', '', '{"tag":"direct-1","port":10001}', 'direct', '["vip"]', '', 'Direct 1', ''),
+			('legacy-chain', 'mihomo', '', '', '{"tag":"legacy-chain","port":10002}', 'chain', '["vip"]', 'socks5://user:pass@203.0.113.10:1080#us', 'Legacy Chain', '{"exit_node_id":"node-b","relay_id":"relay-1"}');
+	`); err != nil {
+		_ = db.Close()
+		t.Fatalf("seed v22 data: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close v22 db: %v", err)
+	}
+
+	sm, err := store.NewStoreManager(dbPath, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager upgrade v22->v23: %v", err)
+	}
+	defer sm.Close()
+
+	if !indexExists(t, sm.DB(), "idx_inbounds_outbound") {
+		t.Fatal("idx_inbounds_outbound index missing after v22->v23 upgrade")
+	}
+
+	direct, err := sm.InboundStore().Get("direct-1")
+	if err != nil || direct == nil {
+		t.Fatalf("Get direct-1: rec=%v err=%v", direct, err)
+	}
+	if direct.OutboundTag != "" {
+		t.Errorf("direct-1 OutboundTag = %q, want empty", direct.OutboundTag)
+	}
+
+	chainInb, err := sm.InboundStore().Get("legacy-chain")
+	if err != nil || chainInb == nil {
+		t.Fatalf("Get legacy-chain: rec=%v err=%v", chainInb, err)
+	}
+	if chainInb.OutboundTag != "chain-legacy-chain" {
+		t.Fatalf("legacy-chain OutboundTag = %q, want chain-legacy-chain", chainInb.OutboundTag)
+	}
+	if chainInb.ChainOutboundURI != "" || chainInb.ChainRefJSON != "" {
+		t.Fatalf("legacy-chain legacy fields not cleared: uri=%q ref=%q", chainInb.ChainOutboundURI, chainInb.ChainRefJSON)
+	}
+
+	ob, err := sm.OutboundStore().Get("mihomo", "chain-legacy-chain")
+	if err != nil || ob == nil {
+		t.Fatalf("OutboundStore.Get(mihomo, chain-legacy-chain): rec=%v err=%v", ob, err)
+	}
+	if ob.ManagedBy != "chain_inbound" || ob.Remark != "Legacy Chain" || !strings.Contains(ob.ChainRefJSON, "relay-1") {
+		t.Fatalf("unexpected migrated outbound: %+v", ob)
+	}
+
+	// Re-running Migrate must be idempotent.
+	if err := store.Migrate(sm.DB(), migrations.All); err != nil {
+		t.Fatalf("idempotent re-migrate v23 failed: %v", err)
 	}
 }
 
@@ -166,8 +275,8 @@ func TestVersion22_UpgradeFromV21(t *testing.T) {
 	if err != nil || chainInb == nil {
 		t.Fatalf("InboundStore.Get(chain-us): rec=%v err=%v", chainInb, err)
 	}
-	if chainInb.InboundType != "chain" || chainInb.ChainOutboundURI != "socks5://user:pass@203.0.113.10:1080#us" || chainInb.Remark != "Chain US" || !strings.Contains(chainInb.ChainRefJSON, "relay-1") {
-		t.Fatalf("chain-us fields corrupted after upgrade: %+v", chainInb)
+	if chainInb.InboundType != "chain" || chainInb.OutboundTag != "chain-us" || chainInb.ChainOutboundURI != "" || chainInb.Remark != "Chain US" || chainInb.ChainRefJSON != "" {
+		t.Fatalf("chain-us fields unexpected after upgrade to latest: %+v", chainInb)
 	}
 
 	states, err := sm.ContainerStateStore().List()
@@ -194,6 +303,15 @@ func TestVersion22_UpgradeFromV21(t *testing.T) {
 		t.Fatalf("unexpected one_time_sub_tokens after upgrade: %+v", tokens)
 	}
 
+	// Legacy chain-us was auto-migrated to outbounds (mihomo, chain-us).
+	migratedOB, err := sm.OutboundStore().Get("mihomo", "chain-us")
+	if err != nil || migratedOB == nil {
+		t.Fatalf("OutboundStore.Get(mihomo, chain-us): rec=%v err=%v", migratedOB, err)
+	}
+	if migratedOB.URI != "socks5://user:pass@203.0.113.10:1080#us" || migratedOB.ManagedBy != "chain_inbound" || !strings.Contains(migratedOB.ChainRefJSON, "relay-1") {
+		t.Fatalf("unexpected migrated outbound for chain-us: %+v", migratedOB)
+	}
+
 	// Verify OutboundStore CRUD + composite PK isolation across all 3 containers.
 	for _, ct := range []string{"xray", "mihomo", "singbox"} {
 		if err := sm.OutboundStore().Save(&store.OutboundRecord{
@@ -206,8 +324,8 @@ func TestVersion22_UpgradeFromV21(t *testing.T) {
 		}
 	}
 	obs, err := sm.OutboundStore().Load()
-	if err != nil || len(obs) != 3 {
-		t.Fatalf("OutboundStore.Load: len=%d err=%v", len(obs), err)
+	if err != nil || len(obs) != 4 { // 1 migrated (chain-us) + 3 shared-exit
+		t.Fatalf("OutboundStore.Load: len=%d err=%v, want 4", len(obs), err)
 	}
 	if err := sm.OutboundStore().Delete("mihomo", "shared-exit"); err != nil {
 		t.Fatalf("OutboundStore.Delete: %v", err)

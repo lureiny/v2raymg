@@ -456,15 +456,13 @@ func TestExecutor_OutboundRollback(t *testing.T) {
 	t.Run("UpdateOutbound repairs unrenderable old URI without permanent lock", func(t *testing.T) {
 		h := newChainTestHarness(t, false)
 		exec := newRunningTestExecutor(t, h)
-		exec.inboundOpMu.Lock()
-		exec.outbounds["corrupt"] = contracts.OutboundSpec{
+		exec.setOutboundSafe(contracts.OutboundSpec{
 			Tag:           "corrupt",
 			ContainerType: contracts.ContainerXray,
 			URI:           "hy2://" + testOutboundSecret + "@broken.example.com:443",
 			CreatedAt:     123,
 			ManagedBy:     "chain_inbound",
-		}
-		exec.inboundOpMu.Unlock()
+		})
 
 		require.NoError(t, exec.UpdateOutbound(ctx, contracts.OutboundSpec{
 			Tag: "corrupt",
@@ -697,7 +695,7 @@ func TestExecutor_OutboundNoInterferenceWithChainInbounds(t *testing.T) {
 	}, h.snapshotEvents())
 
 	h.mu.Lock()
-	_, hasChainOut := h.cliOutbounds["__chain_out__:ch1"]
+	_, hasChainOut := h.cliOutbounds["__out__:chain-ch1"]
 	_, hasChainRule := h.cliRules["__chain_rule__:ch1"]
 	_, hasStandalone := h.cliOutbounds["__out__:ch1"]
 	h.mu.Unlock()
@@ -705,20 +703,20 @@ func TestExecutor_OutboundNoInterferenceWithChainInbounds(t *testing.T) {
 	assert.True(t, hasChainRule)
 	assert.True(t, hasStandalone)
 
-	// Remove standalone outbound; chain inbound remains intact.
+	// Remove standalone outbound; chain inbound and its auto-derived chain-ch1 outbound remain intact.
 	h.clearEvents()
 	require.NoError(t, exec.RemoveOutbound(ctx, "ch1"))
 	assert.Equal(t, []string{"cli:rmo:__out__:ch1"}, h.snapshotEvents())
 	_, err := exec.GetInboundConfig("ch1")
 	require.NoError(t, err)
 	h.mu.Lock()
-	_, hasChainOut = h.cliOutbounds["__chain_out__:ch1"]
+	_, hasChainOut = h.cliOutbounds["__out__:chain-ch1"]
 	_, hasChainRule = h.cliRules["__chain_rule__:ch1"]
 	h.mu.Unlock()
 	assert.True(t, hasChainOut)
 	assert.True(t, hasChainRule)
 
-	// Re-add standalone outbound and remove chain inbound; standalone remains intact.
+	// Re-add standalone outbound and remove chain inbound; both standalone and chain-ch1 outbounds remain intact.
 	require.NoError(t, exec.AddOutbound(ctx, contracts.OutboundSpec{
 		Tag: "ch1",
 		URI: testOutboundVLESSURI1,
@@ -726,14 +724,16 @@ func TestExecutor_OutboundNoInterferenceWithChainInbounds(t *testing.T) {
 	h.clearEvents()
 	require.NoError(t, exec.RemoveInboundConfig("ch1"))
 	h.mu.Lock()
-	_, hasChainOut = h.cliOutbounds["__chain_out__:ch1"]
+	_, hasChainOut = h.cliOutbounds["__out__:chain-ch1"]
 	_, hasChainRule = h.cliRules["__chain_rule__:ch1"]
 	_, hasStandalone = h.cliOutbounds["__out__:ch1"]
 	h.mu.Unlock()
-	assert.False(t, hasChainOut)
+	assert.True(t, hasChainOut)
 	assert.False(t, hasChainRule)
 	assert.True(t, hasStandalone)
 	_, ok := exec.GetOutbound("ch1")
+	assert.True(t, ok)
+	_, ok = exec.GetOutbound("chain-ch1")
 	assert.True(t, ok)
 }
 

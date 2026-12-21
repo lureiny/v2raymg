@@ -342,6 +342,7 @@ message InboundInfo {
     string chain_protocol = 6;
     string chain_target = 7;
     ChainRef chain_ref = 8;
+    string outbound_tag = 9;
 }
 
 message SetInboundGroupsReq {
@@ -366,6 +367,7 @@ message DeleteInboundByNameReq {
     string container = 2; // "xray" / "snell" / "hysteria"
     string name = 3;      // inbound tag
     bool force = 4;
+    bool delete_outbound = 5;
 }
 
 message UpdateProxyReq {
@@ -434,11 +436,13 @@ message FastAddInboundReq {
     repeated string groups = 17;
     string remark = 18;
     ChainRef chain_ref = 19;
+    string outbound_tag = 20;
 }
 
 message FastAddInboundRsp {
     int32 code = 1;
     string msg = 2;
+    string outbound_tag = 3;
 }
 
 message TransferCertReq {

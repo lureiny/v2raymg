@@ -258,4 +258,9 @@ CREATE INDEX IF NOT EXISTS idx_one_time_sub_tokens_user ON one_time_sub_tokens(u
 );
 CREATE INDEX IF NOT EXISTS idx_outbounds_container ON outbounds(container_type);`,
 	},
+	{
+		Version: 23,
+		SQL: `ALTER TABLE inbounds ADD COLUMN outbound_tag TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_inbounds_outbound ON inbounds(container_type, outbound_tag);`,
+	},
 }

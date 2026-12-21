@@ -3,6 +3,7 @@ package mihomo
 import (
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -33,6 +34,11 @@ func BuildConfigWithOutbounds(base mihomoInitialConfig, inbounds []*MihomoInboun
 	sorted := append(([]*MihomoInbound)(nil), inbounds...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Tag() < sorted[j].Tag() })
 
+	outboundSet := make(map[string]struct{}, len(standaloneOutbounds))
+	for _, ob := range standaloneOutbounds {
+		outboundSet[ob.Tag] = struct{}{}
+	}
+
 	proxies := make([]any, 0, len(base.Proxies)+len(standaloneOutbounds))
 	proxies = append(proxies, base.Proxies...)
 	var chainRules []string
@@ -46,17 +52,24 @@ func BuildConfigWithOutbounds(base mihomoInitialConfig, inbounds []*MihomoInboun
 		listeners = append(listeners, entry)
 
 		if inb.GetInboundType() == contracts.InboundTypeChain {
-			proxyName := chainProxyName(inb.Tag())
-			spec, err := chain.ParseURI(inb.GetChainOutboundURI())
-			if err != nil {
-				return nil, fmt.Errorf("mihomo: parse chain uri for %q: %w", inb.Tag(), err)
+			if obTag := strings.TrimSpace(inb.GetOutboundTag()); obTag != "" {
+				if _, ok := outboundSet[obTag]; !ok {
+					return nil, fmt.Errorf("mihomo: chain inbound %q references missing outbound %q", inb.Tag(), obTag)
+				}
+				chainRules = append(chainRules, "IN-NAME,"+inb.Tag()+","+chain.OutboundKernelTag(obTag))
+			} else {
+				proxyName := chainProxyName(inb.Tag())
+				spec, err := chain.ParseURI(inb.GetChainOutboundURI())
+				if err != nil {
+					return nil, fmt.Errorf("mihomo: parse chain uri for %q: %w", inb.Tag(), err)
+				}
+				proxyDict, err := chain.RenderMihomoProxy(proxyName, spec)
+				if err != nil {
+					return nil, fmt.Errorf("mihomo: render chain proxy for %q: %w", inb.Tag(), err)
+				}
+				proxies = append(proxies, proxyDict)
+				chainRules = append(chainRules, "IN-NAME,"+inb.Tag()+","+proxyName)
 			}
-			proxyDict, err := chain.RenderMihomoProxy(proxyName, spec)
-			if err != nil {
-				return nil, fmt.Errorf("mihomo: render chain proxy for %q: %w", inb.Tag(), err)
-			}
-			proxies = append(proxies, proxyDict)
-			chainRules = append(chainRules, "IN-NAME,"+inb.Tag()+","+proxyName)
 		}
 	}
 

@@ -62,11 +62,25 @@ func (c *MihomoContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 		return nil, nil
 	}
 
-	inbounds := c.snapshotInbounds()
-	specs := make([]contracts.SubscriptionSpec, 0, len(inbounds))
+	type inboundSubSnapshot struct {
+		inb  *MihomoInbound
+		meta contracts.InboundMeta
+	}
+	c.inboundsMu.Lock()
+	snapshots := make([]inboundSubSnapshot, 0, len(c.inbounds))
+	for _, inb := range c.inbounds {
+		snapshots = append(snapshots, inboundSubSnapshot{
+			inb:  inb,
+			meta: c.enrichInboundMetaLocked(inb.Meta()),
+		})
+	}
+	c.inboundsMu.Unlock()
 
-	for _, inb := range inbounds {
-		if !c.userMgr.CanUserAccessInboundByUsername(req.User.Username, inb.GetGroups()) {
+	specs := make([]contracts.SubscriptionSpec, 0, len(snapshots))
+
+	for _, snap := range snapshots {
+		inb := snap.inb
+		if !c.userMgr.CanUserAccessInboundByUsername(req.User.Username, snap.meta.Groups) {
 			log.Debugf("mihomo: subscription skip inbound %q for user %q (access denied)", inb.Tag(), req.User.Username)
 			continue
 		}
@@ -80,7 +94,7 @@ func (c *MihomoContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 			log.Debugf("mihomo: subscription skip inbound %q for user %q (no forward port mapping)", inb.Tag(), req.User.Username)
 			continue
 		}
-		spec, err := buildSubscriptionSpec(inb, req, port)
+		spec, err := buildSubscriptionSpecWithMeta(inb, snap.meta, req, port)
 		if err != nil {
 			if errors.Is(err, ErrProtocolNotSupported) {
 				log.Warnf("mihomo: skip inbound %q with unsupported protocol in subscription: %v", inb.Tag(), err)
@@ -110,7 +124,10 @@ func (c *MihomoContainer) GetUserSubscriptions(req contracts.SubscriptionRequest
 //	tuic → fillTuicSubscriptionSpec (Phase 6, ProtocolParams only)
 //	anytls → fillAnyTLSSubscriptionSpec (Phase 7, ProtocolParams only)
 func buildSubscriptionSpec(inb *MihomoInbound, req contracts.SubscriptionRequest, port uint32) (contracts.SubscriptionSpec, error) {
-	meta := inb.Meta()
+	return buildSubscriptionSpecWithMeta(inb, inb.Meta(), req, port)
+}
+
+func buildSubscriptionSpecWithMeta(inb *MihomoInbound, meta contracts.InboundMeta, req contracts.SubscriptionRequest, port uint32) (contracts.SubscriptionSpec, error) {
 	nodeName := chain.ResolveSubscriptionNodeName(req.NodeName, inb.Tag(), meta)
 	return buildSubscriptionSpecWithNodeName(inb, req.Host, port, req.User.Username, nodeName)
 }

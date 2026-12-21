@@ -122,3 +122,11 @@ func TestStoreManager_OutboundStore(t *testing.T) {
 		t.Fatal("OutboundStore() returned nil")
 	}
 }
+
+func TestStoreManager_MigrateLegacyChainInboundsEmpty(t *testing.T) {
+	mgr := openTempManager(t)
+	n, err := mgr.MigrateLegacyChainInbounds()
+	if err != nil || n != 0 {
+		t.Fatalf("MigrateLegacyChainInbounds() = (%d, %v), want (0, nil)", n, err)
+	}
+}

@@ -53,6 +53,7 @@ type SingboxInbound struct {
 	inboundType      contracts.InboundType
 	groups           []string
 	chainOutboundURI string
+	outboundTag      string
 	remark           string
 	chainRef         *contracts.ChainRef
 }
@@ -158,6 +159,7 @@ func (i *SingboxInbound) Extra() map[string]any {
 		"security":     string(i.Security()),
 		"inbound_type": string(i.GetInboundType()),
 	}
+	setNonEmptyString(extra, "outbound_tag", i.GetOutboundTag())
 	if i.ProtocolParams == nil {
 		return extra
 	}
@@ -309,6 +311,13 @@ func (i *SingboxInbound) GetChainOutboundURI() string {
 	return i.chainOutboundURI
 }
 
+// GetOutboundTag returns the bound outbound tag for chain inbounds.
+func (i *SingboxInbound) GetOutboundTag() string {
+	i.metaMu.RLock()
+	defer i.metaMu.RUnlock()
+	return i.outboundTag
+}
+
 // GetRemark returns the optional inbound remark.
 func (i *SingboxInbound) GetRemark() string {
 	i.metaMu.RLock()
@@ -346,6 +355,7 @@ func (i *SingboxInbound) Meta() contracts.InboundMeta {
 		InboundType:      t,
 		Groups:           slices.Clone(i.groups),
 		ChainOutboundURI: i.chainOutboundURI,
+		OutboundTag:      i.outboundTag,
 		Remark:           i.remark,
 		ChainRef:         i.chainRef.Clone(),
 	}
@@ -363,6 +373,11 @@ func (i *SingboxInbound) SetMeta(meta contracts.InboundMeta) {
 	i.groups = slices.Clone(meta.Groups)
 	i.chainOutboundURI = meta.ChainOutboundURI
 	i.remark = meta.Remark
+	if t == contracts.InboundTypeChain {
+		i.outboundTag = strings.TrimSpace(meta.OutboundTag)
+	} else {
+		i.outboundTag = ""
+	}
 	if t == contracts.InboundTypeChain && meta.ChainRef != nil && !meta.ChainRef.IsEmpty() {
 		i.chainRef = meta.ChainRef.Clone()
 	} else {

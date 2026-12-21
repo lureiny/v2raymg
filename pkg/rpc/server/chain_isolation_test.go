@@ -683,12 +683,19 @@ func TestUserRPC_ChainIsolationAndProfileAndGetSub(t *testing.T) {
 }
 
 type stubInboundStore struct {
-	getFn func(tag string) (*store.InboundRecord, error)
+	getFn            func(tag string) (*store.InboundRecord, error)
+	listByOutboundFn func(containerType, outboundTag string) ([]*store.InboundRecord, error)
 }
 
 func (s *stubInboundStore) Load() ([]*store.InboundRecord, error) { return nil, nil }
 func (s *stubInboundStore) Get(tag string) (*store.InboundRecord, error) {
 	return s.getFn(tag)
+}
+func (s *stubInboundStore) ListByOutbound(containerType, outboundTag string) ([]*store.InboundRecord, error) {
+	if s.listByOutboundFn != nil {
+		return s.listByOutboundFn(containerType, outboundTag)
+	}
+	return nil, nil
 }
 func (s *stubInboundStore) Save(*store.InboundRecord) error { return nil }
 func (s *stubInboundStore) Delete(string) error             { return nil }

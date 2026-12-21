@@ -62,9 +62,10 @@ type Executor struct {
 	updater                  *Updater
 	grpcAPIAddress           string
 	inbounds                 map[string]*XrayInbound           // in-memory inbound storage
-	outbounds                map[string]contracts.OutboundSpec // in-memory standalone outbound storage (protected by inboundOpMu)
+	outbounds                map[string]contracts.OutboundSpec // in-memory standalone outbound storage (protected by leaf outboundsMu)
 	inboundsMu               sync.RWMutex
-	inboundOpMu              sync.Mutex // serializes inbound lifecycle mutations (FastAdd/Remove/AddNative/SetTags/Restore)
+	outboundsMu              sync.RWMutex // strict leaf lock guarding e.outbounds; lock order: inboundOpMu -> inboundsMu -> outboundsMu
+	inboundOpMu              sync.Mutex   // serializes inbound/outbound lifecycle mutations (FastAdd/Remove/AddNative/SetTags/Restore/AddOutbound/UpdateOutbound/RemoveOutbound)
 	renderer                 *Renderer
 
 	// UserManager integration
@@ -905,8 +906,12 @@ func (e *Executor) RemoveInboundConfig(tag string) error {
 		if err := cli.RemoveRule(ctx, chainRuleTag(tag)); err != nil {
 			log.Warn("[RemoveInboundConfig] failed to remove chain rule, continuing cleanup", "tag", tag, "ruleTag", chainRuleTag(tag), "err", err)
 		}
-		if err := cli.RemoveOutbound(ctx, chainOutboundTag(tag)); err != nil {
-			log.Warn("[RemoveInboundConfig] failed to remove chain outbound, continuing cleanup", "tag", tag, "outboundTag", chainOutboundTag(tag), "err", err)
+		// Only legacy unmigrated inbounds (empty outboundTag) own __chain_out__:<tag>.
+		// Unified Stage 2 inbounds keep their __out__:<outboundTag> alive until removed via RemoveOutbound.
+		if xrayIn.GetOutboundTag() == "" {
+			if err := cli.RemoveOutbound(ctx, chainOutboundTag(tag)); err != nil {
+				log.Warn("[RemoveInboundConfig] failed to remove chain outbound, continuing cleanup", "tag", tag, "outboundTag", chainOutboundTag(tag), "err", err)
+			}
 		}
 	} else {
 		// Phase 3: Delete persistent store first — ensures restart won't resurrect the inbound
@@ -1043,19 +1048,27 @@ func (e *Executor) addInboundNativeLocked(nativeInboundJSON []byte, persist bool
 			if normErr != nil {
 				it = contracts.InboundTypeDirect
 			}
+			outboundTag := ""
+			chainOutboundURI := existingRec.ChainOutboundURI
 			var chainRef *contracts.ChainRef
-			if it == contracts.InboundTypeChain && strings.TrimSpace(existingRec.ChainRefJSON) != "" {
-				var refErr error
-				chainRef, refErr = unmarshalChainRefJSON(existingRec.ChainRefJSON)
-				if refErr != nil {
-					log.Warn("[AddInboundNative] invalid chain_ref_json in existing record, ignoring",
-						"tag", tag, "err", refErr)
+			if it == contracts.InboundTypeChain {
+				outboundTag = strings.TrimSpace(existingRec.OutboundTag)
+				if outboundTag != "" {
+					chainOutboundURI = ""
+				} else if strings.TrimSpace(existingRec.ChainRefJSON) != "" {
+					var refErr error
+					chainRef, refErr = unmarshalChainRefJSON(existingRec.ChainRefJSON)
+					if refErr != nil {
+						log.Warn("[AddInboundNative] invalid chain_ref_json in existing record, ignoring",
+							"tag", tag, "err", refErr)
+					}
 				}
 			}
 			opts.meta = contracts.InboundMeta{
 				InboundType:      it,
 				Groups:           slices.Clone(existingRec.Groups),
-				ChainOutboundURI: existingRec.ChainOutboundURI,
+				ChainOutboundURI: chainOutboundURI,
+				OutboundTag:      outboundTag,
 				Remark:           existingRec.Remark,
 				ChainRef:         chainRef,
 			}
@@ -1191,9 +1204,15 @@ func (e *Executor) registerNativeInboundLocally(nativeInboundJSON []byte, opts i
 		extra["cert_source"] = certSource
 	}
 
+	var outboundTag string
+	var chainOutboundURI string
 	var chainRef *contracts.ChainRef
 	if inboundType == contracts.InboundTypeChain {
-		chainRef = opts.meta.ChainRef.Clone()
+		outboundTag = strings.TrimSpace(opts.meta.OutboundTag)
+		if outboundTag == "" {
+			chainOutboundURI = opts.meta.ChainOutboundURI
+			chainRef = opts.meta.ChainRef.Clone()
+		}
 	}
 
 	xi := &XrayInbound{
@@ -1212,7 +1231,9 @@ func (e *Executor) registerNativeInboundLocally(nativeInboundJSON []byte, opts i
 		certDomain:        opts.certDomain,
 		inboundType:       inboundType,
 		groups:            slices.Clone(opts.meta.Groups),
-		chainOutboundURI:  opts.meta.ChainOutboundURI,
+		outboundTag:       outboundTag,
+		outboundLookup:    e.GetOutbound,
+		chainOutboundURI:  chainOutboundURI,
 		remark:            opts.meta.Remark,
 		chainRef:          chainRef,
 		addedUsers:        make(map[string]struct{}),
@@ -1356,7 +1377,14 @@ func (e *Executor) GetInboundMeta(tag string) (contracts.InboundMeta, bool) {
 	if !exists {
 		return contracts.InboundMeta{}, false
 	}
-	return xi.GetMeta(), true
+	meta := xi.GetMeta()
+	if meta.OutboundTag != "" {
+		if ob, ok := e.GetOutbound(meta.OutboundTag); ok {
+			meta.ChainOutboundURI = ob.URI
+			meta.ChainRef = ob.ChainRef.Clone()
+		}
+	}
+	return meta, true
 }
 
 // extractNativeExtra parses the native xray JSON to extract subscription-relevant fields.
@@ -1967,10 +1995,13 @@ type XrayInbound struct {
 
 	// Chain proxy & access-group metadata. groups can be updated at
 	// runtime via SetInboundGroups while concurrent readers inspect it.
+	// metaMu is a strict leaf lock and must never call back into Executor while held.
 	metaMu           sync.RWMutex
 	removed          atomic.Bool
 	inboundType      contracts.InboundType
 	groups           []string
+	outboundTag      string
+	outboundLookup   func(string) (contracts.OutboundSpec, bool)
 	chainOutboundURI string
 	remark           string
 	chainRef         *contracts.ChainRef
@@ -2049,6 +2080,13 @@ func (in *XrayInbound) SetGroups(groups []string) {
 	in.groups = slices.Clone(groups)
 }
 
+// GetOutboundTag returns the bound standalone outbound tag for a chain inbound.
+func (in *XrayInbound) GetOutboundTag() string {
+	in.metaMu.RLock()
+	defer in.metaMu.RUnlock()
+	return in.outboundTag
+}
+
 // GetChainOutboundURI returns the raw backend URI for a chain inbound.
 func (in *XrayInbound) GetChainOutboundURI() string {
 	in.metaMu.RLock()
@@ -2082,9 +2120,54 @@ func (in *XrayInbound) GetMeta() contracts.InboundMeta {
 		InboundType:      it,
 		Groups:           slices.Clone(in.groups),
 		ChainOutboundURI: in.chainOutboundURI,
+		OutboundTag:      in.outboundTag,
 		Remark:           in.remark,
 		ChainRef:         in.chainRef.Clone(),
 	}
+}
+
+// getEnrichedMeta snapshots metadata under metaMu, releases metaMu, and enriches
+// ChainOutboundURI and ChainRef from outboundLookup when OutboundTag is set.
+func (in *XrayInbound) getEnrichedMeta() contracts.InboundMeta {
+	in.metaMu.RLock()
+	it := in.inboundType
+	if it == "" {
+		it = contracts.InboundTypeDirect
+	}
+	meta := contracts.InboundMeta{
+		InboundType:      it,
+		Groups:           slices.Clone(in.groups),
+		ChainOutboundURI: in.chainOutboundURI,
+		OutboundTag:      in.outboundTag,
+		Remark:           in.remark,
+		ChainRef:         in.chainRef.Clone(),
+	}
+	lookup := in.outboundLookup
+	in.metaMu.RUnlock()
+
+	if meta.OutboundTag != "" && lookup != nil {
+		if ob, ok := lookup(meta.OutboundTag); ok {
+			meta.ChainOutboundURI = ob.URI
+			meta.ChainRef = ob.ChainRef.Clone()
+		}
+	}
+	return meta
+}
+
+// SetMeta replaces the inbound's chain and visibility metadata safely.
+func (in *XrayInbound) SetMeta(meta contracts.InboundMeta) {
+	it := meta.InboundType
+	if it == "" {
+		it = contracts.InboundTypeDirect
+	}
+	in.metaMu.Lock()
+	defer in.metaMu.Unlock()
+	in.inboundType = it
+	in.groups = slices.Clone(meta.Groups)
+	in.outboundTag = strings.TrimSpace(meta.OutboundTag)
+	in.chainOutboundURI = meta.ChainOutboundURI
+	in.remark = meta.Remark
+	in.chainRef = meta.ChainRef.Clone()
 }
 
 func (in *XrayInbound) toInboundRecord() *InboundRecord {
@@ -2106,6 +2189,12 @@ func (in *XrayInbound) toInboundRecord() *InboundRecord {
 			}
 		}
 	}
+	chainOutboundURI := meta.ChainOutboundURI
+	chainRefJSON := marshalChainRefJSON(meta.ChainRef)
+	if meta.OutboundTag != "" {
+		chainOutboundURI = ""
+		chainRefJSON = ""
+	}
 	return &InboundRecord{
 		Tag:              in.tag,
 		ContainerType:    string(contracts.ContainerXray),
@@ -2114,9 +2203,10 @@ func (in *XrayInbound) toInboundRecord() *InboundRecord {
 		NativeJSON:       nativeJSON,
 		InboundType:      string(meta.InboundType),
 		Groups:           slices.Clone(meta.Groups),
-		ChainOutboundURI: meta.ChainOutboundURI,
+		ChainOutboundURI: chainOutboundURI,
 		Remark:           meta.Remark,
-		ChainRefJSON:     marshalChainRefJSON(meta.ChainRef),
+		ChainRefJSON:     chainRefJSON,
+		OutboundTag:      meta.OutboundTag,
 	}
 }
 
@@ -2193,7 +2283,14 @@ func (in *XrayInbound) Extra() map[string]interface{} {
 	if in == nil {
 		return nil
 	}
-	return cloneExtraMap(in.extra)
+	extra := cloneExtraMap(in.extra)
+	if obTag := in.GetOutboundTag(); obTag != "" {
+		if extra == nil {
+			extra = make(map[string]interface{}, 1)
+		}
+		extra["outbound_tag"] = obTag
+	}
+	return extra
 }
 
 func isSensitiveXrayExtraKey(key string) bool {
@@ -2540,7 +2637,7 @@ func (in *XrayInbound) SetUserPortForTest(email string, port uint32) {
 // and uses UserManager.GetUserPortByDst as the authoritative source for the frontend port.
 // Returns error if the user is denied or not found in UserManager's port mapping.
 func (in *XrayInbound) GetSub(req contracts.SubscriptionRequest) (contracts.SubscriptionSpec, error) {
-	meta := in.GetMeta()
+	meta := in.getEnrichedMeta()
 	if in.userMgr != nil && !in.userMgr.CanUserAccessInboundByUsername(req.User.Username, meta.Groups) {
 		return contracts.SubscriptionSpec{}, fmt.Errorf("user %s not found in inbound %s", req.User.Username, in.tag)
 	}
@@ -2783,9 +2880,14 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	}
 
 	// Parse & validate chain / visibility metadata before locking or claiming resources.
-	inboundType, chainURI, err := parseInboundTypeAndChainParams(params)
+	inboundType, chainURI, outboundTag, err := parseInboundTypeAndChainParams(params)
 	if err != nil {
 		return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid inbound chain parameters", err)
+	}
+	if outboundTag != "" {
+		if err := contracts.ValidateOutboundTag(outboundTag); err != nil {
+			return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid outbound_tag", err)
+		}
 	}
 	inboundGroups, err := parseGroupsParam(params)
 	if err != nil {
@@ -2801,13 +2903,13 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	if inboundType != contracts.InboundTypeChain {
 		chainRef = nil
 	}
-	var chainOutboundJSON []byte
-	if inboundType == contracts.InboundTypeChain {
-		specChain, rendered, chainErr := parseAndRenderXrayChainOutbound(chainOutboundTag(tag), chainURI)
+	var specChain *chain.OutboundSpec
+	if inboundType == contracts.InboundTypeChain && chainURI != "" {
+		parsed, _, chainErr := parseAndRenderXrayChainOutbound("__validate__", chainURI)
 		if chainErr != nil {
-			return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid chain_uri", chainErr)
+			return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid chain_uri", sanitizeOutboundCLIError(chainErr, chainURI))
 		}
-		chainOutboundJSON = rendered
+		specChain = parsed
 		if remark == "" {
 			remark = strings.TrimSpace(specChain.Remark)
 		}
@@ -2825,6 +2927,24 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 	e.inboundsMu.RUnlock()
 	if alreadyExists {
 		return errs.Newf(errs.ErrInboundAlreadyExists, "inbound %s already exists", tag)
+	}
+
+	// Path A: verify bound standalone outbound exists before claiming ports or resolving certs.
+	var boundOutbound contracts.OutboundSpec
+	if outboundTag != "" {
+		ob, ok := e.getOutboundLocked(outboundTag)
+		if !ok {
+			return errs.Wrap(errs.ErrFastAddInboundFailed, fmt.Sprintf("outbound %q not found", outboundTag), contracts.ErrOutboundNotFound)
+		}
+		boundOutbound = ob
+		if remark == "" {
+			remark = strings.TrimSpace(ob.Remark)
+			if remark == "" && ob.URI != "" {
+				if parsed, parseErr := chain.ParseURI(ob.URI); parseErr == nil && parsed != nil {
+					remark = strings.TrimSpace(parsed.Remark)
+				}
+			}
+		}
 	}
 
 	// Resolve port through the shared allocator — the single authority over
@@ -3170,9 +3290,11 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		certDomain:        certDomain,
 		inboundType:       inboundType,
 		groups:            slices.Clone(inboundGroups),
-		chainOutboundURI:  chainURI,
+		outboundTag:       outboundTag,
+		outboundLookup:    e.GetOutbound,
+		chainOutboundURI:  "",
 		remark:            remark,
-		chainRef:          chainRef.Clone(),
+		chainRef:          nil,
 		addedUsers:        make(map[string]struct{}),
 	}
 	// Track temp cert files so they are cleaned up when the inbound is removed (Bug 2)
@@ -3185,25 +3307,100 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		xrayInbound.SetUserManager(e.userMgr)
 	}
 
-	// Step 4 (zero-leak chain setup): cleanup -> AddOutbound -> AddRule before AddInbound.
+	// Step 4 (zero-leak chain setup):
+	// - Path A (outboundTag != ""): bind to existing live __out__:<outboundTag>; only add rule.
+	// - Path B (chainURI != ""): auto-create __out__:<derivedTag>, persist OutboundSpec, then add rule.
 	ctx := context.Background()
 	cli := e.routingCLI()
-	outTag := chainOutboundTag(tag)
 	rTag := chainRuleTag(tag)
-	if inboundType == contracts.InboundTypeChain {
-		_ = cli.RemoveRule(ctx, rTag)
-		_ = cli.RemoveOutbound(ctx, outTag)
-
-		if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
-			return errs.Wrap(errs.ErrFastAddInboundFailed,
-				fmt.Sprintf("failed to add chain outbound for %s (%s)", tag, chain.RedactURI(chainURI)), err)
+	var kernelOutTag string
+	var autoOutboundTag string
+	obPersisted := false
+	rollbackAutoOutbound := func(reason string) {
+		if autoOutboundTag == "" {
+			return
 		}
-		if err := cli.AddRule(ctx, rTag, tag, outTag); err != nil {
-			if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-				log.Warn("[FastAddInbound] rollback RemoveOutbound failed", "tag", tag, "outboundTag", outTag, "err", rbErr)
+		if rbErr := cli.RemoveOutbound(ctx, kernelOutTag); rbErr != nil {
+			log.Warn("[FastAddInbound] rollback RemoveOutbound failed "+reason,
+				"tag", tag, "outboundTag", kernelOutTag,
+				"err", sanitizeOutboundCLIError(rbErr, chainURI))
+		}
+		if obPersisted {
+			if obStore := e.outboundStore(); obStore != nil {
+				if dbErr := obStore.Delete(string(contracts.ContainerXray), autoOutboundTag); dbErr != nil {
+					log.Warn("[FastAddInbound] rollback outbound store Delete failed "+reason,
+						"tag", tag, "outboundTag", autoOutboundTag, "err", dbErr)
+				}
 			}
-			return errs.Wrap(errs.ErrFastAddInboundFailed,
-				fmt.Sprintf("failed to add chain routing rule for %s", tag), err)
+		}
+		e.deleteOutboundSafe(autoOutboundTag)
+	}
+	if inboundType == contracts.InboundTypeChain {
+		if outboundTag != "" {
+			_ = boundOutbound // validated above under inboundOpMu
+			kernelOutTag = chain.OutboundKernelTag(outboundTag)
+			_ = cli.RemoveRule(ctx, rTag)
+			if err := cli.AddRule(ctx, rTag, tag, kernelOutTag); err != nil {
+				return errs.Wrap(errs.ErrFastAddInboundFailed,
+					fmt.Sprintf("failed to add chain routing rule for %s", tag), err)
+			}
+		} else {
+			obTag := contracts.DeriveChainOutboundTag(tag, func(c string) bool {
+				_, ok := e.getOutboundLocked(c)
+				return ok
+			})
+			kernelOutTag = chain.OutboundKernelTag(obTag)
+			_, chainOutboundJSON, renderErr := parseAndRenderXrayChainOutbound(kernelOutTag, chainURI)
+			if renderErr != nil {
+				return errs.Wrap(errs.ErrFastAddInboundFailed, "invalid chain_uri", sanitizeOutboundCLIError(renderErr, chainURI))
+			}
+
+			obRemark := remark
+			if obRemark == "" && specChain != nil {
+				obRemark = strings.TrimSpace(specChain.Remark)
+			}
+			now := time.Now().Unix()
+			obSpec := contracts.OutboundSpec{
+				Tag:           obTag,
+				ContainerType: contracts.ContainerXray,
+				URI:           chainURI,
+				Remark:        obRemark,
+				ChainRef:      chainRef.Clone(),
+				ManagedBy:     contracts.OutboundManagedByChainInbound,
+				CreatedAt:     now,
+				UpdatedAt:     now,
+			}
+
+			_ = cli.RemoveRule(ctx, rTag)
+			_ = cli.RemoveOutbound(ctx, kernelOutTag)
+
+			if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
+				return errs.Wrap(errs.ErrFastAddInboundFailed,
+					fmt.Sprintf("failed to add chain outbound for %s (%s)", tag, chain.RedactURI(chainURI)),
+					sanitizeOutboundCLIError(err, chainURI))
+			}
+			if obStore := e.outboundStore(); obStore != nil {
+				if err := obStore.Save(outboundSpecToRecord(obSpec)); err != nil {
+					if rbErr := cli.RemoveOutbound(ctx, kernelOutTag); rbErr != nil {
+						log.Warn("[FastAddInbound] rollback RemoveOutbound failed after outbound store error",
+							"tag", tag, "outboundTag", kernelOutTag,
+							"err", sanitizeOutboundCLIError(rbErr, chainURI))
+					}
+					return errs.Wrap(errs.ErrFastAddInboundFailed,
+						fmt.Sprintf("failed to persist chain outbound %q for %s", obTag, tag), err)
+				}
+				obPersisted = true
+			}
+			e.setOutboundSafe(obSpec)
+			autoOutboundTag = obTag
+			xrayInbound.outboundTag = obTag
+
+			if err := cli.AddRule(ctx, rTag, tag, kernelOutTag); err != nil {
+				rollbackAutoOutbound("after AddRule failure")
+				return errs.Wrap(errs.ErrFastAddInboundFailed,
+					fmt.Sprintf("failed to add chain routing rule for %s", tag),
+					sanitizeOutboundCLIError(err, chainURI))
+			}
 		}
 	}
 
@@ -3215,9 +3412,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
 					log.Warn("[FastAddInbound] rollback RemoveRule failed", "tag", tag, "ruleTag", rTag, "err", rbErr)
 				}
-				if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-					log.Warn("[FastAddInbound] rollback RemoveOutbound failed", "tag", tag, "outboundTag", outTag, "err", rbErr)
-				}
+				rollbackAutoOutbound("after AddInbound failure")
 			} else {
 				log.Error("[FastAddInbound] live chain inbound could not be confirmed removed during AddInbound rollback; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
 			}
@@ -3239,9 +3434,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
 					log.Warn("[FastAddInbound] rollback RemoveRule failed after duplicate tag check", "tag", tag, "ruleTag", rTag, "err", rbErr)
 				}
-				if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-					log.Warn("[FastAddInbound] rollback RemoveOutbound failed after duplicate tag check", "tag", tag, "outboundTag", outTag, "err", rbErr)
-				}
+				rollbackAutoOutbound("after duplicate tag check")
 			} else {
 				log.Error("[FastAddInbound] live chain inbound could not be confirmed removed after duplicate tag check; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
 			}
@@ -3260,9 +3453,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 					if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
 						log.Warn("[FastAddInbound] rollback RemoveRule failed after store error", "tag", tag, "ruleTag", rTag, "err", rbErr)
 					}
-					if rbErr := cli.RemoveOutbound(ctx, outTag); rbErr != nil {
-						log.Warn("[FastAddInbound] rollback RemoveOutbound failed after store error", "tag", tag, "outboundTag", outTag, "err", rbErr)
-					}
+					rollbackAutoOutbound("after store error")
 				} else {
 					log.Error("[FastAddInbound] live chain inbound could not be confirmed removed after store error; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
 				}
@@ -3325,7 +3516,7 @@ func (e *Executor) cleanupUncommittedTempCertFiles(files ...string) {
 	}
 }
 
-func parseInboundTypeAndChainParams(params map[string]any) (contracts.InboundType, string, error) {
+func parseInboundTypeAndChainParams(params map[string]any) (contracts.InboundType, string, string, error) {
 	var rawType string
 	if v, exists := params["inbound_type"]; exists && v != nil {
 		switch t := v.(type) {
@@ -3334,7 +3525,7 @@ func parseInboundTypeAndChainParams(params map[string]any) (contracts.InboundTyp
 		case contracts.InboundType:
 			rawType = string(t)
 		default:
-			return "", "", fmt.Errorf("inbound_type must be a string, got %T", v)
+			return "", "", "", fmt.Errorf("inbound_type must be a string, got %T", v)
 		}
 	}
 
@@ -3342,29 +3533,45 @@ func parseInboundTypeAndChainParams(params map[string]any) (contracts.InboundTyp
 	if v, exists := params["chain_uri"]; exists && v != nil {
 		s, ok := v.(string)
 		if !ok {
-			return "", "", fmt.Errorf("chain_uri must be a string, got %T", v)
+			return "", "", "", fmt.Errorf("chain_uri must be a string, got %T", v)
 		}
 		chainURI = strings.TrimSpace(s)
 	}
 
+	var outboundTag string
+	if v, exists := params["outbound_tag"]; exists && v != nil {
+		s, ok := v.(string)
+		if !ok {
+			return "", "", "", fmt.Errorf("outbound_tag must be a string, got %T", v)
+		}
+		outboundTag = strings.TrimSpace(s)
+	}
+
+	if chainURI != "" && outboundTag != "" {
+		return "", "", "", fmt.Errorf("chain_uri and outbound_tag are mutually exclusive")
+	}
+
 	var inboundType contracts.InboundType
-	if strings.TrimSpace(rawType) == "" && chainURI != "" {
+	if strings.TrimSpace(rawType) == "" && (chainURI != "" || outboundTag != "") {
 		inboundType = contracts.InboundTypeChain
 	} else {
 		var err error
 		inboundType, err = contracts.NormalizeInboundType(rawType)
 		if err != nil {
-			return "", "", err
+			return "", "", "", err
 		}
 	}
 
-	if inboundType == contracts.InboundTypeChain && chainURI == "" {
-		return "", "", fmt.Errorf("inbound_type=chain requires non-empty chain_uri")
+	if inboundType == contracts.InboundTypeChain && chainURI == "" && outboundTag == "" {
+		return "", "", "", fmt.Errorf("inbound_type=chain requires non-empty chain_uri or outbound_tag")
 	}
 	if inboundType == contracts.InboundTypeDirect && chainURI != "" {
-		return "", "", fmt.Errorf("inbound_type=direct forbids non-empty chain_uri")
+		return "", "", "", fmt.Errorf("inbound_type=direct forbids non-empty chain_uri")
 	}
-	return inboundType, chainURI, nil
+	if inboundType == contracts.InboundTypeDirect && outboundTag != "" {
+		return "", "", "", fmt.Errorf("inbound_type=direct forbids non-empty outbound_tag")
+	}
+	return inboundType, chainURI, outboundTag, nil
 }
 
 func parseGroupsParam(params map[string]any) ([]string, error) {
@@ -3822,6 +4029,10 @@ func (e *Executor) Restore(ctx context.Context) error {
 		}
 	}()
 
+	if _, migErr := e.storeMgr.MigrateLegacyChainInbounds(); migErr != nil {
+		return fmt.Errorf("restore: migrate legacy chain inbounds: %w", migErr)
+	}
+
 	records, err := e.storeMgr.InboundStore().Load()
 	if err != nil {
 		return fmt.Errorf("restore: load inbounds: %w", err)
@@ -3881,36 +4092,52 @@ func (e *Executor) Restore(ctx context.Context) error {
 		}
 
 		var chainRef *contracts.ChainRef
-		if inboundType == contracts.InboundTypeChain && strings.TrimSpace(rec.ChainRefJSON) != "" {
-			var refErr error
-			chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
-			if refErr != nil {
-				log.Warn("[Restore] invalid chain_ref_json, ignoring",
-					"inbound", rec.Tag, "err", refErr)
+		outboundTag := ""
+		chainOutboundURI := rec.ChainOutboundURI
+		if inboundType == contracts.InboundTypeChain {
+			outboundTag = strings.TrimSpace(rec.OutboundTag)
+			if outboundTag != "" {
+				chainOutboundURI = ""
+			} else if strings.TrimSpace(rec.ChainRefJSON) != "" {
+				var refErr error
+				chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
+				if refErr != nil {
+					log.Warn("[Restore] invalid chain_ref_json, ignoring",
+						"inbound", rec.Tag, "err", refErr)
+				}
 			}
 		}
 
 		meta := contracts.InboundMeta{
 			InboundType:      inboundType,
 			Groups:           inboundGroups,
-			ChainOutboundURI: rec.ChainOutboundURI,
+			ChainOutboundURI: chainOutboundURI,
+			OutboundTag:      outboundTag,
 			Remark:           rec.Remark,
 			ChainRef:         chainRef,
 		}
 
 		var chainOutboundJSON []byte
 		if inboundType == contracts.InboundTypeChain {
-			if strings.TrimSpace(rec.ChainOutboundURI) == "" {
-				log.Error("[Restore] chain inbound missing chain_outbound_uri, skipping", "inbound", rec.Tag)
-				continue
+			if outboundTag != "" {
+				if _, ok := e.getOutboundLocked(outboundTag); !ok {
+					log.Error("[Restore] chain inbound references missing outbound, skipping fail-closed",
+						"inbound", rec.Tag, "outbound_tag", outboundTag)
+					continue
+				}
+			} else {
+				if strings.TrimSpace(rec.ChainOutboundURI) == "" {
+					log.Error("[Restore] chain inbound missing chain_outbound_uri and outbound_tag, skipping", "inbound", rec.Tag)
+					continue
+				}
+				_, rendered, chainErr := parseAndRenderXrayChainOutbound(chainOutboundTag(rec.Tag), rec.ChainOutboundURI)
+				if chainErr != nil {
+					log.Error("[Restore] failed to render chain outbound, skipping",
+						"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", chainErr)
+					continue
+				}
+				chainOutboundJSON = rendered
 			}
-			_, rendered, chainErr := parseAndRenderXrayChainOutbound(chainOutboundTag(rec.Tag), rec.ChainOutboundURI)
-			if chainErr != nil {
-				log.Error("[Restore] failed to render chain outbound, skipping",
-					"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", chainErr)
-				continue
-			}
-			chainOutboundJSON = rendered
 		}
 
 		nativeJSON := make([]byte, len(rec.NativeJSON))
@@ -4044,21 +4271,29 @@ func (e *Executor) Restore(ctx context.Context) error {
 		}
 
 		outTag := chainOutboundTag(rec.Tag)
+		if outboundTag != "" {
+			outTag = chain.OutboundKernelTag(outboundTag)
+		}
 		rTag := chainRuleTag(rec.Tag)
 		if inboundType == contracts.InboundTypeChain {
 			_ = cli.RemoveRule(ctx, rTag)
-			_ = cli.RemoveOutbound(ctx, outTag)
+			if outboundTag == "" {
+				_ = cli.RemoveOutbound(ctx, outTag)
 
-			if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
-				log.Error("[Restore] failed to replay chain outbound",
-					"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", err)
-				cleanupTempCertFiles(tempCertFiles)
-				restoreErrs = append(restoreErrs, fmt.Errorf("restore chain outbound %s: %w", rec.Tag, err))
-				continue
+				if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
+					safeErr := sanitizeOutboundCLIError(err, rec.ChainOutboundURI)
+					log.Error("[Restore] failed to replay chain outbound",
+						"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", safeErr)
+					cleanupTempCertFiles(tempCertFiles)
+					restoreErrs = append(restoreErrs, fmt.Errorf("restore chain outbound %s: %w", rec.Tag, safeErr))
+					continue
+				}
 			}
 			if err := cli.AddRule(ctx, rTag, rec.Tag, outTag); err != nil {
 				log.Error("[Restore] failed to replay chain rule", "inbound", rec.Tag, "ruleTag", rTag, "err", err)
-				_ = cli.RemoveOutbound(ctx, outTag)
+				if outboundTag == "" {
+					_ = cli.RemoveOutbound(ctx, outTag)
+				}
 				cleanupTempCertFiles(tempCertFiles)
 				restoreErrs = append(restoreErrs, fmt.Errorf("restore chain rule %s: %w", rec.Tag, err))
 				continue
@@ -4077,7 +4312,9 @@ func (e *Executor) Restore(ctx context.Context) error {
 			if inboundType == contracts.InboundTypeChain {
 				if e.ensureInboundRemovedFailClosed(api, rec.Tag) {
 					_ = cli.RemoveRule(ctx, rTag)
-					_ = cli.RemoveOutbound(ctx, outTag)
+					if outboundTag == "" {
+						_ = cli.RemoveOutbound(ctx, outTag)
+					}
 				} else {
 					log.Error("[Restore] live chain inbound could not be removed during rollback; keeping routing rule/outbound intact (fail-closed)",
 						"inbound", rec.Tag)
@@ -4224,8 +4461,19 @@ func (e *Executor) syncInboundsFromXrayLocked() []string {
 					opts.meta.InboundType = it
 				}
 				opts.meta.Groups = slices.Clone(existingRec.Groups)
-				opts.meta.ChainOutboundURI = existingRec.ChainOutboundURI
 				opts.meta.Remark = existingRec.Remark
+				if opts.meta.InboundType == contracts.InboundTypeChain {
+					if obTag := strings.TrimSpace(existingRec.OutboundTag); obTag != "" {
+						opts.meta.OutboundTag = obTag
+					} else {
+						opts.meta.ChainOutboundURI = existingRec.ChainOutboundURI
+						if strings.TrimSpace(existingRec.ChainRefJSON) != "" {
+							if chainRef, refErr := unmarshalChainRefJSON(existingRec.ChainRefJSON); refErr == nil {
+								opts.meta.ChainRef = chainRef
+							}
+						}
+					}
+				}
 				if existingRec.CertSource != "" {
 					opts.certSource = existingRec.CertSource
 				}

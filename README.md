@@ -50,7 +50,7 @@ v2raymg server --conf config.yaml
 v2raymg cli --conf .v2raymg-tools.yaml
 ```
 
-The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `DeleteInboundByName -tag`, `SetInboundGroups`, chain/group options), outbound (`ListOutbounds`, `AddOutbound`, `UpdateOutbound`, `DeleteOutbound`), certificate, and statistics management with auto-completion.
+The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`FastAddInbound -outbound_tag`, `GetInbound -container`, `DeleteInboundByName -tag [-force] [-delete_outbound]`, `SetInboundGroups`, chain/group options), outbound (`ListOutbounds`, `AddOutbound`, `UpdateOutbound`, `DeleteOutbound`), certificate, and statistics management with auto-completion.
 
 ## HTTP API
 
@@ -98,21 +98,21 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/inbound` | Get unified inbound detail (`Detail` / `[]Detail`) across containers (supports `src_tag` & `container` filters) |
+| GET | `/api/inbound` | Get unified inbound detail (`Detail` / `[]Detail`) across containers (includes `outbound_tag`, `chain_ref`; supports `src_tag` & `container` filters) |
 | POST | `/api/inbound` | Add inbound (raw JSON, `xray` only) |
-| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `groups`, `chain_ref`, redacted chain summary) |
+| GET | `/api/inbounds` | List all inbounds across containers (with `inbound_type`, `groups`, `outbound_tag`, `chain_ref`, redacted chain summary) |
 | PUT | `/api/inbounds/groups` | Dynamically update inbound allowed user `groups` without restart |
-| DELETE | `/api/inbounds` | Delete inbound by `container` + `name` (supports `force` flag & relay cascade revoke) |
-| POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain`, cluster-internal `chain_target`, & inbound `groups`) |
+| DELETE | `/api/inbounds` | Delete inbound by `container` + `name` (`force` for referenced exit inbounds; `delete_outbound` to also remove bound outbound & revoke relay, default preserves) |
+| POST | `/api/inbound/fast` | Quick add inbound (`direct`/`chain`, `chain_uri`, `chain_target`, or existing `outbound_tag`, returning `outbound_tag` for chain inbounds) |
 
 ### Admin — Outbound Management
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/outbounds` | List standalone outbounds across `xray` / `mihomo` / `singbox` (redacted summaries, no raw `uri`) |
+| GET | `/api/outbounds` | List outbounds across `xray` / `mihomo` / `singbox` (redacted summaries, `managed_by`, no raw `uri`) |
 | POST | `/api/outbounds` | Add standalone outbound (external `uri` or cluster-internal `chain_target`) |
-| PUT | `/api/outbounds/:tag` | Update standalone outbound (cascades old relay revoke when `chain_ref` changes) |
-| DELETE | `/api/outbounds/:tag` | Delete standalone outbound (cascades relay revoke when `chain_ref` is present) |
+| PUT | `/api/outbounds/:tag` | Update outbound (cascades old relay revoke when `chain_ref` changes) |
+| DELETE | `/api/outbounds/:tag` | Delete outbound (`409` if still referenced by active inbounds; cascades relay revoke when `chain_ref` is present) |
 
 ### Admin — Node & Cluster
 

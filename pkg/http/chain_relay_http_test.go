@@ -181,7 +181,7 @@ func TestFastAddInbound_ChainTargetValidation(t *testing.T) {
 			name:       "chain inbound_type with neither chain_uri nor chain_target",
 			body:       `{"inbound_type":"chain"}`,
 			wantStatus: http.StatusBadRequest,
-			wantSub:    "chain_uri or chain_target is required",
+			wantSub:    "chain_uri, chain_target, or outbound_tag is required",
 		},
 		{
 			name:       "chain_target.node is all",
@@ -628,5 +628,140 @@ func TestGetInboundAndListInbounds_PreservesChainRef(t *testing.T) {
 	}
 	if !strings.Contains(mcpMap["node-a"], `"relay_id":"relay-xyz"`) || !strings.Contains(mcpMap["node-a"], `"exit_inbound_tag":"hysteria-default"`) {
 		t.Fatalf("expected chain_ref unredacted in MCP get_inbound: %s", mcpMap["node-a"])
+	}
+}
+
+func TestStage2_HTTP_FastAddOutboundTag_And_DeleteOutboundConflict(t *testing.T) {
+	const clusterToken = "stage2-http-token"
+
+	rpcA := &chainRelayHTTPMockRPC{
+		fastFn: func(_ context.Context, req *proto.FastAddInboundReq) (*proto.FastAddInboundRsp, error) {
+			switch req.GetOutboundTag() {
+			case "missing-ob":
+				return &proto.FastAddInboundRsp{Code: 1020, Msg: `outbound "missing-ob" not found in container xray`}, nil
+			case "modea-ob":
+				return &proto.FastAddInboundRsp{Code: 1020, Msg: "container hysteria does not support outbound_tag"}, nil
+			case "disabled-ct-ob":
+				return &proto.FastAddInboundRsp{Code: 1020, Msg: `container "xray" (resolved from "xray") not found or not enabled`}, nil
+			case "missing-cert-ob":
+				return &proto.FastAddInboundRsp{Code: 1022, Msg: "tls cert not found for example.com"}, nil
+			case "runtime-invalid-ob":
+				return &proto.FastAddInboundRsp{Code: 1021, Msg: "sing-box check failed: invalid json"}, nil
+			case "rpc-invalid-tag-ob":
+				return &proto.FastAddInboundRsp{Code: 1020, Msg: "invalid outbound_tag: reserved"}, nil
+			case "shared-ob":
+				return &proto.FastAddInboundRsp{Code: 0, OutboundTag: "shared-ob"}, nil
+			}
+			if req.GetChainUri() != "" {
+				return &proto.FastAddInboundRsp{Code: 0, OutboundTag: "chain-auto-1"}, nil
+			}
+			return &proto.FastAddInboundRsp{Code: 0}, nil
+		},
+		delFn: func(_ context.Context, req *proto.DeleteInboundByNameReq) (*proto.InboundOpRsp, error) {
+			if req.GetName() == "shared-in" && req.GetDeleteOutbound() {
+				return &proto.InboundOpRsp{
+					Code: 602,
+					Msg:  "outbound xray:shared-ob is still referenced by other active inbound(s): other-in; omit delete_outbound or delete referencing inbound(s) first",
+				}, nil
+			}
+			return &proto.InboundOpRsp{Code: 0}, nil
+		},
+	}
+	rpcB := &chainRelayHTTPMockRPC{}
+	nodeA := startChainRelayHTTPNode(t, "node-a", "id-a", clusterToken, rpcA)
+	nodeB := startChainRelayHTTPNode(t, "node-b", "id-b", clusterToken, rpcB)
+	s, ts := setupChainHTTPServer(t, clusterToken, nodeA, nodeB)
+
+	doReq := func(method, path, body string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(method, ts.URL+path, strings.NewReader(body))
+		req.Header.Set("X-Token", s.token)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.String()
+	}
+
+	// 1. Validation: mutual exclusion, invalid tag, direct + outbound_tag -> 400
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"chain_uri+outbound_tag", `{"target":"node-a","chain_uri":"socks5://1.2.3.4:1080","outbound_tag":"shared-ob"}`},
+		{"chain_target+outbound_tag", `{"target":"node-a","outbound_tag":"shared-ob","chain_target":{"node":"node-b","container":"xray","inbound":"in1"}}`},
+		{"invalid_outbound_tag", `{"target":"node-a","outbound_tag":"direct"}`},
+		{"direct+outbound_tag", `{"target":"node-a","inbound_type":"direct","outbound_tag":"shared-ob"}`},
+		{"modeA_unsupported", `{"target":"node-a","container":"hysteria","outbound_tag":"modea-ob"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status, body := doReq(http.MethodPost, "/api/inbound/fast", tc.body)
+			if status != http.StatusBadRequest {
+				t.Fatalf("status=%d, want 400 (body=%s)", status, body)
+			}
+		})
+	}
+
+	// 2. Missing outbound -> 404; non-outbound "not found" / runtime "invalid" -> 500; invalid outbound_tag -> 400
+	status, body := doReq(http.MethodPost, "/api/inbound/fast", `{"target":"node-a","outbound_tag":"missing-ob"}`)
+	if status != http.StatusNotFound {
+		t.Fatalf("missing outbound status=%d, want 404 (body=%s)", status, body)
+	}
+	for _, tc := range []struct {
+		name       string
+		obTag      string
+		wantStatus int
+	}{
+		{"disabled_container_not_404", "disabled-ct-ob", http.StatusInternalServerError},
+		{"missing_cert_not_404", "missing-cert-ob", http.StatusInternalServerError},
+		{"runtime_invalid_not_400", "runtime-invalid-ob", http.StatusInternalServerError},
+		{"rpc_invalid_outbound_tag_400", "rpc-invalid-tag-ob", http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, b := doReq(http.MethodPost, "/api/inbound/fast", `{"target":"node-a","outbound_tag":"`+tc.obTag+`"}`)
+			if st != tc.wantStatus {
+				t.Fatalf("status=%d, want %d (body=%s)", st, tc.wantStatus, b)
+			}
+		})
+	}
+
+	// 3. Success with outbound_tag -> 200 with outbound_tag
+	status, body = doReq(http.MethodPost, "/api/inbound/fast", `{"target":"node-a","outbound_tag":"shared-ob"}`)
+	if status != http.StatusOK || !strings.Contains(body, `"outbound_tag":"shared-ob"`) {
+		t.Fatalf("outbound_tag success status=%d body=%s", status, body)
+	}
+
+	// 4. Success with chain_uri returns auto-created outbound_tag
+	status, body = doReq(http.MethodPost, "/api/inbound/fast", `{"target":"node-a","chain_uri":"socks5://1.2.3.4:1080"}`)
+	if status != http.StatusOK || !strings.Contains(body, `"outbound_tag":"chain-auto-1"`) {
+		t.Fatalf("chain_uri outbound_tag status=%d body=%s", status, body)
+	}
+
+	// 5. Direct inbound omits outbound_tag
+	status, body = doReq(http.MethodPost, "/api/inbound/fast", `{"target":"node-a","protocol":"vless"}`)
+	if status != http.StatusOK || strings.Contains(body, "outbound_tag") {
+		t.Fatalf("direct inbound should omit outbound_tag: status=%d body=%s", status, body)
+	}
+
+	// 6. chain_target returns outbound_tag when RPC supplies it
+	status, body = doReq(http.MethodPost, "/api/inbound/fast", `{"target":"node-a","chain_target":{"node":"node-b","container":"xray","inbound":"in1"}}`)
+	if status != http.StatusOK || !strings.Contains(body, `"outbound_tag":"chain-auto-1"`) {
+		t.Fatalf("chain_target outbound_tag status=%d body=%s", status, body)
+	}
+
+	// 7. DELETE /api/inbounds forwards delete_outbound and maps 602 -> 409
+	status, body = doReq(http.MethodDelete, "/api/inbounds", `{"target":"node-a","container":"xray","name":"shared-in","delete_outbound":true}`)
+	if status != http.StatusConflict || !strings.Contains(body, "still referenced by") {
+		t.Fatalf("shared delete_outbound status=%d, want 409 (body=%s)", status, body)
+	}
+	rpcA.mu.Lock()
+	lastDel := rpcA.delReqs[len(rpcA.delReqs)-1]
+	rpcA.mu.Unlock()
+	if !lastDel.GetDeleteOutbound() {
+		t.Fatalf("expected DeleteOutbound=true forwarded to RPC")
 	}
 }

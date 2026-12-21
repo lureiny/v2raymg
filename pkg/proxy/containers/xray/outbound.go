@@ -18,10 +18,66 @@ import (
 
 var _ container.OutboundManager = (*Executor)(nil)
 
-func (e *Executor) ensureOutboundsMapLocked() {
+func (e *Executor) getOutboundSafe(tag string) (contracts.OutboundSpec, bool) {
+	if e == nil {
+		return contracts.OutboundSpec{}, false
+	}
+	e.outboundsMu.RLock()
+	spec, ok := e.outbounds[tag]
+	e.outboundsMu.RUnlock()
+	if !ok {
+		return contracts.OutboundSpec{}, false
+	}
+	return spec.Clone(), true
+}
+
+// getOutboundLocked reads a cloned outbound under the leaf outboundsMu lock.
+// Callers may hold inboundOpMu (and optionally inboundsMu).
+func (e *Executor) getOutboundLocked(tag string) (contracts.OutboundSpec, bool) {
+	return e.getOutboundSafe(tag)
+}
+
+func (e *Executor) setOutboundSafe(spec contracts.OutboundSpec) {
+	if e == nil {
+		return
+	}
+	e.outboundsMu.Lock()
 	if e.outbounds == nil {
 		e.outbounds = make(map[string]contracts.OutboundSpec)
 	}
+	e.outbounds[spec.Tag] = spec.Clone()
+	e.outboundsMu.Unlock()
+}
+
+func (e *Executor) deleteOutboundSafe(tag string) {
+	if e == nil {
+		return
+	}
+	e.outboundsMu.Lock()
+	if e.outbounds != nil {
+		delete(e.outbounds, tag)
+	}
+	e.outboundsMu.Unlock()
+}
+
+func (e *Executor) snapshotOutboundsSafe() []contracts.OutboundSpec {
+	if e == nil {
+		return nil
+	}
+	e.outboundsMu.RLock()
+	if len(e.outbounds) == 0 {
+		e.outboundsMu.RUnlock()
+		return nil
+	}
+	out := make([]contracts.OutboundSpec, 0, len(e.outbounds))
+	for _, spec := range e.outbounds {
+		out = append(out, spec.Clone())
+	}
+	e.outboundsMu.RUnlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Tag < out[j].Tag
+	})
+	return out
 }
 
 func (e *Executor) outboundStore() store.OutboundStore {
@@ -208,9 +264,8 @@ func (e *Executor) AddOutbound(ctx context.Context, spec contracts.OutboundSpec)
 
 	e.inboundOpMu.Lock()
 	defer e.inboundOpMu.Unlock()
-	e.ensureOutboundsMapLocked()
 
-	if _, exists := e.outbounds[spec.Tag]; exists {
+	if _, exists := e.getOutboundLocked(spec.Tag); exists {
 		return fmt.Errorf("%w: %s", contracts.ErrOutboundExists, spec.Tag)
 	}
 
@@ -242,7 +297,7 @@ func (e *Executor) AddOutbound(ctx context.Context, spec contracts.OutboundSpec)
 		}
 	}
 
-	e.outbounds[stored.Tag] = stored.Clone()
+	e.setOutboundSafe(stored)
 	return nil
 }
 
@@ -271,9 +326,8 @@ func (e *Executor) UpdateOutbound(ctx context.Context, spec contracts.OutboundSp
 
 	e.inboundOpMu.Lock()
 	defer e.inboundOpMu.Unlock()
-	e.ensureOutboundsMapLocked()
 
-	old, exists := e.outbounds[spec.Tag]
+	old, exists := e.getOutboundLocked(spec.Tag)
 	if !exists {
 		return fmt.Errorf("%w: %s", contracts.ErrOutboundNotFound, spec.Tag)
 	}
@@ -336,7 +390,7 @@ func (e *Executor) UpdateOutbound(ctx context.Context, spec contracts.OutboundSp
 		}
 	}
 
-	e.outbounds[updated.Tag] = updated.Clone()
+	e.setOutboundSafe(updated)
 	return nil
 }
 
@@ -350,9 +404,8 @@ func (e *Executor) RemoveOutbound(ctx context.Context, tag string) error {
 
 	e.inboundOpMu.Lock()
 	defer e.inboundOpMu.Unlock()
-	e.ensureOutboundsMapLocked()
 
-	old, exists := e.outbounds[tag]
+	old, exists := e.getOutboundLocked(tag)
 	if !exists {
 		return fmt.Errorf("%w: %s", contracts.ErrOutboundNotFound, tag)
 	}
@@ -393,7 +446,7 @@ func (e *Executor) RemoveOutbound(ctx context.Context, tag string) error {
 		}
 	}
 
-	delete(e.outbounds, tag)
+	e.deleteOutboundSafe(tag)
 	return nil
 }
 
@@ -402,16 +455,7 @@ func (e *Executor) GetOutbound(tag string) (contracts.OutboundSpec, bool) {
 	if e == nil {
 		return contracts.OutboundSpec{}, false
 	}
-	tag = strings.TrimSpace(tag)
-
-	e.inboundOpMu.Lock()
-	defer e.inboundOpMu.Unlock()
-
-	spec, ok := e.outbounds[tag]
-	if !ok {
-		return contracts.OutboundSpec{}, false
-	}
-	return spec.Clone(), true
+	return e.getOutboundSafe(strings.TrimSpace(tag))
 }
 
 // ListOutbounds returns deep-cloned standalone outbounds sorted ascending by Tag.
@@ -419,19 +463,10 @@ func (e *Executor) ListOutbounds() []contracts.OutboundSpec {
 	if e == nil {
 		return []contracts.OutboundSpec{}
 	}
-	e.inboundOpMu.Lock()
-	defer e.inboundOpMu.Unlock()
-
-	if len(e.outbounds) == 0 {
+	out := e.snapshotOutboundsSafe()
+	if len(out) == 0 {
 		return []contracts.OutboundSpec{}
 	}
-	out := make([]contracts.OutboundSpec, 0, len(e.outbounds))
-	for _, spec := range e.outbounds {
-		out = append(out, spec.Clone())
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Tag < out[j].Tag
-	})
 	return out
 }
 
@@ -473,18 +508,14 @@ func (e *Executor) replayOutboundLocked(ctx context.Context, cli *routingCLIClie
 // replayInMemoryOutboundsLocked replays in-memory standalone outbounds on Start()
 // when no persistent OutboundStore is attached. Caller must hold e.inboundOpMu.
 func (e *Executor) replayInMemoryOutboundsLocked(ctx context.Context, cli *routingCLIClient) error {
-	if len(e.outbounds) == 0 {
+	snapshot := e.snapshotOutboundsSafe()
+	if len(snapshot) == 0 {
 		return nil
 	}
-	tags := make([]string, 0, len(e.outbounds))
-	for tag := range e.outbounds {
-		tags = append(tags, tag)
-	}
-	sort.Strings(tags)
 
 	var replayErrs []error
-	for _, tag := range tags {
-		spec := e.outbounds[tag]
+	for _, spec := range snapshot {
+		tag := spec.Tag
 		if err := contracts.ValidateOutboundTag(tag); err != nil {
 			log.Error("[Start] invalid in-memory outbound tag, skipping outbound",
 				"outbound", tag, "err", err)
@@ -512,7 +543,6 @@ func (e *Executor) restoreOutboundsLocked(ctx context.Context, cli *routingCLICl
 	if obStore == nil {
 		return nil
 	}
-	e.ensureOutboundsMapLocked()
 
 	records, err := obStore.ListByContainer(string(contracts.ContainerXray))
 	if err != nil {
@@ -563,7 +593,7 @@ func (e *Executor) restoreOutboundsLocked(ctx context.Context, cli *routingCLICl
 			continue
 		}
 
-		e.outbounds[tag] = contracts.OutboundSpec{
+		e.setOutboundSafe(contracts.OutboundSpec{
 			Tag:           tag,
 			ContainerType: contracts.ContainerXray,
 			URI:           uri,
@@ -572,25 +602,24 @@ func (e *Executor) restoreOutboundsLocked(ctx context.Context, cli *routingCLICl
 			ManagedBy:     rec.ManagedBy,
 			CreatedAt:     rec.CreatedAt,
 			UpdatedAt:     rec.UpdatedAt,
-		}
+		})
 	}
 
-	var staleTags []string
-	for tag := range e.outbounds {
-		if _, ok := dbTags[tag]; !ok {
-			staleTags = append(staleTags, tag)
+	var stale []contracts.OutboundSpec
+	for _, spec := range e.snapshotOutboundsSafe() {
+		if _, ok := dbTags[spec.Tag]; !ok {
+			stale = append(stale, spec)
 		}
 	}
-	sort.Strings(staleTags)
-	for _, tag := range staleTags {
+	for _, spec := range stale {
+		tag := spec.Tag
 		kernelTag := chain.OutboundKernelTag(tag)
-		staleURI := e.outbounds[tag].URI
 		if rmErr := cli.RemoveOutbound(ctx, kernelTag); rmErr != nil && !isOutboundNotFoundErr(rmErr) {
 			log.Warn("[Restore] failed to remove stale outbound from xray",
 				"outbound", tag, "kernelTag", kernelTag,
-				"err", sanitizeOutboundCLIError(rmErr, staleURI))
+				"err", sanitizeOutboundCLIError(rmErr, spec.URI))
 		}
-		delete(e.outbounds, tag)
+		e.deleteOutboundSafe(tag)
 	}
 
 	return errors.Join(restoreErrs...)
