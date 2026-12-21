@@ -800,3 +800,255 @@ func TestFastAddInbound_OmitsEmptyDefaultsAndSendsCertExtraParams(t *testing.T) 
 		t.Fatalf("caller ExtraParams mutated: %+v", callerExtra)
 	}
 }
+
+// --- ListOutbounds / AddOutbound / UpdateOutbound / DeleteOutbound tests ---
+
+func TestListOutbounds_QueryParamsAndErrors(t *testing.T) {
+	var capturedMethod, capturedPath string
+	var capturedQuery url.Values
+	var capturedXToken, capturedAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedMethod = r.Method
+		capturedPath = r.URL.Path
+		capturedQuery = r.URL.Query()
+		capturedXToken = r.Header.Get("X-Token")
+		capturedAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"nodes":{"node1":[{"tag":"ob1","container":"xray","protocol":"socks5","target":"1.2.3.4:1080"}]},"failed":{}}`))
+	}))
+	defer srv.Close()
+
+	// Empty target defaults to "all", empty container is omitted.
+	got, err := ListOutbounds(srv.URL, "admin-tok", "  ", "  ")
+	if err != nil {
+		t.Fatalf("ListOutbounds default: %v", err)
+	}
+	if !strings.Contains(got, `"ob1"`) {
+		t.Fatalf("unexpected response body: %q", got)
+	}
+	if capturedMethod != http.MethodGet || capturedPath != "/api/outbounds" {
+		t.Fatalf("unexpected route: %s %s", capturedMethod, capturedPath)
+	}
+	if capturedQuery.Get("target") != "all" || capturedQuery.Has("container") {
+		t.Fatalf("unexpected default query params: %v", capturedQuery)
+	}
+	if capturedXToken != "admin-tok" || capturedAuth != "" {
+		t.Fatalf("unexpected headers: X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// Explicit target and container are trimmed and sent.
+	if _, err := ListOutbounds(srv.URL, "Bearer jwt", " node-2 ", " mihomo "); err != nil {
+		t.Fatalf("ListOutbounds filtered: %v", err)
+	}
+	if capturedQuery.Get("target") != "node-2" || capturedQuery.Get("container") != "mihomo" {
+		t.Fatalf("unexpected filtered query params: %v", capturedQuery)
+	}
+	if capturedAuth != "Bearer jwt" || capturedXToken != "" {
+		t.Fatalf("unexpected headers: X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// Non-2xx returns HTTP error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":400,"msg":"unsupported container"}`))
+	}))
+	defer errSrv.Close()
+	if _, err := ListOutbounds(errSrv.URL, "tok", "all", "hysteria"); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("expected HTTP 400 error, got %v", err)
+	}
+}
+
+func TestAddUpdateDeleteOutbound_RequestsAndValidation(t *testing.T) {
+	var hits int
+	var capturedMethod, capturedEscapedPath, capturedContentType string
+	var capturedXToken, capturedAuth string
+	var capturedBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		capturedMethod = r.Method
+		capturedEscapedPath = r.URL.EscapedPath()
+		capturedContentType = r.Header.Get("Content-Type")
+		capturedXToken = r.Header.Get("X-Token")
+		capturedAuth = r.Header.Get("Authorization")
+		capturedBody = nil
+		_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok"}`))
+	}))
+	defer srv.Close()
+
+	// Client-side validation rejects invalid requests without making HTTP calls.
+	if _, err := AddOutbound(srv.URL, "tok", nil); err == nil {
+		t.Fatal("expected error for nil request")
+	}
+	if _, err := AddOutbound(srv.URL, "tok", &OutboundRequest{Container: " ", Tag: "ob1", URI: "socks5://1.2.3.4:1080"}); err == nil || !strings.Contains(err.Error(), "container is required") {
+		t.Fatalf("expected container required error, got %v", err)
+	}
+	if _, err := AddOutbound(srv.URL, "tok", &OutboundRequest{Container: "xray", Tag: "  ", URI: "socks5://1.2.3.4:1080"}); err == nil || !strings.Contains(err.Error(), "tag is required") {
+		t.Fatalf("expected tag required error, got %v", err)
+	}
+	if _, err := AddOutbound(srv.URL, "tok", &OutboundRequest{
+		Container:   "xray",
+		Tag:         "ob1",
+		URI:         "socks5://u:supersecret@1.2.3.4:1080",
+		ChainTarget: &ChainTargetPayload{Node: "exit", Container: "xray", Inbound: "in1"},
+	}); err == nil || !strings.Contains(err.Error(), "mutually exclusive") || strings.Contains(err.Error(), "supersecret") {
+		t.Fatalf("expected mutual exclusion error without leaking URI, got %v", err)
+	}
+	if _, err := UpdateOutbound(srv.URL, "tok", &OutboundRequest{
+		Container:   "mihomo",
+		Tag:         "ob1",
+		URI:         "socks5://1.2.3.4:1080",
+		ChainTarget: &ChainTargetPayload{NodeID: "id-1", Container: "snell", Inbound: "snell-default"},
+	}); err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Fatalf("expected mutual exclusion error on update, got %v", err)
+	}
+	if _, err := AddOutbound(srv.URL, "tok", &OutboundRequest{
+		Container: "xray",
+		Tag:       "ob1",
+	}); err == nil || !strings.Contains(err.Error(), "either uri or chain_target") {
+		t.Fatalf("expected uri-or-chain_target error on add, got %v", err)
+	}
+	if _, err := UpdateOutbound(srv.URL, "tok", &OutboundRequest{
+		Container: "mihomo",
+		Tag:       "ob1",
+		URI:       "   ",
+	}); err == nil || !strings.Contains(err.Error(), "either uri or chain_target") {
+		t.Fatalf("expected uri-or-chain_target error on update, got %v", err)
+	}
+	if _, err := DeleteOutbound(srv.URL, "tok", "n1", " ", "ob1"); err == nil || !strings.Contains(err.Error(), "container is required") {
+		t.Fatalf("expected container required error on delete, got %v", err)
+	}
+	if _, err := DeleteOutbound(srv.URL, "tok", "n1", "xray", " "); err == nil || !strings.Contains(err.Error(), "tag is required") {
+		t.Fatalf("expected tag required error on delete, got %v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP requests on invalid inputs, got %d", hits)
+	}
+
+	// AddOutbound with external URI omits empty target/remark/chain_target.
+	if _, err := AddOutbound(srv.URL, "admin-tok", &OutboundRequest{
+		Container: " mihomo ",
+		Tag:       " ob-ext ",
+		URI:       " socks5://1.2.3.4:1080 ",
+	}); err != nil {
+		t.Fatalf("AddOutbound uri: %v", err)
+	}
+	if capturedMethod != http.MethodPost || capturedEscapedPath != "/api/outbounds" {
+		t.Fatalf("unexpected AddOutbound route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if capturedContentType != "application/json" || capturedXToken != "admin-tok" || capturedAuth != "" {
+		t.Fatalf("unexpected AddOutbound headers: Content-Type=%q X-Token=%q Authorization=%q", capturedContentType, capturedXToken, capturedAuth)
+	}
+	if !reflect.DeepEqual(capturedBody, map[string]any{
+		"container": "mihomo",
+		"tag":       "ob-ext",
+		"uri":       "socks5://1.2.3.4:1080",
+	}) {
+		t.Fatalf("unexpected AddOutbound body: %+v", capturedBody)
+	}
+
+	// AddOutbound with chain_target sends full ChainTargetPayload and omits uri.
+	if _, err := AddOutbound(srv.URL, "Bearer jwt", &OutboundRequest{
+		Target:    "entry-1",
+		Container: "xray",
+		Tag:       "ob-chain",
+		ChainTarget: &ChainTargetPayload{
+			Node:         "exit-1",
+			NodeID:       "exit-uuid",
+			Container:    "hysteria",
+			Inbound:      "hysteria-default",
+			HostOverride: "relay.example.com",
+		},
+		Remark: "via exit-1",
+	}); err != nil {
+		t.Fatalf("AddOutbound chain_target: %v", err)
+	}
+	if _, hasURI := capturedBody["uri"]; hasURI {
+		t.Fatalf("expected uri omitted when chain_target is set, got %+v", capturedBody)
+	}
+	if capturedAuth != "Bearer jwt" || capturedXToken != "" {
+		t.Fatalf("unexpected headers: X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+	wantChain := map[string]any{
+		"node":          "exit-1",
+		"node_id":       "exit-uuid",
+		"container":     "hysteria",
+		"inbound":       "hysteria-default",
+		"host_override": "relay.example.com",
+	}
+	if !reflect.DeepEqual(capturedBody["chain_target"], wantChain) || capturedBody["remark"] != "via exit-1" || capturedBody["target"] != "entry-1" {
+		t.Fatalf("unexpected AddOutbound chain_target body: %+v", capturedBody)
+	}
+
+	// UpdateOutbound path-escapes :tag and omits tag from JSON body.
+	if _, err := UpdateOutbound(srv.URL, "tok", &OutboundRequest{
+		Target:    "entry-1",
+		Container: "singbox",
+		Tag:       "custom/tag v2",
+		ChainTarget: &ChainTargetPayload{
+			NodeID:    "exit-uuid",
+			Container: "xray",
+			Inbound:   "direct-vless",
+		},
+	}); err != nil {
+		t.Fatalf("UpdateOutbound: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedEscapedPath != "/api/outbounds/custom%2Ftag%20v2" {
+		t.Fatalf("unexpected UpdateOutbound route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if _, hasTag := capturedBody["tag"]; hasTag {
+		t.Fatalf("expected tag omitted from UpdateOutbound body, got %+v", capturedBody)
+	}
+	if capturedBody["container"] != "singbox" || capturedBody["target"] != "entry-1" {
+		t.Fatalf("unexpected UpdateOutbound body: %+v", capturedBody)
+	}
+	if !reflect.DeepEqual(capturedBody["chain_target"], map[string]any{
+		"node_id":   "exit-uuid",
+		"container": "xray",
+		"inbound":   "direct-vless",
+	}) {
+		t.Fatalf("unexpected UpdateOutbound chain_target: %+v", capturedBody["chain_target"])
+	}
+
+	// DeleteOutbound path-escapes :tag and omits empty target.
+	if _, err := DeleteOutbound(srv.URL, "tok", " ", "xray", "custom/tag v2"); err != nil {
+		t.Fatalf("DeleteOutbound without target: %v", err)
+	}
+	if capturedMethod != http.MethodDelete || capturedEscapedPath != "/api/outbounds/custom%2Ftag%20v2" {
+		t.Fatalf("unexpected DeleteOutbound route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if !reflect.DeepEqual(capturedBody, map[string]any{"container": "xray"}) {
+		t.Fatalf("unexpected DeleteOutbound body: %+v", capturedBody)
+	}
+
+	// DeleteOutbound with target includes target.
+	if _, err := DeleteOutbound(srv.URL, "tok", "node-9", "mihomo", "ob-1"); err != nil {
+		t.Fatalf("DeleteOutbound with target: %v", err)
+	}
+	if capturedEscapedPath != "/api/outbounds/ob-1" || !reflect.DeepEqual(capturedBody, map[string]any{"container": "mihomo", "target": "node-9"}) {
+		t.Fatalf("unexpected DeleteOutbound with target: %s %+v", capturedEscapedPath, capturedBody)
+	}
+
+	// HTTP 404 / 409 / 502 error propagation.
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{http.StatusNotFound, `{"code":404,"msg":"outbound not found"}`},
+		{http.StatusConflict, `{"code":409,"msg":"outbound already exists"}`},
+		{http.StatusBadGateway, `{"code":502,"msg":"no available node"}`},
+	} {
+		errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		_, err := DeleteOutbound(errSrv.URL, "tok", "node-1", "xray", "ob-1")
+		errSrv.Close()
+		if err == nil || !strings.Contains(err.Error(), http.StatusText(tc.status)) && !strings.Contains(err.Error(), tc.body) {
+			t.Fatalf("status %d expected error containing body, got %v", tc.status, err)
+		}
+	}
+}

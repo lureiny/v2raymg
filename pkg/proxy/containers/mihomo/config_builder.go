@@ -22,10 +22,18 @@ import (
 // base struct's existing Listeners field is overwritten with this slice;
 // callers should not prepopulate it.
 func BuildConfig(base mihomoInitialConfig, inbounds []*MihomoInbound) ([]byte, error) {
+	return BuildConfigWithOutbounds(base, inbounds, nil)
+}
+
+// BuildConfigWithOutbounds renders a complete mihomo config.yaml with the
+// provided base settings, managed listeners[], chain inbound proxies and
+// IN-NAME rules, plus standalone named outbounds emitted in tag order under
+// proxies[] as __out__:<tag>.
+func BuildConfigWithOutbounds(base mihomoInitialConfig, inbounds []*MihomoInbound, standaloneOutbounds []contracts.OutboundSpec) ([]byte, error) {
 	sorted := append(([]*MihomoInbound)(nil), inbounds...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Tag() < sorted[j].Tag() })
 
-	proxies := make([]any, 0, len(base.Proxies))
+	proxies := make([]any, 0, len(base.Proxies)+len(standaloneOutbounds))
 	proxies = append(proxies, base.Proxies...)
 	var chainRules []string
 
@@ -50,6 +58,20 @@ func BuildConfig(base mihomoInitialConfig, inbounds []*MihomoInbound) ([]byte, e
 			proxies = append(proxies, proxyDict)
 			chainRules = append(chainRules, "IN-NAME,"+inb.Tag()+","+proxyName)
 		}
+	}
+
+	sortedOutbounds := append(([]contracts.OutboundSpec)(nil), standaloneOutbounds...)
+	sort.Slice(sortedOutbounds, func(i, j int) bool { return sortedOutbounds[i].Tag < sortedOutbounds[j].Tag })
+	for _, ob := range sortedOutbounds {
+		spec, err := chain.ParseURI(ob.URI)
+		if err != nil {
+			return nil, fmt.Errorf("mihomo: parse outbound uri for %q: %w", ob.Tag, err)
+		}
+		proxyDict, err := chain.RenderMihomoProxy(chain.OutboundKernelTag(ob.Tag), spec)
+		if err != nil {
+			return nil, fmt.Errorf("mihomo: render outbound proxy for %q: %w", ob.Tag, err)
+		}
+		proxies = append(proxies, proxyDict)
 	}
 
 	rules := make([]string, 0, len(chainRules)+len(base.Rules))

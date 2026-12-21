@@ -6,6 +6,15 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 )
 
+// OutboundKernelTagPrefix prefixes standalone outbound tags inside container
+// configs so they cannot collide with built-in or chain-inbound tags.
+const OutboundKernelTagPrefix = "__out__:"
+
+// OutboundKernelTag returns the kernel-level tag for a standalone outbound.
+func OutboundKernelTag(tag string) string {
+	return OutboundKernelTagPrefix + tag
+}
+
 // ResolveSubscriptionNodeName resolves the base NodeName placed into a container's
 // subscription URI/spec.
 //

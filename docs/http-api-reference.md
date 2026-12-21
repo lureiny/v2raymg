@@ -50,7 +50,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 值 | 行为 |
 |----|------|
-| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/containers`、`GET /api/getCerts`、`GET /api/status`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
+| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/outbounds`、`GET /api/containers`、`GET /api/getCerts`、`GET /api/status`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
 | `all` | 所有可用节点 |
 | 节点名 / `node_id` | 指定节点 |
 
@@ -85,6 +85,11 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、`groups`、`chain_ref` 与脱敏链式摘要） |
 | PUT | `/api/inbounds/groups` | Admin | 动态更新 inbound 允许的用户组（`groups`），免重启生效 |
 | DELETE | `/api/inbounds` | Admin | 删除 inbound（按容器+名称；支持 `force`、`409 Conflict` 引用保护与上游级联吊销） |
+| **Outbound 管理** |
+| GET | `/api/outbounds` | Admin | 列出所有独立 outbound（脱敏摘要，不含原始 `uri`） |
+| POST | `/api/outbounds` | Admin | 添加独立 outbound（支持外部 `uri` 或集群内 `chain_target`） |
+| PUT | `/api/outbounds/:tag` | Admin | 更新独立 outbound（支持外部 `uri` 或集群内 `chain_target`，自动级联吊销旧 relay） |
+| DELETE | `/api/outbounds/:tag` | Admin | 删除独立 outbound（关联 `chain_ref` 时级联吊销出口 relay） |
 | **证书管理** |
 | GET | `/api/getCerts` | Admin | 列出证书 |
 | POST | `/api/cert` | Admin | 申请证书 |
@@ -1156,6 +1161,280 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 
 ---
 
+### Outbound 管理
+
+独立命名出站（Standalone Outbound）按 `(container, tag)` 唯一标识并持久化于 SQLite `outbounds` 表（Migration v22），在容器配置内部统一使用保留前缀 `__out__:<tag>` 与内建出站及链式入站 `__chain_out__:<tag>` 隔离。当前支持实现 `container.OutboundManager` 的 3 个 Mode B 容器：`xray`、`mihomo`、`singbox`（Mode A 容器 `hysteria`、`snell` 不支持，调用返回 `400`）。
+
+**通用规则与安全脱敏:**
+- **`tag` 校验**：必须匹配 `^[a-zA-Z0-9._-]{1,64}$`，禁止以保留前缀 `__` 开头，禁止使用（不区分大小写）保留名：`direct`、`block`、`reject`、`api`、`proxy`、`pass`、`compatible`、`global`。
+- **URI 与 `AddressPolicy` 校验**：外部 `uri` 必须通过目标容器的 `ValidateChainURI` 及后端地址准入策略（详见 `POST /api/inbound/fast` 的 `AddressPolicy` 说明）。
+- **`chain_target` 规则**：结构体 `{ "node"?, "node_id"?, "container", "inbound", "host_override"? }` 与 `uri` 严格互斥；使用 `chain_target` 时禁止 `target="all"`（返回 `400`）、禁止入口与出口自环、禁止指向非 `direct` 入站、重名节点必须传 `node_id` 消歧；入口创建/更新失败会同步执行 `RevokeChainRelay`（5s 超时保护）回滚新 relay。
+- **零凭据暴露**：`OutboundSummary` 与 gRPC `OutboundInfo` **绝不包含**原始 `uri` 或 relay `auth_token`；仅返回脱敏后的 `protocol` 与 `target`（`host:port`），错误消息与日志均经 `SanitizeChainURIError` / `chain.RedactURI` 脱敏。
+
+**`OutboundSummary` 字段说明:**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `tag` | string | outbound 唯一标识（容器内唯一） |
+| `container` | string | 所属容器：`xray` \| `mihomo` \| `singbox` |
+| `protocol` | string | 脱敏摘要提取的出站协议（如 `socks5`、`vless`、`hysteria2`、`snell`） |
+| `target` | string | 脱敏后的 `host:port` 目标地址 |
+| `remark` | string | 可选展示备注 |
+| `chain_ref` | object | 可选；使用 `chain_target` 创建时返回 `{exit_node_id, exit_node_name, exit_container, exit_inbound_tag, relay_id}` |
+| `managed_by` | string | 可选；`""` 表示独立管理（`"chain_inbound"` 保留给后续阶段） |
+| `created_at` | int64 | 创建时间（Unix 秒；`PUT` 更新时保留） |
+| `updated_at` | int64 | 最近更新时间（Unix 秒） |
+
+---
+
+#### GET /api/outbounds - 列出独立 Outbound
+
+**Query:** `?target=节点名&container=all`
+
+| 参数 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略或为空时默认 `"all"`） |
+| `container` | string | 否 | 可选容器过滤：`""` / `"all"`（查询全部实现 `OutboundManager` 的容器）、`"xray"`、`"mihomo"`、`"singbox"` |
+
+**Response (200):**
+```json
+{
+  "nodes": {
+    "node1": [
+      {
+        "tag": "office-exit",
+        "container": "mihomo",
+        "protocol": "socks5",
+        "target": "100.64.0.12:1080",
+        "remark": "office",
+        "created_at": 1766320000,
+        "updated_at": 1766320000
+      },
+      {
+        "tag": "relay-exit",
+        "container": "xray",
+        "protocol": "vless",
+        "target": "exit.example.com:31245",
+        "chain_ref": {
+          "exit_node_id": "550e8400-e29b-41d4-a716-446655440000",
+          "exit_node_name": "node-exit",
+          "exit_container": "xray",
+          "exit_inbound_tag": "direct-vless-exit",
+          "relay_id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+        },
+        "created_at": 1766320100,
+        "updated_at": 1766320100
+      }
+    ]
+  },
+  "failed": {
+    "node2": "connection timeout"
+  }
+}
+```
+> 绝不返回原始 `uri`。
+> **CLI 对应命令**：`ListOutbounds -target <node|all> [-container <xray|mihomo|singbox|all>]`。
+
+**Error:**
+- `400`：显式指定了不存在或不支持 `OutboundManager` 的 `container`
+- `502`：`"no available node"`
+- `500`：全部目标节点查询失败或内部错误
+
+---
+
+#### POST /api/outbounds - 添加独立 Outbound
+
+**Request（外部 URI 示例）:**
+```json
+{
+  "target": "node1",
+  "container": "mihomo",
+  "tag": "office-exit",
+  "uri": "socks5://user:pass@100.64.0.12:1080#office",
+  "remark": "office"
+}
+```
+
+**Request（集群内 `chain_target` 示例）:**
+```json
+{
+  "target": "node-entry",
+  "container": "xray",
+  "tag": "relay-exit",
+  "chain_target": {
+    "node": "node-exit",
+    "node_id": "",
+    "container": "xray",
+    "inbound": "direct-vless-exit",
+    "host_override": "exit.example.com"
+  },
+  "remark": "via node-exit"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名或 `node_id`（省略时默认本节点；传入 `chain_target` 时禁止 `"all"`，否则返回 `400`） |
+| `container` | string | **是** | `xray` \| `mihomo` \| `singbox`（支持别名归一化） |
+| `tag` | string | **是** | outbound tag（须通过 `ValidateOutboundTag` 校验） |
+| `uri` | string | 条件必填 | 上游代理 URI（与 `chain_target` 严格互斥） |
+| `chain_target` | object | 条件必填 | `{node?, node_id?, container, inbound, host_override?}`（与 `uri` 严格互斥；不可与 `target="all"` 同用） |
+| `remark` | string | 否 | 可选展示备注 |
+
+**Response (200) - 单节点:**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "outbound": {
+    "tag": "office-exit",
+    "container": "mihomo",
+    "protocol": "socks5",
+    "target": "100.64.0.12:1080",
+    "remark": "office",
+    "created_at": 1766320000,
+    "updated_at": 1766320000
+  }
+}
+```
+
+**Response (200) - 多节点（仅 `uri` + `target="all"`）:**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "results": {
+    "node1": {
+      "tag": "office-exit",
+      "container": "mihomo",
+      "protocol": "socks5",
+      "target": "100.64.0.12:1080",
+      "remark": "office",
+      "created_at": 1766320000,
+      "updated_at": 1766320000
+    }
+  },
+  "failed": {
+    "node2": "outbound already exists"
+  }
+}
+```
+> **CLI 对应命令**：`AddOutbound -target <node|all> -container <type> -tag <tag> (-uri <uri> | -chain_node <node> [-chain_node_id <id>] -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]) [-remark <text>]`。
+
+**Error:**
+- `400`：缺少必填字段、非法 `tag`、`uri` 与 `chain_target` 同时传入或均缺失、`target="all"` 与 `chain_target` 同用、容器不支持 `OutboundManager`、非法 URI 或被 `AddressPolicy` 拦截、出口节点/入站无效或自环/嵌套
+- `409`：同容器下 `tag` 已存在（`ErrOutboundExists`）
+- `502`：`"no available node"`（或出口节点不可用）
+- `500`：全部目标节点失败、持久化或内核应用失败（已触发回滚与脱敏）
+
+---
+
+#### PUT /api/outbounds/:tag - 更新独立 Outbound
+
+原地更新指定 `(container, tag)` 的 outbound（保留 `created_at` 与 `managed_by`）。若原记录关联了 `chain_ref.relay_id` 且新 `relay_id` 不同（例如切换为外部 `uri` 或切换出口），RPC 服务端会在释放锁之后同步 best-effort 级联吊销旧 relay；若更新失败，则会回滚新签发的 relay。
+
+**Path:** `:tag` - outbound tag（调用方需使用 URL path escaping，如 `url.PathEscape(tag)`）
+
+**Request:**
+```json
+{
+  "target": "node1",
+  "container": "mihomo",
+  "uri": "socks5://user:pass@100.64.0.13:1080#office-v2",
+  "remark": "office-v2"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名或 `node_id`（省略时默认本节点；传入 `chain_target` 时禁止 `"all"`） |
+| `container` | string | **是** | `xray` \| `mihomo` \| `singbox` |
+| `uri` | string | 条件必填 | 新上游代理 URI（与 `chain_target` 互斥） |
+| `chain_target` | object | 条件必填 | 新集群内联动目标 `{node?, node_id?, container, inbound, host_override?}`（与 `uri` 互斥；不可与 `target="all"` 同用） |
+| `remark` | string | 否 | 可选展示备注 |
+
+**Response (200) - 单节点:**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "outbound": {
+    "tag": "office-exit",
+    "container": "mihomo",
+    "protocol": "socks5",
+    "target": "100.64.0.13:1080",
+    "remark": "office-v2",
+    "created_at": 1766320000,
+    "updated_at": 1766320500
+  }
+}
+```
+
+**Response (200) - 多节点（仅 `uri` + `target="all"`）:**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "results": {
+    "node1": { "tag": "office-exit", "container": "mihomo", "protocol": "socks5", "target": "100.64.0.13:1080", "remark": "office-v2", "created_at": 1766320000, "updated_at": 1766320500 }
+  },
+  "failed": {}
+}
+```
+> **CLI 对应命令**：`UpdateOutbound -target <node|all> -container <type> -tag <tag> (-uri <uri> | -chain_node <node> [-chain_node_id <id>] -chain_container <type> -chain_inbound <tag> [-chain_host_override <host>]) [-remark <text>]`。
+
+**Error:**
+- `400`：参数非法、互斥违规、`target="all"` + `chain_target`、容器不支持或 `AddressPolicy` 拦截
+- `404`：目标 `(container, tag)` 不存在（`ErrOutboundNotFound`）
+- `502`：`"no available node"`
+- `500`：全部目标节点失败或运行时/存储更新失败（已触发内核与新 relay 回滚）
+
+---
+
+#### DELETE /api/outbounds/:tag - 删除独立 Outbound
+
+删除指定 `(container, tag)` 的 outbound；若关联了 `chain_ref.relay_id`，会在释放锁之后同步 best-effort 级联吊销出口节点上的对应 relay（出口节点暂时离线时仅记录警告，不阻断本地删除）。
+
+**Path:** `:tag` - outbound tag（需 `url.PathEscape(tag)`）
+
+**Query / JSON Body:**
+```json
+{
+  "target": "node1",
+  "container": "mihomo"
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
+| `container` | string | **是** | `xray` \| `mihomo` \| `singbox` |
+
+**Response (200) - 单节点:**
+```json
+{"code": 0, "msg": "ok"}
+```
+
+**Response (200) - 多节点（`target="all"`）:**
+```json
+{
+  "code": 0,
+  "msg": "ok",
+  "failed": {
+    "node2": "outbound not found"
+  }
+}
+```
+> **CLI 对应命令**：`DeleteOutbound -target <node|all> -container <type> -tag <tag>`。
+
+**Error:**
+- `400`：缺少 `container`/`tag`、非法 `tag` 或容器不支持 `OutboundManager`
+- `404`：目标 `(container, tag)` 不存在（`ErrOutboundNotFound`）
+- `502`：`"no available node"`
+- `500`：全部目标节点删除失败或内部错误
+
+---
+
 ### 证书管理
 
 #### GET /api/getCerts - 列出证书
@@ -1732,8 +2011,8 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
-- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 32 个工具 / 只读 9 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
-- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
+- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 36 个工具 / 只读 10 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
+- **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`；`list_outbounds` / `add_outbound` / `update_outbound` 仅返回脱敏摘要（绝不含原始 `uri`）。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` / `add_outbound` / `update_outbound` / `list_outbounds` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
 
@@ -1763,8 +2042,8 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | `400` | 请求参数错误 | 缺少必填字段、格式不正确、参数校验失败（如非法 `inbound_type`/`chain_uri`/`groups`） |
 | `401` | 未认证 | 未提供 Token、Token 无效或需 JWT 身份上下文 |
 | `403` | 权限不足 | 非 Admin 访问管理接口、密码错误 |
-| `404` | 资源不存在 | 证书不存在、MCP 未启用（`/mcp`）等 |
-| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站引用的下游入站（未传 `force: true`） |
+| `404` | 资源不存在 | 证书、outbound 不存在、MCP 未启用（`/mcp`）等 |
+| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站引用的下游入站（未传 `force: true`），或添加已存在的 outbound `tag` |
 | `500` | 服务端错误 | RPC 调用失败、内部处理出错 |
 | `502` | 节点不可用 | 目标节点无法连接或不存在 |
 
@@ -1790,11 +2069,12 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 用户设置 | `pkg/http/set_user_role_handler.go`, `pkg/http/set_user_bandwidth_handler.go`, `pkg/http/set_user_client_limit_handler.go` |
 | 端口轮换 | `pkg/http/rotate_inbound_port.go`, `pkg/http/rotate_all_ports.go` |
 | Inbound 与分组隔离 | `pkg/http/bound_handler.go`, `pkg/http/inbound_list_handler.go`, `pkg/http/fastAddInbound_handler.go` |
+| 独立 Outbound 管理 | `pkg/http/outbound_handler.go` |
 | 链式 URI 解析与准入 | `pkg/proxy/core/chain/`, `pkg/proxy/chainrelay/` |
 | 证书 | `pkg/http/cert_handler.go`, `pkg/http/get_certs_handler.go`, `pkg/http/tranfer_cert_handler.go`, `pkg/http/delete_cert_handler.go` |
 | 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go` |
 | 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
 | 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/one_time_sub_handler.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |
-| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |
+| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_outbound.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |
 | Proto 定义 | `pkg/rpc/proto/rpc_server.proto` |

@@ -93,6 +93,11 @@ func init() {
 	// chain relay
 	registerReqToEndNodeFunc(ProvisionChainRelayReqType, ReqProvisionChainRelay)
 	registerReqToEndNodeFunc(RevokeChainRelayReqType, ReqRevokeChainRelay)
+	// outbound
+	registerReqToEndNodeFunc(AddOutboundReqType, ReqAddOutbound)
+	registerReqToEndNodeFunc(UpdateOutboundReqType, ReqUpdateOutbound)
+	registerReqToEndNodeFunc(DeleteOutboundReqType, ReqDeleteOutbound)
+	registerReqToEndNodeFunc(ListOutboundsReqType, ReqListOutbounds)
 }
 
 func registerReqToEndNodeFunc(reqType ReqToEndNodeType, f ReqToEndNodeFunc) {
@@ -786,6 +791,94 @@ func ReqRevokeChainRelay(ctx context.Context, reqData []byte, endNodeAccessClien
 	return nil, nil
 }
 
+func formatOutboundRPCErr(code int32, msg, rawURI string) error {
+	clean := SanitizeChainURIError(msg, rawURI)
+	if clean == "" {
+		clean = fmt.Sprintf("outbound rpc failed with code %d", code)
+	}
+	return fmt.Errorf("[code=%d] %s", code, clean)
+}
+
+// ReqAddOutbound invokes AddOutbound on a target node. Never leaks raw uri or credentials.
+func ReqAddOutbound(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.OutboundOpReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to OutboundOpReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.AddOutbound(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		if sanitized := SanitizeChainURIError(err.Error(), req.GetUri()); sanitized != err.Error() {
+			return nil, fmt.Errorf("%s", sanitized)
+		}
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatOutboundRPCErr(rsp.GetCode(), rsp.GetMsg(), req.GetUri())
+	}
+	return rsp, nil
+}
+
+// ReqUpdateOutbound invokes UpdateOutbound on a target node. Never leaks raw uri or credentials.
+func ReqUpdateOutbound(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.OutboundOpReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to OutboundOpReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.UpdateOutbound(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		if sanitized := SanitizeChainURIError(err.Error(), req.GetUri()); sanitized != err.Error() {
+			return nil, fmt.Errorf("%s", sanitized)
+		}
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatOutboundRPCErr(rsp.GetCode(), rsp.GetMsg(), req.GetUri())
+	}
+	return rsp, nil
+}
+
+// ReqDeleteOutbound invokes DeleteOutbound on a target node.
+func ReqDeleteOutbound(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.DeleteOutboundReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to DeleteOutboundReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.DeleteOutbound(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		if sanitized := SanitizeChainURIError(err.Error(), ""); sanitized != err.Error() {
+			return nil, fmt.Errorf("%s", sanitized)
+		}
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatOutboundRPCErr(rsp.GetCode(), rsp.GetMsg(), "")
+	}
+	return rsp, nil
+}
+
+// ReqListOutbounds invokes ListOutbounds on a target node.
+func ReqListOutbounds(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.ListOutboundsReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to ListOutboundsReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.ListOutbounds(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		if sanitized := SanitizeChainURIError(err.Error(), ""); sanitized != err.Error() {
+			return nil, fmt.Errorf("%s", sanitized)
+		}
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatOutboundRPCErr(rsp.GetCode(), rsp.GetMsg(), "")
+	}
+	return rsp, nil
+}
+
 // SanitizeChainURIError redacts any proxy URI credentials or sensitive query
 // parameters from an error message so outbound URIs and auth tokens never leak
 // into logs or API responses.
@@ -806,10 +899,45 @@ func SanitizeChainURIError(msg, rawURI string) string {
 					out = strings.ReplaceAll(out, pass, "[REDACTED]")
 				}
 			}
-			q := u.Query()
-			for _, key := range []string{"obfs-password", "psk", "password", "auth", "token"} {
-				if val := q.Get(key); val != "" {
-					out = strings.ReplaceAll(out, val, "[REDACTED]")
+			redactPluginOpts := func(pluginVal string) {
+				for _, part := range strings.Split(pluginVal, ";") {
+					k, v, ok := strings.Cut(part, "=")
+					if !ok || v == "" {
+						continue
+					}
+					switch strings.ToLower(strings.TrimSpace(k)) {
+					case "password", "passwd", "psk", "auth", "token", "obfs-password":
+						out = strings.ReplaceAll(out, v, "[REDACTED]")
+					}
+				}
+			}
+			// Split RawQuery on '&' directly because url.URL.Query() drops parameters
+			// when raw SIP003 plugin values contain unescaped semicolons (Go 1.17+).
+			for _, pair := range strings.Split(u.RawQuery, "&") {
+				if pair == "" {
+					continue
+				}
+				rawKey, rawVal, ok := strings.Cut(pair, "=")
+				if !ok || rawVal == "" {
+					continue
+				}
+				k := strings.ToLower(strings.TrimSpace(rawKey))
+				if unescKey, err := url.QueryUnescape(rawKey); err == nil {
+					k = strings.ToLower(strings.TrimSpace(unescKey))
+				}
+				v := rawVal
+				if unescVal, err := url.QueryUnescape(rawVal); err == nil {
+					v = unescVal
+				}
+				switch k {
+				case "obfs-password", "psk", "password", "passwd", "auth", "token":
+					out = strings.ReplaceAll(out, v, "[REDACTED]")
+					out = strings.ReplaceAll(out, rawVal, "[REDACTED]")
+				case "plugin":
+					redactPluginOpts(v)
+					if rawVal != v {
+						redactPluginOpts(rawVal)
+					}
 				}
 			}
 			if strings.EqualFold(u.Scheme, "vmess") && u.Host != "" {
@@ -817,9 +945,25 @@ func SanitizeChainURIError(msg, rawURI string) string {
 			}
 		}
 		if spec, err := chain.ParseURI(trimmedURI); err == nil && spec != nil {
-			for _, secret := range []string{spec.Password, spec.UUID, spec.Username, spec.ObfsPassword} {
+			for _, secret := range []string{
+				spec.Password,
+				spec.UUID,
+				spec.Username,
+				spec.ObfsPassword,
+				spec.RealityPublicKey,
+				spec.RealityShortID,
+			} {
 				if secret != "" {
 					out = strings.ReplaceAll(out, secret, "[REDACTED]")
+				}
+			}
+			for k, v := range spec.PluginOpts {
+				if v == "" {
+					continue
+				}
+				switch strings.ToLower(strings.TrimSpace(k)) {
+				case "password", "passwd", "psk", "auth", "token", "obfs-password":
+					out = strings.ReplaceAll(out, v, "[REDACTED]")
 				}
 			}
 		}
@@ -835,6 +979,7 @@ func SanitizeChainURIError(msg, rawURI string) string {
 		if strings.ContainsRune(cand, '@') ||
 			scheme == "vmess" || scheme == "snell" || scheme == "ss" ||
 			strings.Contains(cand, "psk=") || strings.Contains(cand, "password=") ||
+			strings.Contains(cand, "passwd=") ||
 			strings.Contains(cand, "auth=") || strings.Contains(cand, "obfs-password=") {
 			if redacted := chain.RedactURI(cand); redacted != "" && redacted != cand {
 				out = strings.ReplaceAll(out, cand, redacted)

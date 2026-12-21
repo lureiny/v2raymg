@@ -27,8 +27,205 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 21 {
-		t.Errorf("expected 21 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 22 {
+		t.Errorf("expected 22 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion22_Outbounds(t *testing.T) {
+	m := migrations.All[21] // version 22
+	if m.Version != 22 {
+		t.Fatalf("expected version 22, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS outbounds",
+		"PRIMARY KEY (container_type, tag)",
+		"idx_outbounds_container",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 22 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v22.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v22: %v", err)
+	}
+
+	if !tableExists(t, db, "outbounds") {
+		t.Fatal("outbounds table should exist after v22")
+	}
+	if !indexExists(t, db, "idx_outbounds_container") {
+		t.Fatal("idx_outbounds_container index should exist after v22")
+	}
+
+	if _, err := db.DB().Exec(
+		`INSERT INTO outbounds (container_type, tag, uri) VALUES ('xray', 'hk-exit', 'socks5://1.2.3.4:1080')`,
+	); err != nil {
+		t.Fatalf("insert outbounds: %v", err)
+	}
+	var remark, chainRefJSON, managedBy string
+	var createdAt, updatedAt int64
+	if err := db.DB().QueryRow(
+		`SELECT remark, chain_ref_json, managed_by, created_at, updated_at FROM outbounds WHERE container_type='xray' AND tag='hk-exit'`,
+	).Scan(&remark, &chainRefJSON, &managedBy, &createdAt, &updatedAt); err != nil {
+		t.Fatalf("scan outbounds defaults: %v", err)
+	}
+	if remark != "" || chainRefJSON != "" || managedBy != "" || createdAt != 0 || updatedAt != 0 {
+		t.Errorf("unexpected outbounds defaults: remark=%q chain_ref=%q managed_by=%q created=%d updated=%d",
+			remark, chainRefJSON, managedBy, createdAt, updatedAt)
+	}
+}
+
+func TestVersion22_UpgradeFromV21(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v21-upgrade.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	if err := store.Migrate(db, migrations.All[:21]); err != nil {
+		_ = db.Close()
+		t.Fatalf("Migrate v1-21: %v", err)
+	}
+
+	// Seed realistic pre-existing v21 rows across active tables.
+	if _, err := db.DB().Exec(`
+		INSERT INTO users (username, auth_token, role, login_password, target_group)
+		VALUES
+			('alice', 'tok-alice', 'normal', 'hash-alice', 'vip'),
+			('admin1', 'tok-admin1', 'admin', 'hash-admin1', 'default');
+
+		INSERT INTO inbounds (
+			tag, container_type, cert_source, cert_domain, native_json,
+			inbound_type, access_tags, chain_outbound_uri, remark, chain_ref_json
+		) VALUES
+			('direct-hk', 'xray', '', '', '{"tag":"direct-hk","port":10001}', 'direct', '["vip"]', '', 'Direct HK', ''),
+			('chain-us', 'mihomo', '', '', '{"tag":"chain-us","port":10002}', 'chain', '["vip"]', 'socks5://user:pass@203.0.113.10:1080#us', 'Chain US', '{"exit_node_id":"node-b","exit_node_name":"b","exit_container":"xray","exit_inbound_tag":"direct-hk","relay_id":"relay-1"}');
+
+		INSERT INTO container_states (container_type, enabled, config_json, updated_at)
+		VALUES
+			('xray', 1, '{}', 1700000001),
+			('mihomo', 1, '{}', 1700000002),
+			('singbox', 0, '{}', 1700000003);
+
+		INSERT INTO chain_relays (
+			relay_id, container_type, inbound_tag, bind_port, network,
+			auth_token, source_node_id, source_node_name, source_inbound_tag, created_at
+		) VALUES (
+			'relay-1', 'xray', 'direct-hk', 28001, 'tcp',
+			'relay-tok-1', 'node-a', 'a', 'chain-us', 1700000010
+		);
+
+		INSERT INTO one_time_sub_tokens (id, username, token_hash, token_prefix, created_at, expires_at)
+		VALUES ('ott-1', 'alice', 'sha256-hash-1', 'ott_abc', 1700000020, 0);
+	`); err != nil {
+		_ = db.Close()
+		t.Fatalf("seed v21 data: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close v21 db: %v", err)
+	}
+
+	// Upgrade in place through NewStoreManager (runs v22).
+	sm, err := store.NewStoreManager(dbPath, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager upgrade v21->v22: %v", err)
+	}
+	defer sm.Close()
+
+	if !tableExists(t, sm.DB(), "outbounds") {
+		t.Fatal("outbounds table missing after v21->v22 upgrade")
+	}
+	if !indexExists(t, sm.DB(), "idx_outbounds_container") {
+		t.Fatal("idx_outbounds_container index missing after v21->v22 upgrade")
+	}
+
+	// Verify all pre-existing v21 data survived intact via typed stores.
+	users, err := sm.UserStore().Load()
+	if err != nil {
+		t.Fatalf("UserStore.Load: %v", err)
+	}
+	if len(users) != 2 {
+		t.Fatalf("expected 2 users after upgrade, got %d", len(users))
+	}
+
+	inbounds, err := sm.InboundStore().Load()
+	if err != nil {
+		t.Fatalf("InboundStore.Load: %v", err)
+	}
+	if len(inbounds) != 2 {
+		t.Fatalf("expected 2 inbounds after upgrade, got %d", len(inbounds))
+	}
+	chainInb, err := sm.InboundStore().Get("chain-us")
+	if err != nil || chainInb == nil {
+		t.Fatalf("InboundStore.Get(chain-us): rec=%v err=%v", chainInb, err)
+	}
+	if chainInb.InboundType != "chain" || chainInb.ChainOutboundURI != "socks5://user:pass@203.0.113.10:1080#us" || chainInb.Remark != "Chain US" || !strings.Contains(chainInb.ChainRefJSON, "relay-1") {
+		t.Fatalf("chain-us fields corrupted after upgrade: %+v", chainInb)
+	}
+
+	states, err := sm.ContainerStateStore().List()
+	if err != nil {
+		t.Fatalf("ContainerStateStore.List: %v", err)
+	}
+	if len(states) != 3 {
+		t.Fatalf("expected 3 container_states after upgrade, got %d", len(states))
+	}
+
+	relays, err := sm.ChainRelayStore().List()
+	if err != nil {
+		t.Fatalf("ChainRelayStore.List: %v", err)
+	}
+	if len(relays) != 1 || relays[0].RelayID != "relay-1" || relays[0].BindPort != 28001 {
+		t.Fatalf("unexpected chain_relays after upgrade: %+v", relays)
+	}
+
+	tokens, err := sm.OneTimeSubTokenStore().ListActiveByUser("alice", 1700000025)
+	if err != nil {
+		t.Fatalf("OneTimeSubTokenStore.ListActiveByUser: %v", err)
+	}
+	if len(tokens) != 1 || tokens[0].ID != "ott-1" || tokens[0].TokenPrefix != "ott_abc" {
+		t.Fatalf("unexpected one_time_sub_tokens after upgrade: %+v", tokens)
+	}
+
+	// Verify OutboundStore CRUD + composite PK isolation across all 3 containers.
+	for _, ct := range []string{"xray", "mihomo", "singbox"} {
+		if err := sm.OutboundStore().Save(&store.OutboundRecord{
+			ContainerType: ct,
+			Tag:           "shared-exit",
+			URI:           "socks5://203.0.113.20:1080",
+			Remark:        ct + "-exit",
+		}); err != nil {
+			t.Fatalf("OutboundStore.Save(%s): %v", ct, err)
+		}
+	}
+	obs, err := sm.OutboundStore().Load()
+	if err != nil || len(obs) != 3 {
+		t.Fatalf("OutboundStore.Load: len=%d err=%v", len(obs), err)
+	}
+	if err := sm.OutboundStore().Delete("mihomo", "shared-exit"); err != nil {
+		t.Fatalf("OutboundStore.Delete: %v", err)
+	}
+	if rec, err := sm.OutboundStore().Get("xray", "shared-exit"); err != nil || rec == nil {
+		t.Fatalf("deleting mihomo row affected xray row: rec=%v err=%v", rec, err)
+	}
+	if rec, err := sm.OutboundStore().Get("singbox", "shared-exit"); err != nil || rec == nil {
+		t.Fatalf("deleting mihomo row affected singbox row: rec=%v err=%v", rec, err)
+	}
+	// Existing inbounds and chain_relays remain intact.
+	if remRelays, err := sm.ChainRelayStore().List(); err != nil || len(remRelays) != 1 {
+		t.Fatalf("chain_relays affected by outbound CRUD: len=%d err=%v", len(remRelays), err)
+	}
+
+	// Re-running Migrate must be idempotent.
+	if err := store.Migrate(sm.DB(), migrations.All); err != nil {
+		t.Fatalf("idempotent re-migrate v22 failed: %v", err)
 	}
 }
 

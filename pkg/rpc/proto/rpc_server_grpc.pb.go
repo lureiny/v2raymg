@@ -62,6 +62,10 @@ const (
 	EndNodeAccess_SetContainerEnabled_FullMethodName  = "/proto.EndNodeAccess/SetContainerEnabled"
 	EndNodeAccess_ProvisionChainRelay_FullMethodName  = "/proto.EndNodeAccess/ProvisionChainRelay"
 	EndNodeAccess_RevokeChainRelay_FullMethodName     = "/proto.EndNodeAccess/RevokeChainRelay"
+	EndNodeAccess_AddOutbound_FullMethodName          = "/proto.EndNodeAccess/AddOutbound"
+	EndNodeAccess_UpdateOutbound_FullMethodName       = "/proto.EndNodeAccess/UpdateOutbound"
+	EndNodeAccess_DeleteOutbound_FullMethodName       = "/proto.EndNodeAccess/DeleteOutbound"
+	EndNodeAccess_ListOutbounds_FullMethodName        = "/proto.EndNodeAccess/ListOutbounds"
 )
 
 // EndNodeAccessClient is the client API for EndNodeAccess service.
@@ -121,6 +125,11 @@ type EndNodeAccessClient interface {
 	// chain relay
 	ProvisionChainRelay(ctx context.Context, in *ProvisionChainRelayReq, opts ...grpc.CallOption) (*ProvisionChainRelayRsp, error)
 	RevokeChainRelay(ctx context.Context, in *RevokeChainRelayReq, opts ...grpc.CallOption) (*RevokeChainRelayRsp, error)
+	// outbound
+	AddOutbound(ctx context.Context, in *OutboundOpReq, opts ...grpc.CallOption) (*OutboundOpRsp, error)
+	UpdateOutbound(ctx context.Context, in *OutboundOpReq, opts ...grpc.CallOption) (*OutboundOpRsp, error)
+	DeleteOutbound(ctx context.Context, in *DeleteOutboundReq, opts ...grpc.CallOption) (*OutboundOpRsp, error)
+	ListOutbounds(ctx context.Context, in *ListOutboundsReq, opts ...grpc.CallOption) (*ListOutboundsRsp, error)
 }
 
 type endNodeAccessClient struct {
@@ -561,6 +570,46 @@ func (c *endNodeAccessClient) RevokeChainRelay(ctx context.Context, in *RevokeCh
 	return out, nil
 }
 
+func (c *endNodeAccessClient) AddOutbound(ctx context.Context, in *OutboundOpReq, opts ...grpc.CallOption) (*OutboundOpRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OutboundOpRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_AddOutbound_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) UpdateOutbound(ctx context.Context, in *OutboundOpReq, opts ...grpc.CallOption) (*OutboundOpRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OutboundOpRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_UpdateOutbound_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) DeleteOutbound(ctx context.Context, in *DeleteOutboundReq, opts ...grpc.CallOption) (*OutboundOpRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OutboundOpRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_DeleteOutbound_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) ListOutbounds(ctx context.Context, in *ListOutboundsReq, opts ...grpc.CallOption) (*ListOutboundsRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListOutboundsRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_ListOutbounds_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EndNodeAccessServer is the server API for EndNodeAccess service.
 // All implementations must embed UnimplementedEndNodeAccessServer
 // for forward compatibility.
@@ -618,6 +667,11 @@ type EndNodeAccessServer interface {
 	// chain relay
 	ProvisionChainRelay(context.Context, *ProvisionChainRelayReq) (*ProvisionChainRelayRsp, error)
 	RevokeChainRelay(context.Context, *RevokeChainRelayReq) (*RevokeChainRelayRsp, error)
+	// outbound
+	AddOutbound(context.Context, *OutboundOpReq) (*OutboundOpRsp, error)
+	UpdateOutbound(context.Context, *OutboundOpReq) (*OutboundOpRsp, error)
+	DeleteOutbound(context.Context, *DeleteOutboundReq) (*OutboundOpRsp, error)
+	ListOutbounds(context.Context, *ListOutboundsReq) (*ListOutboundsRsp, error)
 	mustEmbedUnimplementedEndNodeAccessServer()
 }
 
@@ -756,6 +810,18 @@ func (UnimplementedEndNodeAccessServer) ProvisionChainRelay(context.Context, *Pr
 }
 func (UnimplementedEndNodeAccessServer) RevokeChainRelay(context.Context, *RevokeChainRelayReq) (*RevokeChainRelayRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RevokeChainRelay not implemented")
+}
+func (UnimplementedEndNodeAccessServer) AddOutbound(context.Context, *OutboundOpReq) (*OutboundOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AddOutbound not implemented")
+}
+func (UnimplementedEndNodeAccessServer) UpdateOutbound(context.Context, *OutboundOpReq) (*OutboundOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateOutbound not implemented")
+}
+func (UnimplementedEndNodeAccessServer) DeleteOutbound(context.Context, *DeleteOutboundReq) (*OutboundOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteOutbound not implemented")
+}
+func (UnimplementedEndNodeAccessServer) ListOutbounds(context.Context, *ListOutboundsReq) (*ListOutboundsRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListOutbounds not implemented")
 }
 func (UnimplementedEndNodeAccessServer) mustEmbedUnimplementedEndNodeAccessServer() {}
 func (UnimplementedEndNodeAccessServer) testEmbeddedByValue()                       {}
@@ -1552,6 +1618,78 @@ func _EndNodeAccess_RevokeChainRelay_Handler(srv interface{}, ctx context.Contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _EndNodeAccess_AddOutbound_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OutboundOpReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).AddOutbound(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_AddOutbound_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).AddOutbound(ctx, req.(*OutboundOpReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_UpdateOutbound_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OutboundOpReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).UpdateOutbound(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_UpdateOutbound_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).UpdateOutbound(ctx, req.(*OutboundOpReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_DeleteOutbound_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteOutboundReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).DeleteOutbound(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_DeleteOutbound_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).DeleteOutbound(ctx, req.(*DeleteOutboundReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_ListOutbounds_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListOutboundsReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).ListOutbounds(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_ListOutbounds_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).ListOutbounds(ctx, req.(*ListOutboundsReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // EndNodeAccess_ServiceDesc is the grpc.ServiceDesc for EndNodeAccess service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1730,6 +1868,22 @@ var EndNodeAccess_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RevokeChainRelay",
 			Handler:    _EndNodeAccess_RevokeChainRelay_Handler,
+		},
+		{
+			MethodName: "AddOutbound",
+			Handler:    _EndNodeAccess_AddOutbound_Handler,
+		},
+		{
+			MethodName: "UpdateOutbound",
+			Handler:    _EndNodeAccess_UpdateOutbound_Handler,
+		},
+		{
+			MethodName: "DeleteOutbound",
+			Handler:    _EndNodeAccess_DeleteOutbound_Handler,
+		},
+		{
+			MethodName: "ListOutbounds",
+			Handler:    _EndNodeAccess_ListOutbounds_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -697,6 +697,179 @@ func SetInboundGroups(host, token, target, container, name string, groups []stri
 	return result, err
 }
 
+// ChainTargetPayload identifies a cluster-internal exit node inbound to use as
+// a chained standalone outbound downstream.
+type ChainTargetPayload struct {
+	Node         string `json:"node,omitempty"`
+	NodeID       string `json:"node_id,omitempty"`
+	Container    string `json:"container"`
+	Inbound      string `json:"inbound"`
+	HostOverride string `json:"host_override,omitempty"`
+}
+
+// OutboundRequest holds parameters for AddOutbound and UpdateOutbound calls.
+type OutboundRequest struct {
+	Target      string
+	Container   string
+	Tag         string
+	URI         string
+	ChainTarget *ChainTargetPayload
+	Remark      string
+}
+
+func validateOutboundRequest(req *OutboundRequest) (container, tag, uri string, err error) {
+	if req == nil {
+		return "", "", "", fmt.Errorf("outbound request is required")
+	}
+	container = strings.TrimSpace(req.Container)
+	if container == "" {
+		return "", "", "", fmt.Errorf("container is required")
+	}
+	tag = strings.TrimSpace(req.Tag)
+	if tag == "" {
+		return "", "", "", fmt.Errorf("tag is required")
+	}
+	uri = strings.TrimSpace(req.URI)
+	if uri != "" && req.ChainTarget != nil {
+		return "", "", "", fmt.Errorf("uri and chain_target are mutually exclusive")
+	}
+	if uri == "" && req.ChainTarget == nil {
+		return "", "", "", fmt.Errorf("either uri or chain_target is required")
+	}
+	return container, tag, uri, nil
+}
+
+// ListOutbounds calls GET /api/outbounds and returns the raw JSON response.
+func ListOutbounds(host, token, target, container string) (string, error) {
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "all"
+	}
+	params := map[string]interface{}{
+		"target": target,
+	}
+	if ct := strings.TrimSpace(container); ct != "" {
+		params["container"] = ct
+	}
+	reqUrl := fmt.Sprintf("%s/%s", host, common.Outbounds)
+	err := DoGetRequest(reqUrl, token, params, getCallBackFunc(cb))
+	return result, err
+}
+
+// AddOutbound calls POST /api/outbounds to create a standalone outbound.
+func AddOutbound(host, token string, req *OutboundRequest) (string, error) {
+	container, tag, uri, err := validateOutboundRequest(req)
+	if err != nil {
+		return "", err
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s", host, common.Outbounds)
+	body := map[string]interface{}{
+		"container": container,
+		"tag":       tag,
+	}
+	if target := strings.TrimSpace(req.Target); target != "" {
+		body["target"] = target
+	}
+	if uri != "" {
+		body["uri"] = uri
+	}
+	if req.ChainTarget != nil {
+		body["chain_target"] = req.ChainTarget
+	}
+	if remark := strings.TrimSpace(req.Remark); remark != "" {
+		body["remark"] = remark
+	}
+	err = DoPostRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// UpdateOutbound calls PUT /api/outbounds/:tag to update a standalone outbound.
+func UpdateOutbound(host, token string, req *OutboundRequest) (string, error) {
+	container, tag, uri, err := validateOutboundRequest(req)
+	if err != nil {
+		return "", err
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s/%s", host, common.Outbounds, url.PathEscape(tag))
+	body := map[string]interface{}{
+		"container": container,
+	}
+	if target := strings.TrimSpace(req.Target); target != "" {
+		body["target"] = target
+	}
+	if uri != "" {
+		body["uri"] = uri
+	}
+	if req.ChainTarget != nil {
+		body["chain_target"] = req.ChainTarget
+	}
+	if remark := strings.TrimSpace(req.Remark); remark != "" {
+		body["remark"] = remark
+	}
+	err = DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// DeleteOutbound calls DELETE /api/outbounds/:tag to remove a standalone outbound.
+func DeleteOutbound(host, token, target, container, tag string) (string, error) {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return "", fmt.Errorf("container is required")
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return "", fmt.Errorf("tag is required")
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s/%s", host, common.Outbounds, url.PathEscape(trimmedTag))
+	body := map[string]interface{}{
+		"container": ct,
+	}
+	if trimmedTarget := strings.TrimSpace(target); trimmedTarget != "" {
+		body["target"] = trimmedTarget
+	}
+	err := DoDeleteRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
 // RotateInboundPort resets the forward port for a specific container+inbound (JWT auth via AuthMiddleware).
 // target is optional: empty = local node; non-empty = target node name.
 // username is optional: empty = token's own user; non-empty = target user (admin only).

@@ -243,4 +243,19 @@ ALTER TABLE inbounds ADD COLUMN chain_ref_json TEXT NOT NULL DEFAULT '';`,
 );
 CREATE INDEX IF NOT EXISTS idx_one_time_sub_tokens_user ON one_time_sub_tokens(username, expires_at);`,
 	},
+	{
+		Version: 22,
+		SQL: `CREATE TABLE IF NOT EXISTS outbounds (
+    container_type TEXT NOT NULL,
+    tag            TEXT NOT NULL,
+    uri            TEXT NOT NULL,
+    remark         TEXT NOT NULL DEFAULT '',
+    chain_ref_json TEXT NOT NULL DEFAULT '',
+    managed_by     TEXT NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (container_type, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_outbounds_container ON outbounds(container_type);`,
+	},
 }

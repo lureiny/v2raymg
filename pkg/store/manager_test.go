@@ -115,3 +115,10 @@ func TestStoreManager_OneTimeSubTokenStore(t *testing.T) {
 		t.Fatal("OneTimeSubTokenStore() returned nil")
 	}
 }
+
+func TestStoreManager_OutboundStore(t *testing.T) {
+	mgr := openTempManager(t)
+	if mgr.OutboundStore() == nil {
+		t.Fatal("OutboundStore() returned nil")
+	}
+}

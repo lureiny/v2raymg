@@ -626,6 +626,12 @@ service EndNodeAccess {
     // chain relay
     rpc ProvisionChainRelay(ProvisionChainRelayReq) returns (ProvisionChainRelayRsp) {}
     rpc RevokeChainRelay(RevokeChainRelayReq) returns (RevokeChainRelayRsp) {}
+
+    // outbound
+    rpc AddOutbound(OutboundOpReq) returns (OutboundOpRsp) {}
+    rpc UpdateOutbound(OutboundOpReq) returns (OutboundOpRsp) {}
+    rpc DeleteOutbound(DeleteOutboundReq) returns (OutboundOpRsp) {}
+    rpc ListOutbounds(ListOutboundsReq) returns (ListOutboundsRsp) {}
 }
 
 message GetNodeGroupsReq {
@@ -755,6 +761,52 @@ message RevokeChainRelayReq {
 message RevokeChainRelayRsp {
     int32 code = 1;
     string msg = 2;
+}
+
+// OutboundInfo describes a standalone outbound without exposing its raw URI.
+message OutboundInfo {
+    string tag = 1;
+    string container = 2;
+    string protocol = 3;
+    string target = 4;
+    string remark = 5;
+    ChainRef chain_ref = 6;
+    string managed_by = 7;
+    int64 created_at = 8;
+    int64 updated_at = 9;
+}
+
+message OutboundOpReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string tag = 3;
+    string uri = 4;
+    string remark = 5;
+    ChainRef chain_ref = 6;
+}
+
+message OutboundOpRsp {
+    int32 code = 1;
+    string msg = 2;
+    OutboundInfo outbound = 3;
+    ChainRef previous_chain_ref = 4;
+}
+
+message DeleteOutboundReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string tag = 3;
+}
+
+message ListOutboundsReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+}
+
+message ListOutboundsRsp {
+    int32 code = 1;
+    string msg = 2;
+    repeated OutboundInfo outbounds = 3;
 }
 
 // The center node was removed in 2026-07. Discovery is handled entirely by

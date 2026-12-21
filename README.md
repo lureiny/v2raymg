@@ -50,7 +50,7 @@ v2raymg server --conf config.yaml
 v2raymg cli --conf .v2raymg-tools.yaml
 ```
 
-The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `DeleteInboundByName -tag`, `SetInboundGroups`, chain/group options), certificate, and statistics management with auto-completion.
+The interactive CLI provides commands for node, container (`ListContainers`, `SetContainerEnabled`), user, inbound (`GetInbound -container`, `DeleteInboundByName -tag`, `SetInboundGroups`, chain/group options), outbound (`ListOutbounds`, `AddOutbound`, `UpdateOutbound`, `DeleteOutbound`), certificate, and statistics management with auto-completion.
 
 ## HTTP API
 
@@ -105,6 +105,15 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 | DELETE | `/api/inbounds` | Delete inbound by `container` + `name` (supports `force` flag & relay cascade revoke) |
 | POST | `/api/inbound/fast` | Quick add inbound (supports `direct`/`chain`, cluster-internal `chain_target`, & inbound `groups`) |
 
+### Admin — Outbound Management
+
+| Method | Path | Description |
+|--------|------|-------------|
+| GET | `/api/outbounds` | List standalone outbounds across `xray` / `mihomo` / `singbox` (redacted summaries, no raw `uri`) |
+| POST | `/api/outbounds` | Add standalone outbound (external `uri` or cluster-internal `chain_target`) |
+| PUT | `/api/outbounds/:tag` | Update standalone outbound (cascades old relay revoke when `chain_ref` changes) |
+| DELETE | `/api/outbounds/:tag` | Delete standalone outbound (cascades relay revoke when `chain_ref` is present) |
+
 ### Admin — Node & Cluster
 
 | Method | Path | Description |
@@ -137,7 +146,7 @@ Public routes (`/sub`, `/api/login`, `/api/authHysteria2`, `/help/*`) do not req
 
 v2raymg includes an embedded **Stateless Streamable HTTP MCP server** mounted at `/mcp` on the HTTP management server (disabled by default via `end_node.mcp.enabled: false`, and read-only by default via `end_node.mcp.read_only: true`). It shares the same `Endpoint` execution functions, authentication (`X-Token` / `Bearer JWT`), and role isolation as the HTTP API, while automatically redacting `auth_token` fields (`list_users`/`get_profile`/`reset_auth_token`), secret/key/seed/password fields in `get_inbound` (`SanitizeDetailJSONForMCP`), and `chain_uri` secrets in `list_inbounds`.
 
-See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 32-tool reference, and developer extension instructions.
+See [`docs/mcp-guide.md`](docs/mcp-guide.md) for configuration, client setup, RBAC rules, secret redaction scope, the full 36-tool reference, and developer extension instructions.
 
 ## Configuration
 

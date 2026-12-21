@@ -26,6 +26,14 @@ func shadowTLSInnerSSTag(tag string) string {
 // BuildConfig deterministically renders a complete sing-box v1.14+ JSON configuration
 // for the given SingboxConfig and managed inbounds.
 func BuildConfig(cfg SingboxConfig, inbounds []*SingboxInbound) ([]byte, error) {
+	return BuildConfigWithOutbounds(cfg, inbounds, nil)
+}
+
+// BuildConfigWithOutbounds deterministically renders a complete sing-box v1.14+
+// JSON configuration including managed inbounds, chain inbound outbounds/rules,
+// and standalone named outbounds emitted in tag order under outbounds[] as
+// __out__:<tag> (with companion __out__:<tag>:shadowtls when needed).
+func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, standaloneOutbounds []contracts.OutboundSpec) ([]byte, error) {
 	logLevel := strings.ToLower(strings.TrimSpace(cfg.LogLevel))
 	if logLevel == "" {
 		logLevel = "info"
@@ -86,6 +94,24 @@ func BuildConfig(cfg SingboxConfig, inbounds []*SingboxInbound) ([]byte, error) 
 				"outbound": outTag,
 			})
 		}
+	}
+
+	sortedOutbounds := append(([]contracts.OutboundSpec)(nil), standaloneOutbounds...)
+	sort.Slice(sortedOutbounds, func(i, j int) bool { return sortedOutbounds[i].Tag < sortedOutbounds[j].Tag })
+	for _, ob := range sortedOutbounds {
+		rawURI := strings.TrimSpace(ob.URI)
+		if rawURI == "" {
+			return nil, fmt.Errorf("singbox: outbound %q has empty uri", ob.Tag)
+		}
+		spec, err := chain.ParseURI(rawURI)
+		if err != nil {
+			return nil, fmt.Errorf("singbox: parse outbound uri for %q: %w", ob.Tag, err)
+		}
+		renderedObs, err := chain.RenderSingboxOutbounds(chain.OutboundKernelTag(ob.Tag), spec)
+		if err != nil {
+			return nil, fmt.Errorf("singbox: render outbound %q: %w", ob.Tag, err)
+		}
+		outbounds = append(outbounds, renderedObs...)
 	}
 
 	root := map[string]any{

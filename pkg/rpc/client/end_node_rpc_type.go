@@ -39,4 +39,8 @@ const (
 	SetInboundGroupsReqType
 	ProvisionChainRelayReqType
 	RevokeChainRelayReqType
+	AddOutboundReqType
+	UpdateOutboundReqType
+	DeleteOutboundReqType
+	ListOutboundsReqType
 )

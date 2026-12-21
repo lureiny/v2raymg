@@ -108,3 +108,22 @@ func TestResolveSubscriptionNodeName_Chain(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboundKernelTag(t *testing.T) {
+	if OutboundKernelTagPrefix != "__out__:" {
+		t.Fatalf("OutboundKernelTagPrefix = %q, want %q", OutboundKernelTagPrefix, "__out__:")
+	}
+	cases := []struct {
+		tag  string
+		want string
+	}{
+		{"hk-exit", "__out__:hk-exit"},
+		{"node_1.2", "__out__:node_1.2"},
+		{"", "__out__:"},
+	}
+	for _, tc := range cases {
+		if got := OutboundKernelTag(tc.tag); got != tc.want {
+			t.Errorf("OutboundKernelTag(%q) = %q, want %q", tc.tag, got, tc.want)
+		}
+	}
+}

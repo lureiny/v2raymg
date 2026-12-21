@@ -56,6 +56,12 @@ DELETE /api/inbounds
 PUT /api/inbounds/groups
 POST /api/inbound/fast
 
+# --- admin scope: outbounds ---
+GET /api/outbounds
+POST /api/outbounds
+PUT /api/outbounds/:tag
+DELETE /api/outbounds/:tag
+
 # --- admin scope: certificates ---
 GET /api/getCerts
 POST /api/cert

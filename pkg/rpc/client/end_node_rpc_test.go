@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -435,5 +436,46 @@ func TestReqToMultiEndNodeServer_UnregisteredRecordedInFailedList(t *testing.T) 
 	}
 	if failed["[::1]:19992"] != "node not registered with cluster yet" {
 		t.Fatalf("expected [::1]:19992 in failedList for unnamed node, got %+v", failed)
+	}
+}
+
+func TestSanitizeChainURIError_PluginOptsAndReality(t *testing.T) {
+	cases := []struct {
+		name    string
+		rawURI  string
+		errMsg  string
+		secrets []string
+	}{
+		{
+			name:    "shadow_tls_plugin_password_escaped",
+			rawURI:  "ss://YWVzLTI1Ni1nY206c3Mtc2VjcmV0@203.0.113.10:8388/?plugin=shadow-tls%3Bversion%3D3%3Bhost%3Dexample.com%3Bpassword%3Dstls-secret-pw-1",
+			errMsg:  "sing-box check failed: invalid shadowtls password stls-secret-pw-1 and ss-secret",
+			secrets: []string{"stls-secret-pw-1", "ss-secret"},
+		},
+		{
+			name:    "shadow_tls_plugin_passwd_raw_semicolon",
+			rawURI:  "ss://YWVzLTI1Ni1nY206c3Mtc2VjcmV0Mg==@203.0.113.10:8388/?plugin=shadow-tls;version=3;host=example.com;passwd=stls-passwd-2",
+			errMsg:  "subprocess echoed passwd stls-passwd-2 while validating",
+			secrets: []string{"stls-passwd-2"},
+		},
+		{
+			name:    "vless_reality_public_key_and_short_id",
+			rawURI:  "vless://11111111-2222-3333-4444-555555555555@203.0.113.10:443?security=reality&sni=example.com&pbk=RealityPubKeySecretABC123&sid=deadbeefcafebabe",
+			errMsg:  "xray api ado rejected uuid 11111111-2222-3333-4444-555555555555 pbk RealityPubKeySecretABC123 sid deadbeefcafebabe",
+			secrets: []string{"11111111-2222-3333-4444-555555555555", "RealityPubKeySecretABC123", "deadbeefcafebabe"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SanitizeChainURIError(tc.errMsg, tc.rawURI)
+			for _, secret := range tc.secrets {
+				if strings.Contains(got, secret) {
+					t.Errorf("SanitizeChainURIError leaked %q in %q", secret, got)
+				}
+			}
+			if !strings.Contains(got, "[REDACTED]") {
+				t.Errorf("expected [REDACTED] marker in %q", got)
+			}
+		})
 	}
 }

@@ -308,9 +308,9 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 			c.inboundsMu.Unlock()
 			return fmt.Errorf("singbox: load persisted inbounds: %w", err)
 		}
-		preRendered, err = BuildConfig(c.cfg, loaded.snapshot)
+		preRendered, err = BuildConfigWithOutbounds(c.cfg, loaded.snapshot, loaded.outboundsSnapshot)
 	} else {
-		preRendered, err = BuildConfig(c.cfg, c.snapshotInboundsLocked())
+		preRendered, err = BuildConfigWithOutbounds(c.cfg, c.snapshotInboundsLocked(), c.snapshotOutboundsLocked())
 	}
 	c.inboundsMu.Unlock()
 	if err != nil {
@@ -336,6 +336,7 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 	}
 
 	var snapshot []*SingboxInbound
+	var outboundsSnapshot []contracts.OutboundSpec
 	if c.storeMgr != nil {
 		loaded, err = c.loadInboundsFromStoreLocked()
 		if err != nil {
@@ -344,14 +345,16 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 			return fmt.Errorf("singbox: reload persisted inbounds: %w", err)
 		}
 		snapshot = loaded.snapshot
+		outboundsSnapshot = loaded.outboundsSnapshot
 		dropped = loaded.dropped
 		dbTags = loaded.dbTags
 		keptPorts = loaded.keptPorts
 	} else {
 		snapshot = c.snapshotInboundsLocked()
+		outboundsSnapshot = c.snapshotOutboundsLocked()
 	}
 
-	renderedBytes, err := BuildConfig(c.cfg, snapshot)
+	renderedBytes, err := BuildConfigWithOutbounds(c.cfg, snapshot, outboundsSnapshot)
 	if err != nil {
 		c.procMu.Unlock()
 		c.inboundsMu.Unlock()
@@ -416,6 +419,7 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 
 	if loaded != nil {
 		c.inbounds = loaded.nextInbounds
+		c.outbounds = loaded.nextOutbounds
 	}
 
 	c.procMu.Unlock()
@@ -437,7 +441,7 @@ func (c *SingboxContainer) applyConfigLocked(prevSnapshot, nextSnapshot []*Singb
 		return fmt.Errorf("singbox: container is closed")
 	}
 
-	newData, err := BuildConfig(c.cfg, nextSnapshot)
+	newData, err := BuildConfigWithOutbounds(c.cfg, nextSnapshot, c.snapshotOutboundsLocked())
 	if err != nil {
 		return err
 	}
@@ -583,7 +587,7 @@ func (c *SingboxContainer) restartDeadProcessIfNeeded() {
 
 	log.Warnf("singbox: child process is not running while container is Running; restarting")
 	snapshot := c.snapshotInboundsLocked()
-	data, err := BuildConfig(c.cfg, snapshot)
+	data, err := BuildConfigWithOutbounds(c.cfg, snapshot, c.snapshotOutboundsLocked())
 	if err != nil {
 		log.Warnf("singbox: reconcile restart render config failed: %v", err)
 		return

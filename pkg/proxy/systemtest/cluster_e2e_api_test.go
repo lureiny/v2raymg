@@ -876,6 +876,281 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		requireRouted(t, "DELETE /api/inbounds", code, body, err)
 	})
 
+	t.Run("outbounds", func(t *testing.T) {
+		const (
+			obUser     = "e2e-ob-normal"
+			obPass     = "e2e-ob-pass-123456"
+			obTag      = "e2e-ob-ext"
+			obRelayTag = "e2e-ob-relay"
+			exitTag    = "e2e-ob-exit-in"
+			obSecret1  = "ob-secret-pw-1111"
+			obSecret2  = "ob-secret-pw-2222"
+		)
+		t.Cleanup(func() {
+			_, _, _ = nodeA.apiDelete("/api/outbounds/"+obTag, map[string]any{"target": nodeA.name, "container": "mihomo"})
+			_, _, _ = nodeA.apiDelete("/api/outbounds/"+obRelayTag, map[string]any{"target": nodeA.name, "container": "mihomo"})
+			_, _, _ = nodeB.apiDelete("/api/inbounds", map[string]any{"target": nodeB.name, "container": "mihomo", "name": exitTag})
+			_, _, _ = nodeA.apiDelete("/api/user", map[string]any{"target": "all", "user": obUser})
+		})
+
+		// 1. Non-admin JWT returns 403 on all 4 outbound endpoints.
+		code, body, err := nodeA.apiPost("/api/user", map[string]any{
+			"target": nodeA.name,
+			"user":   obUser,
+			"pwd":    obPass,
+			"role":   "normal",
+			"ttl":    86400,
+			"group":  "default",
+		})
+		requireOK(t, "POST /api/user (obUser)", code, body, err)
+		normalJWT := loginAPIUser(t, nodeA, obUser, obPass)
+		for _, tc := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/outbounds", nil},
+			{http.MethodPost, "/api/outbounds", map[string]any{"container": "mihomo", "tag": obTag, "uri": "socks5://203.0.113.10:1080"}},
+			{http.MethodPut, "/api/outbounds/" + obTag, map[string]any{"container": "mihomo", "uri": "socks5://203.0.113.10:1080"}},
+			{http.MethodDelete, "/api/outbounds/" + obTag + "?container=mihomo", nil},
+		} {
+			cCode, cBody, cErr := apiDoWithBearer(t, nodeA, tc.method, tc.path, nil, normalJWT, tc.body)
+			if cErr != nil {
+				t.Fatalf("%s %s with normal JWT: %v", tc.method, tc.path, cErr)
+			}
+			if cCode != http.StatusForbidden {
+				t.Errorf("%s %s with normal JWT: got %d, want 403 (body=%s)", tc.method, tc.path, cCode, truncate(string(cBody), 300))
+			}
+		}
+
+		// 2. Validation rejections return 400 (reserved tag, __ prefix, missing fields, mutual exclusion, target=all+chain_target, Mode A).
+		for _, tc := range []struct {
+			name string
+			body map[string]any
+		}{
+			{"reserved_tag", map[string]any{"target": nodeA.name, "container": "mihomo", "tag": "direct", "uri": "socks5://203.0.113.10:1080"}},
+			{"reserved_prefix", map[string]any{"target": nodeA.name, "container": "mihomo", "tag": "__out_bad", "uri": "socks5://203.0.113.10:1080"}},
+			{"missing_container", map[string]any{"target": nodeA.name, "tag": obTag, "uri": "socks5://203.0.113.10:1080"}},
+			{"missing_uri_and_chain_target", map[string]any{"target": nodeA.name, "container": "mihomo", "tag": obTag}},
+			{"mutual_exclusion", map[string]any{
+				"target": nodeA.name, "container": "mihomo", "tag": obTag, "uri": "socks5://203.0.113.10:1080",
+				"chain_target": map[string]any{"node": nodeB.name, "container": "mihomo", "inbound": exitTag},
+			}},
+			{"target_all_with_chain_target", map[string]any{
+				"target": "all", "container": "mihomo", "tag": obTag,
+				"chain_target": map[string]any{"node": nodeB.name, "container": "mihomo", "inbound": exitTag},
+			}},
+			{"mode_a_hysteria", map[string]any{"target": nodeA.name, "container": "hysteria", "tag": obTag, "uri": "socks5://203.0.113.10:1080"}},
+			{"mode_a_snell", map[string]any{"target": nodeA.name, "container": "snell", "tag": obTag, "uri": "socks5://203.0.113.10:1080"}},
+		} {
+			cCode, cBody, cErr := nodeA.apiPost("/api/outbounds", tc.body)
+			if cErr != nil {
+				t.Fatalf("POST /api/outbounds (%s): %v", tc.name, cErr)
+			}
+			if cCode != http.StatusBadRequest {
+				t.Errorf("POST /api/outbounds (%s): got %d, want 400 (body=%s)", tc.name, cCode, truncate(string(cBody), 300))
+			}
+		}
+
+		// 3. External URI CRUD lifecycle on mihomo with strict redaction checks.
+		code, body, err = nodeA.apiPost("/api/outbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"tag":       obTag,
+			"uri":       "socks5://obuser:" + obSecret1 + "@203.0.113.10:1080#Initial",
+			"remark":    "Initial OB",
+		})
+		requireOK(t, "POST /api/outbounds external", code, body, err)
+		if strings.Contains(string(body), obSecret1) || strings.Contains(string(body), "obuser") {
+			t.Fatalf("SECURITY: POST /api/outbounds leaked raw credentials: %s", truncate(string(body), 500))
+		}
+		var addResp struct {
+			Outbound struct {
+				Tag       string `json:"tag"`
+				Container string `json:"container"`
+				Protocol  string `json:"protocol"`
+				Target    string `json:"target"`
+				Remark    string `json:"remark"`
+				CreatedAt int64  `json:"created_at"`
+				UpdatedAt int64  `json:"updated_at"`
+			} `json:"outbound"`
+		}
+		if err := json.Unmarshal(body, &addResp); err != nil {
+			t.Fatalf("decode POST /api/outbounds: %v (body=%s)", err, truncate(string(body), 500))
+		}
+		if addResp.Outbound.Tag != obTag || addResp.Outbound.Protocol != "socks5" || addResp.Outbound.Target != "203.0.113.10:1080" || addResp.Outbound.Remark != "Initial OB" {
+			t.Fatalf("unexpected POST /api/outbounds payload: %+v", addResp.Outbound)
+		}
+		initialCreatedAt := addResp.Outbound.CreatedAt
+
+		// GET /api/outbounds shows redacted summary with no raw URI/password anywhere.
+		code, body, err = nodeC.apiGet("/api/outbounds", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/outbounds", code, body, err)
+		if strings.Contains(string(body), obSecret1) || strings.Contains(string(body), "obuser") || strings.Contains(string(body), `"uri"`) {
+			t.Fatalf("SECURITY: GET /api/outbounds leaked credentials or uri field: %s", truncate(string(body), 600))
+		}
+		if !strings.Contains(string(body), obTag) || !strings.Contains(string(body), "203.0.113.10:1080") {
+			t.Errorf("GET /api/outbounds missing %s: %s", obTag, truncate(string(body), 600))
+		}
+
+		// Duplicate POST -> 409.
+		code, body, err = nodeA.apiPost("/api/outbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"tag":       obTag,
+			"uri":       "socks5://obuser:" + obSecret1 + "@203.0.113.10:1080",
+		})
+		if err != nil {
+			t.Fatalf("duplicate POST /api/outbounds: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("duplicate POST /api/outbounds: got %d, want 409 (body=%s)", code, truncate(string(body), 300))
+		}
+
+		// PUT update verifies new target/remark and preserved created_at.
+		code, body, err = nodeA.apiPut("/api/outbounds/"+obTag, map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"uri":       "socks5://obuser2:" + obSecret2 + "@203.0.113.20:2080#Updated",
+			"remark":    "Updated OB",
+		})
+		requireOK(t, "PUT /api/outbounds/:tag", code, body, err)
+		if strings.Contains(string(body), obSecret2) || strings.Contains(string(body), "obuser2") {
+			t.Fatalf("SECURITY: PUT /api/outbounds/:tag leaked credentials: %s", truncate(string(body), 500))
+		}
+		var updResp struct {
+			Outbound struct {
+				Target    string `json:"target"`
+				Remark    string `json:"remark"`
+				CreatedAt int64  `json:"created_at"`
+			} `json:"outbound"`
+		}
+		if err := json.Unmarshal(body, &updResp); err != nil {
+			t.Fatalf("decode PUT /api/outbounds/:tag: %v", err)
+		}
+		if updResp.Outbound.Target != "203.0.113.20:2080" || updResp.Outbound.Remark != "Updated OB" || updResp.Outbound.CreatedAt != initialCreatedAt {
+			t.Fatalf("unexpected PUT /api/outbounds/:tag payload: %+v (want created_at=%d)", updResp.Outbound, initialCreatedAt)
+		}
+
+		// DELETE -> DELETE again 404 -> PUT missing 404.
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+obTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		requireOK(t, "DELETE /api/outbounds/:tag", code, body, err)
+
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+obTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		if err != nil {
+			t.Fatalf("second DELETE /api/outbounds/:tag: %v", err)
+		}
+		if code != http.StatusNotFound {
+			t.Fatalf("second DELETE /api/outbounds/:tag: got %d, want 404 (body=%s)", code, truncate(string(body), 300))
+		}
+
+		code, body, err = nodeA.apiPut("/api/outbounds/"+obTag, map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"uri":       "socks5://203.0.113.20:2080",
+		})
+		if err != nil {
+			t.Fatalf("PUT missing /api/outbounds/:tag: %v", err)
+		}
+		if code != http.StatusNotFound {
+			t.Fatalf("PUT missing /api/outbounds/:tag: got %d, want 404 (body=%s)", code, truncate(string(body), 300))
+		}
+
+		// 4. Cross-node chain_target outbound (nodeA -> nodeB direct mihomo inbound).
+		code, body, err = nodeB.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeB.name,
+			"tag":          exitTag,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"inbound_type": "direct",
+		})
+		requireOK(t, "POST /api/inbound/fast exit direct for outbound chain_target", code, body, err)
+
+		code, body, err = nodeA.apiPost("/api/outbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"tag":       obRelayTag,
+			"remark":    "Relay OB",
+			"chain_target": map[string]any{
+				"node":          nodeB.name,
+				"container":     "mihomo",
+				"inbound":       exitTag,
+				"host_override": "203.0.113.55",
+			},
+		})
+		requireOK(t, "POST /api/outbounds chain_target", code, body, err)
+		var relayResp struct {
+			Outbound struct {
+				Tag      string `json:"tag"`
+				ChainRef *struct {
+					ExitNodeName   string `json:"exit_node_name"`
+					ExitContainer  string `json:"exit_container"`
+					ExitInboundTag string `json:"exit_inbound_tag"`
+					RelayID        string `json:"relay_id"`
+				} `json:"chain_ref"`
+			} `json:"outbound"`
+		}
+		if err := json.Unmarshal(body, &relayResp); err != nil {
+			t.Fatalf("decode POST /api/outbounds chain_target: %v (body=%s)", err, truncate(string(body), 500))
+		}
+		if relayResp.Outbound.ChainRef == nil || relayResp.Outbound.ChainRef.RelayID == "" || relayResp.Outbound.ChainRef.ExitInboundTag != exitTag {
+			t.Fatalf("POST /api/outbounds chain_target missing chain_ref: %+v", relayResp.Outbound)
+		}
+
+		// (a) Deleting nodeB's exit inbound without force must fail 409 while referenced by outbound:<tag>.
+		code, body, err = nodeB.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": "mihomo",
+			"name":      exitTag,
+		})
+		if err != nil {
+			t.Fatalf("DELETE protected exit inbound: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("DELETE exit inbound while referenced by outbound: got %d, want 409 (body=%s)", code, truncate(string(body), 400))
+		}
+		if !strings.Contains(string(body), "outbound:"+obRelayTag) || !strings.Contains(string(body), "referenced by active chain inbound") {
+			t.Errorf("DELETE protected exit inbound unexpected message: %s", truncate(string(body), 400))
+		}
+
+		// (b) PUT replaces chain_target outbound with an external URI, cascade-revoking the old relay on nodeB.
+		code, body, err = nodeA.apiPut("/api/outbounds/"+obRelayTag, map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"uri":       "socks5://obuser2:" + obSecret2 + "@203.0.113.20:2080#Swapped",
+			"remark":    "Swapped To Ext",
+		})
+		requireOK(t, "PUT /api/outbounds/:tag replace chain_target with uri", code, body, err)
+		if strings.Contains(string(body), obSecret2) || strings.Contains(string(body), "obuser2") {
+			t.Fatalf("SECURITY: PUT /api/outbounds/:tag (swap) leaked credentials: %s", truncate(string(body), 500))
+		}
+		var swapResp struct {
+			Outbound struct {
+				Target   string `json:"target"`
+				Remark   string `json:"remark"`
+				ChainRef any    `json:"chain_ref"`
+			} `json:"outbound"`
+		}
+		if err := json.Unmarshal(body, &swapResp); err != nil {
+			t.Fatalf("decode PUT /api/outbounds/:tag (swap): %v (body=%s)", err, truncate(string(body), 500))
+		}
+		if swapResp.Outbound.Target != "203.0.113.20:2080" || swapResp.Outbound.Remark != "Swapped To Ext" || swapResp.Outbound.ChainRef != nil {
+			t.Fatalf("unexpected PUT swap payload: %+v", swapResp.Outbound)
+		}
+
+		// (c) Exit inbound on nodeB now deletes cleanly without force (old relay was revoked by PUT).
+		code, body, err = nodeB.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": "mihomo",
+			"name":      exitTag,
+		})
+		requireOK(t, "DELETE /api/inbounds exit after outbound PUT swap", code, body, err)
+
+		// Delete swapped outbound cleanly.
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+obRelayTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		requireOK(t, "DELETE /api/outbounds/:tag after swap", code, body, err)
+	})
+
 	const sharedChainTag = "e2e-chain-shared"
 	t.Cleanup(func() {
 		_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{
@@ -1922,6 +2197,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			"list_containers",
 			"list_inbounds",
 			"list_nodes",
+			"list_outbounds",
 			"list_users",
 		}
 		if strings.Join(gotAdminTools, ",") != strings.Join(wantAdminTools, ",") {
@@ -2435,7 +2711,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		mcpHeaders := map[string]string{
 			"Accept": "application/json, text/event-stream",
 		}
-		// POST /mcp — tools/list returns the 9 read-only tools.
+		// POST /mcp — tools/list returns the 10 read-only tools.
 		code, body, err := nodeA.apiDoWithHeaders(http.MethodPost, "/mcp", nil, mcpHeaders, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -2453,8 +2729,8 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		if err := json.Unmarshal(body, &listResp); err != nil {
 			t.Fatalf("POST /mcp tools/list decode: %v (body=%s)", err, truncate(string(body), 600))
 		}
-		if len(listResp.Result.Tools) != 9 {
-			t.Errorf("POST /mcp tools/list: got %d tools, want 9 (body=%s)",
+		if len(listResp.Result.Tools) != 10 {
+			t.Errorf("POST /mcp tools/list: got %d tools, want 10 (body=%s)",
 				len(listResp.Result.Tools), truncate(string(body), 600))
 		}
 

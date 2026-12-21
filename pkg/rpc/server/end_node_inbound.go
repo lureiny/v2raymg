@@ -758,12 +758,20 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 			}
 			if len(relays) > 0 && !req.GetForce() {
 				refs := make([]string, 0, len(relays))
+				hasOutboundRef := false
 				for _, rel := range relays {
+					if rel != nil && strings.HasPrefix(strings.TrimSpace(rel.SourceInboundTag), "outbound:") {
+						hasOutboundRef = true
+					}
 					if refStr := formatChainRelayRef(rel); refStr != "" {
 						refs = append(refs, refStr)
 					}
 				}
-				conflictMsg = fmt.Sprintf("inbound %s:%s is referenced by active chain inbound(s): %s; delete upstream chain inbound(s) first or pass force=true", ct, name, strings.Join(refs, ", "))
+				if hasOutboundRef {
+					conflictMsg = fmt.Sprintf("inbound %s:%s is referenced by active chain inbound(s) or outbound(s): %s; delete upstream chain inbound(s) or outbound(s) first or pass force=true", ct, name, strings.Join(refs, ", "))
+				} else {
+					conflictMsg = fmt.Sprintf("inbound %s:%s is referenced by active chain inbound(s): %s; delete upstream chain inbound(s) first or pass force=true", ct, name, strings.Join(refs, ", "))
+				}
 				return fmt.Errorf("%s", conflictMsg)
 			}
 		}

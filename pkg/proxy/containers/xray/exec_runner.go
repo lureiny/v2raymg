@@ -61,7 +61,8 @@ type Executor struct {
 	config                   ExecutorConfig
 	updater                  *Updater
 	grpcAPIAddress           string
-	inbounds                 map[string]*XrayInbound // in-memory inbound storage
+	inbounds                 map[string]*XrayInbound           // in-memory inbound storage
+	outbounds                map[string]contracts.OutboundSpec // in-memory standalone outbound storage (protected by inboundOpMu)
 	inboundsMu               sync.RWMutex
 	inboundOpMu              sync.Mutex // serializes inbound lifecycle mutations (FastAdd/Remove/AddNative/SetTags/Restore)
 	renderer                 *Renderer
@@ -187,6 +188,7 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 		config:         cfg,
 		grpcAPIAddress: cfg.GRPCAPIAddress,
 		inbounds:       make(map[string]*XrayInbound),
+		outbounds:      make(map[string]contracts.OutboundSpec),
 		renderer:       NewRenderer(),
 		storeMgr:       cfg.StoreMgr,
 		portClaimer:    cfg.PortClaimer,
@@ -640,6 +642,9 @@ func (e *Executor) Start() error {
 		return err
 	}
 	e.waitForAPIReadyBeforeRestore()
+	if err := e.restoreOutbounds(context.Background()); err != nil {
+		log.Warn("[Start] failed to replay outbounds", "err", err)
+	}
 	return nil
 }
 
@@ -3845,6 +3850,10 @@ func (e *Executor) Restore(ctx context.Context) error {
 	restoredTags := make(map[string]struct{}, len(records))
 	dbXrayTags := make(map[string]struct{}, len(records))
 	var restoreErrs []error
+
+	if err := e.restoreOutboundsLocked(ctx, cli); err != nil {
+		restoreErrs = append(restoreErrs, err)
+	}
 
 	for _, rec := range records {
 		// Only restore inbounds belonging to this container type

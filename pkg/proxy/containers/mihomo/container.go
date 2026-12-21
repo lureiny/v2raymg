@@ -55,6 +55,7 @@ type MihomoContainer struct {
 
 	inboundsMu sync.Mutex
 	inbounds   map[string]*MihomoInbound
+	outbounds  map[string]contracts.OutboundSpec
 
 	storeMgr *store.StoreManager
 
@@ -112,6 +113,7 @@ var (
 	_ container.ChainCapable        = (*MihomoContainer)(nil)
 	_ container.InboundGroupUpdater = (*MihomoContainer)(nil)
 	_ container.InboundMetaProvider = (*MihomoContainer)(nil)
+	_ container.OutboundManager     = (*MihomoContainer)(nil)
 	_ container.StateProvider       = (*MihomoContainer)(nil)
 )
 
@@ -255,8 +257,9 @@ func (h *mihomoHooks) GetRunFunc() (func() error, func() error) {
 // NewMihomoContainer builds a MihomoContainer from the given config and options.
 func NewMihomoContainer(cfg MihomoConfig, opts ...MihomoOption) (*MihomoContainer, error) {
 	c := &MihomoContainer{
-		cfg:      cfg,
-		inbounds: make(map[string]*MihomoInbound),
+		cfg:       cfg,
+		inbounds:  make(map[string]*MihomoInbound),
+		outbounds: make(map[string]contracts.OutboundSpec),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -1177,13 +1180,18 @@ func (c *MihomoContainer) pushConfigLocked() error {
 	for _, inb := range c.inbounds {
 		snapshot = append(snapshot, inb)
 	}
-	return c.pushConfigWithSnapshot(snapshot)
+	return c.pushConfigWithSnapshotAndOutbounds(snapshot, c.snapshotOutboundsLocked())
 }
 
 // pushConfigWithSnapshot pushes a specific set of inbounds rather than the
-// current map state. Used by RemoveInboundConfig to push the "without tag"
-// view before committing the delete locally.
+// current map state, preserving the current standalone outbounds snapshot.
+// Used by RemoveInboundConfig to push the "without tag" view before committing
+// the delete locally.
 func (c *MihomoContainer) pushConfigWithSnapshot(inbounds []*MihomoInbound) error {
+	return c.pushConfigWithSnapshotAndOutbounds(inbounds, c.snapshotOutboundsLocked())
+}
+
+func (c *MihomoContainer) pushConfigWithSnapshotAndOutbounds(inbounds []*MihomoInbound, outbounds []contracts.OutboundSpec) error {
 	c.mu.RLock()
 	closed := c.closed
 	rc := c.restClient
@@ -1195,7 +1203,7 @@ func (c *MihomoContainer) pushConfigWithSnapshot(inbounds []*MihomoInbound) erro
 		return nil
 	}
 
-	data, err := BuildConfig(c.buildBaseConfig(), inbounds)
+	data, err := BuildConfigWithOutbounds(c.buildBaseConfig(), inbounds, outbounds)
 	if err != nil {
 		return err
 	}
@@ -1262,6 +1270,12 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 			return fmt.Errorf("load inbound records: %w", err)
 		}
 		c.inboundsMu.Lock()
+		nextOutbounds, err := c.loadOutboundsFromStore()
+		if err != nil {
+			c.inboundsMu.Unlock()
+			return fmt.Errorf("load outbound records: %w", err)
+		}
+		outboundsSnapshot := outboundMapSlice(nextOutbounds)
 		prevInbounds := c.inbounds
 		nextInbounds := make(map[string]*MihomoInbound, len(records))
 		for _, rec := range records {
@@ -1341,24 +1355,26 @@ func (c *MihomoContainer) restoreAndPushInbounds() error {
 		for _, inb := range nextInbounds {
 			snapshot = append(snapshot, inb)
 		}
-		if err := c.pushConfigWithSnapshot(snapshot); err != nil {
+		if err := c.pushConfigWithSnapshotAndOutbounds(snapshot, outboundsSnapshot); err != nil {
 			c.inboundsMu.Unlock()
 			return err
 		}
 		c.inbounds = nextInbounds
+		c.outbounds = nextOutbounds
 		c.inboundsMu.Unlock()
 	} else {
-		// No store configured: push empty set before clearing c.inbounds so
-		// failed REST pushes never leave partial/cleared state behind.
+		// No store configured: push empty set before clearing c.inbounds and
+		// c.outbounds so failed REST pushes never leave partial/cleared state behind.
 		c.inboundsMu.Lock()
 		for _, prev := range c.inbounds {
 			dropped = append(dropped, prev)
 		}
-		if err := c.pushConfigWithSnapshot(nil); err != nil {
+		if err := c.pushConfigWithSnapshotAndOutbounds(nil, nil); err != nil {
 			c.inboundsMu.Unlock()
 			return err
 		}
 		clear(c.inbounds)
+		clear(c.outbounds)
 		c.inboundsMu.Unlock()
 	}
 

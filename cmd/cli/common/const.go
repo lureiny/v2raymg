@@ -13,6 +13,7 @@ const (
 	Inbound        = "api/inbound"
 	Inbounds       = "api/inbounds"
 	InboundsGroups = "api/inbounds/groups"
+	Outbounds      = "api/outbounds"
 
 	User           = "api/user"
 	UserReset      = "api/user/reset"

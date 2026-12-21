@@ -328,6 +328,18 @@ var (
 		Default:     "",
 	}
 
+	chainNodeIDSuggest = prompt.Suggest{
+		Text:        "chain_node_id",
+		Description: "exit cluster node_id for cluster-internal chain target (preferred when node names collide)",
+		Default:     "",
+	}
+
+	outboundURISuggest = prompt.Suggest{
+		Text:        "uri",
+		Description: "upstream proxy URI for standalone outbound (mutually exclusive with -chain_*)",
+		Default:     "",
+	}
+
 	chainContainerSuggest = prompt.Suggest{
 		Text:        "chain_container",
 		Description: "exit container type (xray / mihomo / singbox / snell / hysteria) for chain target",
@@ -445,9 +457,9 @@ func GetSuggest(h *prompt.HandlerInfo, input string) ([]prompt.Suggest, error) {
 			return getContainerSuggest(currentInput)
 		}
 
-		if isInputInboundName(lastFlag, h.SuggestPrefix) {
+		if isInputInboundName(lastFlag, h.SuggestPrefix, inputs[0]) {
 			if lastFlag == h.SuggestPrefix+chainInboundSuggest.Text {
-				return getInboundNameSuggest(getParamValue(input, chainNodeSuggest.Text), getParamValue(input, chainContainerSuggest.Text), currentInput)
+				return getInboundNameSuggest(getChainNodeTarget(input), getParamValue(input, chainContainerSuggest.Text), currentInput)
 			}
 			return getInboundNameSuggest(getTargetParam(input), getContainerParam(input), currentInput)
 		}
@@ -480,12 +492,38 @@ func isInputEnabledFlag(lastFlag, suggestPrefix string) bool {
 	return lastFlag == suggestPrefix+enabledSuggest.Text
 }
 
-func isInputInboundName(lastFlag, suggestPrefix string) bool {
+func isInputInboundName(lastFlag, suggestPrefix, handlerName string) bool {
+	if lastFlag == suggestPrefix+tagSuggest.Text &&
+		(handlerName == "AddOutbound" || handlerName == "UpdateOutbound" || handlerName == "DeleteOutbound") {
+		return false
+	}
 	return lastFlag == suggestPrefix+tagSuggest.Text ||
 		lastFlag == suggestPrefix+srcTagSuggest.Text ||
 		lastFlag == suggestPrefix+dstTagSuggest.Text ||
 		lastFlag == suggestPrefix+inboundNameSuggest.Text ||
 		lastFlag == suggestPrefix+chainInboundSuggest.Text
+}
+
+// getChainNodeTarget resolves the exit node name for -chain_inbound autocomplete,
+// preferring a matching -chain_node_id in localNodeList before falling back to -chain_node.
+func getChainNodeTarget(input string) string {
+	if nodeID := getParamValue(input, chainNodeIDSuggest.Text); nodeID != "" {
+		if name := resolveNodeNameByID(nodeID); name != "" {
+			return name
+		}
+	}
+	return getParamValue(input, chainNodeSuggest.Text)
+}
+
+func resolveNodeNameByID(nodeID string) string {
+	nodeMutex.Lock()
+	defer nodeMutex.Unlock()
+	for _, node := range localNodeList {
+		if node != nil && node.GetNodeId() == nodeID {
+			return node.GetName()
+		}
+	}
+	return ""
 }
 
 // getTargetParam extracts the value of -target from the current input line.

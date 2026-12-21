@@ -178,6 +178,10 @@ var methodRspMap = map[string]interface{}{
 	"SetInboundGroups":     &proto.InboundOpRsp{},
 	"ProvisionChainRelay":  &proto.ProvisionChainRelayRsp{},
 	"RevokeChainRelay":     &proto.RevokeChainRelayRsp{},
+	"AddOutbound":          &proto.OutboundOpRsp{},
+	"UpdateOutbound":       &proto.OutboundOpRsp{},
+	"DeleteOutbound":       &proto.OutboundOpRsp{},
+	"ListOutbounds":        &proto.ListOutboundsRsp{},
 }
 
 // newEmptyRsp returns a fresh, per-call response instance for the given method.

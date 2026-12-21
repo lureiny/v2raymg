@@ -101,6 +101,46 @@ func InitPromptAndRegister() *prompt.Prompt {
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 
+	// --- Outbound ---
+	m.RegisterHandler(listOutbounds, "ListOutbounds",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("all")),
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("optional container filter: xray / mihomo / singbox / all (empty = all)"),
+			),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(addOutbound, "AddOutbound",
+		prompt.WithSuggests(outboundUpsertSuggests),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(updateOutbound, "UpdateOutbound",
+		prompt.WithSuggests(outboundUpsertSuggests),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(deleteOutbound, "DeleteOutbound",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("")),
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("container type: xray / mihomo / singbox (required)"),
+			),
+			getSuggestWithTemplate(
+				tagSuggest,
+				WihtDefault(""),
+				WihtDescription("outbound tag (required)"),
+			),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
 	// --- Container ---
 	m.RegisterHandler(listContainers, "ListContainers",
 		prompt.WithSuggests([]prompt.Suggest{
@@ -678,6 +718,199 @@ func parseCSVStrings(raw string) []string {
 		}
 	}
 	return out
+}
+
+// ---- Outbound ----
+
+var outboundUpsertSuggests = []prompt.Suggest{
+	getSuggestWithTemplate(targetSuggest, WihtDefault("")),
+	getSuggestWithTemplate(
+		containerSuggest,
+		WihtDefault(""),
+		WihtDescription("container type: xray / mihomo / singbox (required)"),
+	),
+	getSuggestWithTemplate(
+		tagSuggest,
+		WihtDefault(""),
+		WihtDescription("outbound tag (required)"),
+	),
+	outboundURISuggest,
+	getSuggestWithTemplate(remarkSuggest, WihtDefault(""), WihtDescription("optional outbound remark")),
+	chainNodeSuggest,
+	chainNodeIDSuggest,
+	chainContainerSuggest,
+	chainInboundSuggest,
+	chainHostOverrideSuggest,
+}
+
+func buildOutboundRequest(
+	target, container, tag, uri, remark,
+	chainNode, chainNodeID, chainContainer, chainInbound, chainHostOverride string,
+) (*client.OutboundRequest, error) {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return nil, fmt.Errorf("container is required")
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return nil, fmt.Errorf("tag is required")
+	}
+	trimmedURI := strings.TrimSpace(uri)
+	trimmedNode := strings.TrimSpace(chainNode)
+	trimmedNodeID := strings.TrimSpace(chainNodeID)
+	trimmedChainContainer := strings.TrimSpace(chainContainer)
+	trimmedChainInbound := strings.TrimSpace(chainInbound)
+	trimmedHostOverride := strings.TrimSpace(chainHostOverride)
+	hasChainTarget := trimmedNode != "" ||
+		trimmedNodeID != "" ||
+		trimmedChainContainer != "" ||
+		trimmedChainInbound != "" ||
+		trimmedHostOverride != ""
+	if trimmedURI != "" && hasChainTarget {
+		return nil, fmt.Errorf("uri and -chain_node/-chain_node_id/-chain_container/-chain_inbound/-chain_host_override are mutually exclusive")
+	}
+	if trimmedURI == "" && !hasChainTarget {
+		return nil, fmt.Errorf("either uri or chain_target (-chain_node/-chain_node_id/-chain_container/-chain_inbound) is required")
+	}
+	var chainTarget *client.ChainTargetPayload
+	if hasChainTarget {
+		chainTarget = &client.ChainTargetPayload{
+			Node:         trimmedNode,
+			NodeID:       trimmedNodeID,
+			Container:    trimmedChainContainer,
+			Inbound:      trimmedChainInbound,
+			HostOverride: trimmedHostOverride,
+		}
+	}
+	return &client.OutboundRequest{
+		Target:      strings.TrimSpace(target),
+		Container:   ct,
+		Tag:         trimmedTag,
+		URI:         trimmedURI,
+		ChainTarget: chainTarget,
+		Remark:      strings.TrimSpace(remark),
+	}, nil
+}
+
+func listOutbounds(target, container string) error {
+	result, err := client.ListOutbounds(getHost(), getAuthToken(), target, container)
+	if err != nil {
+		return err
+	}
+
+	var data struct {
+		Nodes map[string][]struct {
+			Tag       string `json:"tag"`
+			Container string `json:"container"`
+			Protocol  string `json:"protocol"`
+			Target    string `json:"target"`
+			Remark    string `json:"remark"`
+			ManagedBy string `json:"managed_by"`
+			ChainRef  *struct {
+				ExitNodeID     string `json:"exit_node_id"`
+				ExitNodeName   string `json:"exit_node_name"`
+				ExitContainer  string `json:"exit_container"`
+				ExitInboundTag string `json:"exit_inbound_tag"`
+				RelayID        string `json:"relay_id"`
+			} `json:"chain_ref"`
+			CreatedAt int64 `json:"created_at"`
+			UpdatedAt int64 `json:"updated_at"`
+		} `json:"nodes"`
+		Failed map[string]string `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(result), &data); err != nil || (data.Nodes == nil && data.Failed == nil) {
+		fmt.Println(result)
+		return nil
+	}
+
+	nodeNames := make([]string, 0, len(data.Nodes))
+	for name := range data.Nodes {
+		nodeNames = append(nodeNames, name)
+	}
+	sort.Strings(nodeNames)
+
+	for _, node := range nodeNames {
+		fmt.Printf("=== %s ===\n", node)
+		for _, ob := range data.Nodes[node] {
+			line := fmt.Sprintf("  [%s] %s protocol=%s target=%s", ob.Container, ob.Tag, ob.Protocol, ob.Target)
+			if ob.Remark != "" {
+				line += fmt.Sprintf(" remark=%q", ob.Remark)
+			}
+			if ob.ManagedBy != "" {
+				line += fmt.Sprintf(" managed_by=%s", ob.ManagedBy)
+			}
+			if ob.ChainRef != nil {
+				exitNode := ob.ChainRef.ExitNodeName
+				if exitNode == "" {
+					exitNode = ob.ChainRef.ExitNodeID
+				}
+				line += fmt.Sprintf(" chain_ref=%s:%s/%s(%s)", exitNode, ob.ChainRef.ExitContainer, ob.ChainRef.ExitInboundTag, ob.ChainRef.RelayID)
+			}
+			fmt.Println(line)
+		}
+	}
+
+	if len(data.Failed) > 0 {
+		failedNames := make([]string, 0, len(data.Failed))
+		for name := range data.Failed {
+			failedNames = append(failedNames, name)
+		}
+		sort.Strings(failedNames)
+		fmt.Println("=== Failed Nodes ===")
+		for _, name := range failedNames {
+			fmt.Printf("  %s: %s\n", name, data.Failed[name])
+		}
+	}
+	return nil
+}
+
+func addOutbound(
+	target, container, tag, uri, remark,
+	chainNode, chainNodeID, chainContainer, chainInbound, chainHostOverride string,
+) error {
+	req, err := buildOutboundRequest(target, container, tag, uri, remark, chainNode, chainNodeID, chainContainer, chainInbound, chainHostOverride)
+	if err != nil {
+		return err
+	}
+	result, err := client.AddOutbound(getHost(), getAuthToken(), req)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func updateOutbound(
+	target, container, tag, uri, remark,
+	chainNode, chainNodeID, chainContainer, chainInbound, chainHostOverride string,
+) error {
+	req, err := buildOutboundRequest(target, container, tag, uri, remark, chainNode, chainNodeID, chainContainer, chainInbound, chainHostOverride)
+	if err != nil {
+		return err
+	}
+	result, err := client.UpdateOutbound(getHost(), getAuthToken(), req)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func deleteOutbound(target, container, tag string) error {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return fmt.Errorf("container is required")
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return fmt.Errorf("tag is required")
+	}
+	result, err := client.DeleteOutbound(getHost(), getAuthToken(), target, ct, trimmedTag)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
 }
 
 // ---- Container ----

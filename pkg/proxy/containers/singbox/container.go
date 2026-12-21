@@ -45,6 +45,7 @@ type SingboxContainer struct {
 
 	inboundsMu sync.Mutex
 	inbounds   map[string]*SingboxInbound
+	outbounds  map[string]contracts.OutboundSpec
 
 	storeMgr    *store.StoreManager
 	portClaimer container.PortClaimer
@@ -72,6 +73,7 @@ var (
 	_ container.ChainCapable               = (*SingboxContainer)(nil)
 	_ container.InboundGroupUpdater        = (*SingboxContainer)(nil)
 	_ container.InboundMetaProvider        = (*SingboxContainer)(nil)
+	_ container.OutboundManager            = (*SingboxContainer)(nil)
 	_ container.ChainRelayEndpointProvider = (*SingboxContainer)(nil)
 	_ container.Closable                   = (*SingboxContainer)(nil)
 	_ container.StateProvider              = (*SingboxContainer)(nil)
@@ -181,8 +183,9 @@ func NewSingboxContainer(cfg SingboxConfig, opts ...SingboxOption) (*SingboxCont
 		cfg.LogLevel = "info"
 	}
 	c := &SingboxContainer{
-		cfg:      cfg,
-		inbounds: make(map[string]*SingboxInbound),
+		cfg:       cfg,
+		inbounds:  make(map[string]*SingboxInbound),
+		outbounds: make(map[string]contracts.OutboundSpec),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -376,7 +379,7 @@ func (c *SingboxContainer) Restore(_ context.Context) error {
 			c.inboundsMu.Unlock()
 			return fmt.Errorf("singbox: load inbound records: %w", err)
 		}
-		data, err := BuildConfig(c.cfg, loaded.snapshot)
+		data, err := BuildConfigWithOutbounds(c.cfg, loaded.snapshot, loaded.outboundsSnapshot)
 		if err != nil {
 			c.inboundsMu.Unlock()
 			return err
@@ -389,12 +392,13 @@ func (c *SingboxContainer) Restore(_ context.Context) error {
 			}
 		}
 		c.inbounds = loaded.nextInbounds
+		c.outbounds = loaded.nextOutbounds
 		dropped = loaded.dropped
 		dbTags = loaded.dbTags
 		keptPorts = loaded.keptPorts
 	} else {
 		snapshot := c.snapshotInboundsLocked()
-		data, err := BuildConfig(c.cfg, snapshot)
+		data, err := BuildConfigWithOutbounds(c.cfg, snapshot, c.snapshotOutboundsLocked())
 		if err != nil {
 			c.inboundsMu.Unlock()
 			return err
@@ -814,7 +818,7 @@ func (c *SingboxContainer) RemoveInboundConfig(tag string) error {
 
 	// Pre-validate resulting config while running BEFORE tearing down user forward rules.
 	if c.isProcessRunning() {
-		newData, err := BuildConfig(c.cfg, nextSnapshot)
+		newData, err := BuildConfigWithOutbounds(c.cfg, nextSnapshot, c.snapshotOutboundsLocked())
 		if err != nil {
 			return fmt.Errorf("singbox: apply config: %w", err)
 		}
@@ -927,11 +931,13 @@ func (c *SingboxContainer) deleteInboundRecord(tag string) error {
 }
 
 type restoredInboundsState struct {
-	nextInbounds map[string]*SingboxInbound
-	snapshot     []*SingboxInbound
-	dropped      []*SingboxInbound
-	dbTags       map[string]struct{}
-	keptPorts    map[uint32]struct{}
+	nextInbounds      map[string]*SingboxInbound
+	snapshot          []*SingboxInbound
+	nextOutbounds     map[string]contracts.OutboundSpec
+	outboundsSnapshot []contracts.OutboundSpec
+	dropped           []*SingboxInbound
+	dbTags            map[string]struct{}
+	keptPorts         map[uint32]struct{}
 }
 
 // loadInboundsFromStoreLocked reads persisted singbox records into a fresh map without
@@ -1021,12 +1027,19 @@ func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState
 		snapshot = append(snapshot, inb)
 	}
 
+	nextOutbounds, err := c.loadOutboundsFromStoreLocked()
+	if err != nil {
+		return nil, err
+	}
+
 	return &restoredInboundsState{
-		nextInbounds: nextInbounds,
-		snapshot:     snapshot,
-		dropped:      dropped,
-		dbTags:       dbTags,
-		keptPorts:    keptPorts,
+		nextInbounds:      nextInbounds,
+		snapshot:          snapshot,
+		nextOutbounds:     nextOutbounds,
+		outboundsSnapshot: outboundMapSlice(nextOutbounds),
+		dropped:           dropped,
+		dbTags:            dbTags,
+		keptPorts:         keptPorts,
 	}, nil
 }
 

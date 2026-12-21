@@ -197,6 +197,11 @@ Makefile                   # build / build-full (full_dns tag) / proto
       - `POST /api/inbound/fast`(MCP `fast_add_inbound` / CLI `-chain_node`/`-chain_container`/`-chain_inbound`/`-chain_host_override`)通过 `chain_target` 编排:禁止 `node="all"`、重名节点歧义(需传 `node_id`)、入口/出口自环、链式嵌套(目标入站必须为 `direct`),支持 `snell://` 下游连入 `mihomo` 与 `singbox`(其中 `singbox` 出站支持 Snell v4/v6,v1–v3 与 v5 需改用 `mihomo`;`xray` 拒收 `snell://`),目标容器或入站处于 `disabled` 时返回 HTTP `400`,未指定 `tag` 时按 `chain-<proto>-<6hex>` 生成,入口创建失败同步执行 `RevokeChainRelay` 回滚(5s 超时保护)。
       - **删除保护与级联回收(`DeleteInboundByName` / `DELETE /api/inbounds`)**:在 `inboundOpMu` 持有 `WithContainer(ct)` 回调内原子执行 `chainRelayMgr.ListByInbound` + 删除 + 强删 `RevokeByInbound`,未传 `force=true` 被引用时返回 Code `602` / HTTP `409 Conflict`;删除带有 `chain_ref.relay_id` 的上游 `chain` 入站时,在释放锁**之后**同步执行 best-effort `RevokeChainRelay` 级联吊销(出口节点离线时仅记 `WARN` 不阻断本地删除)。
     - **凭据安全不变量**:`outbound_uri` 与 relay `auth_token` **绝不**出现在 HTTP/MCP 响应、日志或返回错误信息中;`client.SanitizeChainURIError`(配合 `chain.ParseURI` 解码 SIP002 `ss://` 与 `vmess://` base64 凭据)在 RPC client / RPC server / HTTP 三层统一脱敏。
+16. **触发 CI / Release 后必须追踪结果（强制）** — 凡是执行会触发 GitHub Actions 的操作（如推送 `master`、推送 `v*` tag 或手动触发 workflow），完成后必须主动追踪对应的 CI / `build` workflow 运行直到结束并向用户汇报结果（含 Release 产物校验）；若失败，须立即拉取失败日志定位根因，不得推送完即结束。
+17. **独立命名 Outbound 管理（Stage 1, Migration 22）**:
+    - **领域模型、持久化与内核标签隔离**:新增 `contracts.OutboundSpec`(`URI` 标记 `json:"-"` 防泄漏)、`ValidateOutboundTag`(复用 `validateToken`,拒绝 `__` 前缀及不区分大小写保留名 `direct`/`block`/`reject`/`api`/`proxy`/`pass`/`compatible`/`global`)、哨兵错误 `ErrOutboundExists`/`ErrOutboundNotFound`/`ErrOutboundNotSupported`;新增 SQLite Migration v22 `outbounds` 表(主键 `(container_type, tag)` + `idx_outbounds_container`)及 `store.OutboundStore`/`SQLiteOutboundStore`(`manager.OutboundStore()`);独立出站统一使用内核前缀 `chain.OutboundKernelTagPrefix = "__out__:"` 与链式入站 `__chain_out__:` 隔离。
+    - **3 容器 `OutboundManager` 能力实现**:在 `pkg/proxy/core/container/interface.go` 新增可选接口 `OutboundManager`,由 3 个 Mode B 容器(`xray`、`mihomo`、`singbox`)实现 CRUD + 启动/热重载 `Restore` 回放与失败回滚(含 `singbox` `shadow-tls` 多出站渲染);Mode A 容器(`hysteria`、`snell`)不支持并返回 HTTP `400`。
+    - **RPC / HTTP / MCP / CLI 全栈接入**:proto 新增 `AddOutbound`/`UpdateOutbound`/`DeleteOutbound`/`ListOutbounds`(`OutboundInfo` 不含原始 `uri`);RPC 服务端遵守 `inboundOpMu → WithContainer` 锁序,更新/删除变更 `chain_ref` 时在释放锁后同步 best-effort 级联吊销旧 relay;HTTP 管理端新增 `GET/POST /api/outbounds`、`PUT/DELETE /api/outbounds/:tag`(对应 MCP 工具 `list_outbounds`/`add_outbound`/`update_outbound`/`delete_outbound`,总计 32 → 36 个工具),支持外部 `uri` 与集群内 `chain_target`(互斥,禁止 `target="all"` + `chain_target`,创建/更新失败同步回滚新 relay 且错误经 `SanitizeChainURIError` 脱敏);CLI 新增 `ListOutbounds`/`AddOutbound`/`UpdateOutbound`/`DeleteOutbound` 及参数补全。
 
 > **新增 container 必读** — `docs/container-design-principles.md` 把上述 #1/#3/#4/#5 落成三条可操作的 container 开发原则,并给出"底层是否支持多 inbound / 是否有运行时 API"的适配模式矩阵(A/B/C)。接入新代理内核前必须读完并在设计文档里声明模式。
 
@@ -304,7 +309,7 @@ go test ./pkg/http -run TestMCP_RouteDriftGuard -v
   - `cluster-user-*` — 集群用户体系各阶段设计
   - `inbound-user-tracker-refactor.md` — 延后的用户追踪架构统一方案
   - `http-api-reference.md` — HTTP API 参考
-  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、32 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
+  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、36 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
   - `chain-proxy-design.md` — **服务端链式代理（Chained Proxy）与统一分组访问控制设计方案**（`pkg/proxy/core/chain`、Migration 18、统一 `user.group` 访问控制与运行期改组）
   - `certmgmt-design.md` — 证书管理设计
   - `user-placement-controller-design.md` / `user-sync-design.md` — 多节点用户编排

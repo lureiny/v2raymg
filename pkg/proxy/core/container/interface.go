@@ -93,6 +93,16 @@ type InboundMetaProvider interface {
 	GetInboundMeta(tag string) (contracts.InboundMeta, bool)
 }
 
+// OutboundManager is an optional capability interface implemented by containers
+// that support standalone named outbound management.
+type OutboundManager interface {
+	AddOutbound(ctx context.Context, spec contracts.OutboundSpec) error
+	UpdateOutbound(ctx context.Context, spec contracts.OutboundSpec) error
+	RemoveOutbound(ctx context.Context, tag string) error
+	GetOutbound(tag string) (contracts.OutboundSpec, bool)
+	ListOutbounds() []contracts.OutboundSpec
+}
+
 // Closable is an optional capability interface implemented by containers that
 // allocate background goroutines or subscriptions at construction time and need
 // explicit teardown when disabled or stopped.
