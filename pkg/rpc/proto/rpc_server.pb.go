@@ -1142,7 +1142,11 @@ type HeartBeatReq struct {
 	// makes immediately after seeing the response's nodes_sum differ from its
 	// own. The server merges these and answers with its own full nodesMap, so
 	// one reconcile exchange converges both directions.
-	Nodes         map[string]*Node `protobuf:"bytes,5,rep,name=nodes,proto3" json:"nodes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	Nodes map[string]*Node `protobuf:"bytes,5,rep,name=nodes,proto3" json:"nodes,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	// users_sum: 32-byte SHA-256 digest over the node's cluster user digests
+	// (SHA256("") when 0 users; empty bytes on the wire means legacy peer
+	// <= v2.18.0 or cluster_user.enabled=false).
+	UsersSum      []byte `protobuf:"bytes,6,opt,name=users_sum,json=usersSum,proto3" json:"users_sum,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1208,6 +1212,13 @@ func (x *HeartBeatReq) GetNodesSum() []byte {
 func (x *HeartBeatReq) GetNodes() map[string]*Node {
 	if x != nil {
 		return x.Nodes
+	}
+	return nil
+}
+
+func (x *HeartBeatReq) GetUsersSum() []byte {
+	if x != nil {
+		return x.UsersSum
 	}
 	return nil
 }
@@ -1339,8 +1350,12 @@ type HeartBeatRsp struct {
 	// than waiting for the node timeout.
 	ResponderNodeId string `protobuf:"bytes,6,opt,name=responder_node_id,json=responderNodeId,proto3" json:"responder_node_id,omitempty"`
 	ResponderName   string `protobuf:"bytes,7,opt,name=responder_name,json=responderName,proto3" json:"responder_name,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// users_sum: always populated when cluster_user.enabled=true (32-byte
+	// SHA-256, non-empty even for 0 users; empty means legacy peer or
+	// cluster_user disabled).
+	UsersSum      []byte `protobuf:"bytes,8,opt,name=users_sum,json=usersSum,proto3" json:"users_sum,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *HeartBeatRsp) Reset() {
@@ -1420,6 +1435,13 @@ func (x *HeartBeatRsp) GetResponderName() string {
 		return x.ResponderName
 	}
 	return ""
+}
+
+func (x *HeartBeatRsp) GetUsersSum() []byte {
+	if x != nil {
+		return x.UsersSum
+	}
+	return nil
 }
 
 type RegisterNodeReq struct {
@@ -7093,13 +7115,14 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\rupdated_at_us\x18\x03 \x01(\x03R\vupdatedAtUs\x12\x1f\n" +
 	"\vorigin_node\x18\x04 \x01(\tR\n" +
 	"originNode\x12\x12\n" +
-	"\x04hash\x18\x05 \x01(\tR\x04hash\"\xbc\x02\n" +
+	"\x04hash\x18\x05 \x01(\tR\x04hash\"\xd9\x02\n" +
 	"\fHeartBeatReq\x129\n" +
 	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x124\n" +
 	"\fuser_digests\x18\x02 \x03(\v2\x11.proto.UserDigestR\vuserDigests\x12!\n" +
 	"\ftimestamp_us\x18\x03 \x01(\x03R\vtimestampUs\x12\x1b\n" +
 	"\tnodes_sum\x18\x04 \x01(\fR\bnodesSum\x124\n" +
-	"\x05nodes\x18\x05 \x03(\v2\x1e.proto.HeartBeatReq.NodesEntryR\x05nodes\x1aE\n" +
+	"\x05nodes\x18\x05 \x03(\v2\x1e.proto.HeartBeatReq.NodesEntryR\x05nodes\x12\x1b\n" +
+	"\tusers_sum\x18\x06 \x01(\fR\busersSum\x1aE\n" +
 	"\n" +
 	"NodesEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12!\n" +
@@ -7109,7 +7132,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x04port\x18\x02 \x01(\x05R\x04port\x12\x12\n" +
 	"\x04name\x18\x04 \x01(\tR\x04name\x12\x17\n" +
 	"\anode_id\x18\x05 \x01(\tR\x06nodeId\x12\x10\n" +
-	"\x03tls\x18\x06 \x01(\bR\x03tlsJ\x04\b\x03\x10\x04\"\xdb\x02\n" +
+	"\x03tls\x18\x06 \x01(\bR\x03tlsJ\x04\b\x03\x10\x04\"\xf8\x02\n" +
 	"\fHeartBeatRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x12=\n" +
@@ -7117,7 +7140,8 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x12need_cluster_users\x18\x04 \x03(\tR\x10needClusterUsers\x12\x1b\n" +
 	"\tnodes_sum\x18\x05 \x01(\fR\bnodesSum\x12*\n" +
 	"\x11responder_node_id\x18\x06 \x01(\tR\x0fresponderNodeId\x12%\n" +
-	"\x0eresponder_name\x18\a \x01(\tR\rresponderName\x1aH\n" +
+	"\x0eresponder_name\x18\a \x01(\tR\rresponderName\x12\x1b\n" +
+	"\tusers_sum\x18\b \x01(\fR\busersSum\x1aH\n" +
 	"\rNodesMapEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12!\n" +
 	"\x05value\x18\x02 \x01(\v2\v.proto.NodeR\x05value:\x028\x01\"L\n" +

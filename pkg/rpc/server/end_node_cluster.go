@@ -219,30 +219,32 @@ func (s *EndNodeServer) HeartBeat(ctx context.Context, heartBeatReq *proto.Heart
 		}
 	}
 
-	// Cluster user digest comparison (only when feature is enabled).
-	if s.userMgr.IsClusterEnabled() {
-		protoDigests := heartBeatReq.GetUserDigests()
-		digests := make([]usync.UserDigest, 0, len(protoDigests))
-		for _, pd := range protoDigests {
-			if pd == nil {
-				continue
+	// Cluster user digest sync (only when feature is enabled).
+	if s.userMgr != nil && s.userMgr.IsClusterEnabled() {
+		heartBeatRsp.UsersSum = s.userMgr.UsersSum()
+		if protoDigests := heartBeatReq.GetUserDigests(); len(protoDigests) > 0 {
+			digests := make([]usync.UserDigest, 0, len(protoDigests))
+			for _, pd := range protoDigests {
+				if pd == nil {
+					continue
+				}
+				digests = append(digests, usync.UserDigest{
+					Username:    pd.GetUsername(),
+					UpdatedAtUs: pd.GetUpdatedAtUs(),
+					OriginNode:  pd.GetOriginNode(),
+					Hash:        pd.GetHash(),
+				})
 			}
-			digests = append(digests, usync.UserDigest{
-				Username:    pd.GetUsername(),
-				UpdatedAtUs: pd.GetUpdatedAtUs(),
-				OriginNode:  pd.GetOriginNode(),
-				Hash:        pd.GetHash(),
-			})
+			getLocal := func(username string) (*contracts.User, error) {
+				u := s.userMgr.GetUserForSync(username)
+				return u, nil
+			}
+			needFull, err := usync.CompareDigests(getLocal, digests)
+			if err != nil {
+				log.Warn("heartbeat: compare digests had partial failures", "err", err)
+			}
+			heartBeatRsp.NeedClusterUsers = needFull
 		}
-		getLocal := func(username string) (*contracts.User, error) {
-			u := s.userMgr.GetUserForSync(username)
-			return u, nil
-		}
-		needFull, err := usync.CompareDigests(getLocal, digests)
-		if err != nil {
-			log.Warn("heartbeat: compare digests had partial failures", "err", err)
-		}
-		heartBeatRsp.NeedClusterUsers = needFull
 	}
 
 	return heartBeatRsp, nil
@@ -433,13 +435,27 @@ func (s *EndNodeServer) assertResponder(node *cluster.Node, responderID, respond
 	return node, false
 }
 
-// heartbeatToEndNode sends one heartbeat to a peer. advertised/advertisedSum are
-// this round's node-directory snapshot, computed once by the caller and shared by
-// every peer in the round — the advertised set does not depend on the peer, and
-// the map and its digest must stay paired (we advertise the digest now and may
-// push the very same map a moment later).
+// heartbeatToEndNode sends one heartbeat to a peer, taking the cluster-user
+// digest snapshot inline. registerOrHeartBeatToEndNode calls
+// heartbeatToEndNodeWithUsers directly so every peer in a round shares one
+// snapshot.
 func (s *EndNodeServer) heartbeatToEndNode(node *cluster.Node, wg *sync.WaitGroup, ch chan struct{},
 	advertised map[string]*proto.Node, advertisedSum []byte) {
+	var userDigests []usync.UserDigest
+	var usersSum []byte
+	if s.userMgr != nil && s.userMgr.IsClusterEnabled() {
+		userDigests, usersSum = s.userMgr.ListDigestsAndSum()
+	}
+	s.heartbeatToEndNodeWithUsers(node, wg, ch, advertised, advertisedSum, userDigests, usersSum)
+}
+
+// heartbeatToEndNodeWithUsers sends one heartbeat to a peer using the round's
+// node-directory and cluster-user snapshots, computed once by the caller and
+// shared by every peer in the round — the snapshots do not depend on the peer,
+// and each list/map stays paired with its digest.
+func (s *EndNodeServer) heartbeatToEndNodeWithUsers(node *cluster.Node, wg *sync.WaitGroup, ch chan struct{},
+	advertised map[string]*proto.Node, advertisedSum []byte,
+	userDigests []usync.UserDigest, usersSum []byte) {
 	defer func() {
 		wg.Done()
 		<-ch
@@ -462,18 +478,13 @@ func (s *EndNodeServer) heartbeatToEndNode(node *cluster.Node, wg *sync.WaitGrou
 		// directory, so an unupgraded fleet member still converges.
 		NodesSum: advertisedSum,
 	}
-	if s.userMgr.IsClusterEnabled() {
-		localDigests := s.userMgr.ListDigests()
-		digests := make([]*proto.UserDigest, 0, len(localDigests))
-		for _, d := range localDigests {
-			digests = append(digests, &proto.UserDigest{
-				Username:    d.Username,
-				UpdatedAtUs: d.UpdatedAtUs,
-				OriginNode:  d.OriginNode,
-				Hash:        d.Hash,
-			})
+	sentUserDigests := false
+	if s.userMgr != nil && s.userMgr.IsClusterEnabled() {
+		heartBeatMsg.UsersSum = usersSum
+		if node.IsPeerLegacyUserSync() && len(userDigests) > 0 {
+			heartBeatMsg.UserDigests = toProtoUserDigests(userDigests)
+			sentUserDigests = true
 		}
-		heartBeatMsg.UserDigests = digests
 	}
 	var heartBeatReq interface{} = heartBeatMsg
 	reqData, _ := pb.Marshal(heartBeatReq.(pb.Message))
@@ -512,30 +523,130 @@ func (s *EndNodeServer) heartbeatToEndNode(node *cluster.Node, wg *sync.WaitGrou
 		mergeRemoteNodes(heartBeatRsp.GetNodesMap(), s, "End")
 		s.reconcileNodesWithPeer(node, c, heartBeatRsp.GetNodesSum(), advertised, advertisedSum)
 
-		// Push full user payloads to the remote node for any users it requested.
-		if s.userMgr.IsClusterEnabled() {
+		if s.userMgr != nil && s.userMgr.IsClusterEnabled() {
 			if needUsers := heartBeatRsp.GetNeedClusterUsers(); len(needUsers) > 0 {
-				toSend := make([]*proto.ClusterUserSync, 0, len(needUsers))
-				for _, username := range needUsers {
-					u := s.userMgr.GetUserForSync(username)
-					if u == nil {
-						continue
-					}
-					toSend = append(toSend, userToProtoClusterUserSync(u))
+				s.pushClusterUsers(node, c, needUsers)
+			}
+			peerUsersSum := heartBeatRsp.GetUsersSum()
+			if len(peerUsersSum) == 0 {
+				// Legacy peer (<= v2.18.0) or peer with cluster_user disabled.
+				node.SetPeerLegacyUserSync(true)
+				node.ResetUsersSumMismatch()
+				if !sentUserDigests && len(userDigests) > 0 {
+					s.sendUserDigestsReconcile(node, c, advertisedSum, userDigests, usersSum)
 				}
-				if len(toSend) > 0 {
-					upsertData, _ := pb.Marshal(&proto.UpsertClusterUsersReq{Users: toSend})
-					// Fresh NodeAuthInfo (new nonce) — reusing the heartbeat's
-					// would look like a replay and be rejected by the server.
-					upsertAuth := rpcClient.NewNodeAuthInfo(node.GetOutToken(), &localNode.Node, destBinding(node))
-					if _, err := rpcClient.ReqUpsertClusterUsers(rpcClient.NewContext(), upsertData, c, upsertAuth, s.clusterState.GetClusterToken()); err != nil {
-						log.Error("heartbeat: push cluster users failed", "dst_name", node.Name, "count", len(toSend), "err", err)
-					} else {
-						log.Debug("heartbeat: pushed cluster users", "dst_name", node.Name, "requested", len(needUsers), "pushed", len(toSend))
-					}
+			} else {
+				node.SetPeerLegacyUserSync(false)
+				if !sentUserDigests {
+					s.reconcileUsersWithPeer(node, c, peerUsersSum, advertisedSum, userDigests, usersSum)
+				} else if bytes.Equal(peerUsersSum, usersSum) {
+					node.ResetUsersSumMismatch()
 				}
 			}
 		}
+	}
+}
+
+func toProtoUserDigests(digests []usync.UserDigest) []*proto.UserDigest {
+	if len(digests) == 0 {
+		return nil
+	}
+	out := make([]*proto.UserDigest, 0, len(digests))
+	for _, d := range digests {
+		out = append(out, &proto.UserDigest{
+			Username:    d.Username,
+			UpdatedAtUs: d.UpdatedAtUs,
+			OriginNode:  d.OriginNode,
+			Hash:        d.Hash,
+		})
+	}
+	return out
+}
+
+func (s *EndNodeServer) pushClusterUsers(node *cluster.Node, c proto.EndNodeAccessClient, needUsers []string) {
+	toSend := make([]*proto.ClusterUserSync, 0, len(needUsers))
+	for _, username := range needUsers {
+		u := s.userMgr.GetUserForSync(username)
+		if u == nil {
+			continue
+		}
+		toSend = append(toSend, userToProtoClusterUserSync(u))
+	}
+	if len(toSend) == 0 {
+		return
+	}
+	upsertData, err := pb.Marshal(&proto.UpsertClusterUsersReq{Users: toSend})
+	if err != nil {
+		log.Error("heartbeat: marshal cluster users failed", "dst_name", node.Name, "count", len(toSend), "err", err)
+		return
+	}
+	// Fresh NodeAuthInfo (new nonce) — reusing the heartbeat's
+	// would look like a replay and be rejected by the server.
+	upsertAuth := rpcClient.NewNodeAuthInfo(node.GetOutToken(), &localNode.Node, destBinding(node))
+	if _, err := rpcClient.ReqUpsertClusterUsers(rpcClient.NewContext(), upsertData, c, upsertAuth, s.clusterState.GetClusterToken()); err != nil {
+		log.Error("heartbeat: push cluster users failed", "dst_name", node.Name, "count", len(toSend), "err", err)
+	} else {
+		log.Debug("heartbeat: pushed cluster users", "dst_name", node.Name, "requested", len(needUsers), "pushed", len(toSend))
+	}
+}
+
+func (s *EndNodeServer) reconcileUsersWithPeer(node *cluster.Node, c proto.EndNodeAccessClient,
+	peerUsersSum, advertisedSum []byte, userDigests []usync.UserDigest, usersSum []byte) {
+	if bytes.Equal(peerUsersSum, usersSum) {
+		node.ResetUsersSumMismatch()
+		return
+	}
+	if len(userDigests) == 0 {
+		// Nothing to offer; the peer holding users will push them on its own tick.
+		return
+	}
+	if streak := node.BumpUsersSumMismatch(); streak > usersReconcileStreakLimit &&
+		streak%usersReconcileBackoffRounds != 0 {
+		log.Debug("heartbeat: cluster users still diverged, backing off",
+			"dst_name", node.Name, "streak", streak)
+		return
+	}
+	s.sendUserDigestsReconcile(node, c, advertisedSum, userDigests, usersSum)
+}
+
+func (s *EndNodeServer) sendUserDigestsReconcile(node *cluster.Node, c proto.EndNodeAccessClient,
+	advertisedSum []byte, userDigests []usync.UserDigest, usersSum []byte) {
+	// Deliberately omit Nodes and keep NodesSum: this call only settles cluster
+	// users, so the server must not resend NodesMap when NodeSumSync is enabled.
+	reconcileMsg := &proto.HeartBeatReq{
+		TimestampUs: time.Now().UnixMicro(),
+		NodesSum:    advertisedSum,
+		UsersSum:    usersSum,
+		UserDigests: toProtoUserDigests(userDigests),
+	}
+	reqData, err := pb.Marshal(reconcileMsg)
+	if err != nil {
+		log.Error("heartbeat: marshal user reconcile failed", "dst_name", node.Name, "err", err)
+		return
+	}
+	// Fresh NodeAuthInfo (new nonce) — reusing the heartbeat's would be a
+	// duplicate nonce and checkReplay would drop this call as a replay.
+	reconcileAuth := rpcClient.NewNodeAuthInfo(node.GetOutToken(), &localNode.Node, destBinding(node))
+	rsp, err := rpcClient.ReqHeartBeat(rpcClient.NewContext(), reqData, c, reconcileAuth, s.clusterState.GetClusterToken())
+	if err != nil {
+		// The peer answered the heartbeat a moment ago; do not invalidate outToken.
+		log.Error("heartbeat: user reconcile failed", "dst_name", node.Name, "err", err)
+		return
+	}
+	reconcileRsp, ok := rsp.(*proto.HeartBeatRsp)
+	if !ok || reconcileRsp == nil {
+		log.Error("heartbeat: user reconcile failed", "dst_name", node.Name, "err", "unexpected nil response")
+		return
+	}
+	if reconcileRsp.GetCode() != 0 {
+		log.Error("heartbeat: user reconcile rejected", "dst_name", node.Name, "err", reconcileRsp.GetMsg())
+		return
+	}
+	needUsers := reconcileRsp.GetNeedClusterUsers()
+	log.Debug("heartbeat: reconciled cluster users", "dst_name", node.Name,
+		"digests", len(userDigests), "requested", len(needUsers))
+	if len(needUsers) > 0 {
+		s.pushClusterUsers(node, c, needUsers)
 	}
 }
 
@@ -637,6 +748,11 @@ func (s *EndNodeServer) registerOrHeartBeatToEndNode(stopCh <-chan struct{}) {
 		// and it is safe to flip on one node at a time.
 		advertisedSum = nil
 	}
+	var userDigests []usync.UserDigest
+	var usersSum []byte
+	if s.userMgr != nil && s.userMgr.IsClusterEnabled() {
+		userDigests, usersSum = s.userMgr.ListDigestsAndSum()
+	}
 	for _, node := range s.clusterState.GetAllNode() {
 		select {
 		case <-stopCh:
@@ -669,7 +785,7 @@ func (s *EndNodeServer) registerOrHeartBeatToEndNode(stopCh <-chan struct{}) {
 		if !node.RegisteredRemote() {
 			go s.registerToEndNode(node, &wg, ch)
 		} else {
-			go s.heartbeatToEndNode(node, &wg, ch, advertised, advertisedSum)
+			go s.heartbeatToEndNodeWithUsers(node, &wg, ch, advertised, advertisedSum, userDigests, usersSum)
 		}
 	}
 	wg.Wait()

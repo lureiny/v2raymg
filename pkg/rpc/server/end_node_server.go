@@ -87,6 +87,10 @@ const (
 	// — at the 10s heartbeat interval, roughly once a minute.
 	nodesReconcileStreakLimit   = 3
 	nodesReconcileBackoffRounds = 6
+
+	// Cluster-user digest reconcile damping (independent of nodesReconcile*).
+	usersReconcileStreakLimit   = 3
+	usersReconcileBackoffRounds = 6
 )
 
 func GetEndNodeServer() *EndNodeServer {

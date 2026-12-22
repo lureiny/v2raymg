@@ -19,7 +19,9 @@ package systemtest
 // this file (see pkg/http/testdata/e2e_covered_routes.txt).
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -118,6 +120,145 @@ func TestClusterE2E_ReconcileSettles(t *testing.T) {
 		if after != before[i] {
 			t.Errorf("%s kept reconciling in steady state: %d -> %d over ~8 heartbeat rounds "+
 				"(digests are not converging)", s.name, before[i], after)
+		}
+	}
+}
+
+// TestClusterE2E_UserSumSyncSettles is the 3-node end-to-end regression for the
+// users_sum heartbeat delta sync: users mutated on a single node must converge
+// across all three nodes through heartbeat reconcile (not HTTP fan-out), emit
+// debug reconcile logs while diverging, and stop reconciling once settled —
+// both after initial adds and after a subsequent update + delete (tombstone).
+func TestClusterE2E_UserSumSyncSettles(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	c := startE2ECluster(t, tmpDir, clusterOpts{
+		HeartbeatIntervalSec: 1,
+		XrayBin:              os.Getenv("XRAY_BIN"),
+	})
+	for i := 0; i < 3; i++ {
+		c.addEndNode(t)
+	}
+	c.waitConverged(t, 45*time.Second)
+
+	const (
+		marker    = "reconciled cluster users"
+		aliceName = "e2e-sum-alice"
+		bobName   = "e2e-sum-bob"
+		alicePass = "e2e-sum-alice-pass-1234"
+		bobPass   = "e2e-sum-bob-pass-1234"
+	)
+
+	fetchUserGroup := func(s *e2eServer, username string) (string, bool) {
+		code, body, err := s.apiGet("/api/user", url.Values{"target": {s.name}})
+		if err != nil || code != 200 {
+			return "", false
+		}
+		var usersByNode map[string][]struct {
+			Name  string `json:"name"`
+			Group string `json:"group"`
+		}
+		if err := json.Unmarshal(body, &usersByNode); err != nil {
+			return "", false
+		}
+		for _, u := range usersByNode[s.name] {
+			if u.Name == username {
+				return u.Group, true
+			}
+		}
+		return "", false
+	}
+
+	// Mutate node-0 only so peers must receive the users via users_sum sync.
+	node0, node1 := c.ends[0], c.ends[1]
+	for _, u := range []struct{ name, pass string }{
+		{aliceName, alicePass},
+		{bobName, bobPass},
+	} {
+		code, body, err := node0.apiPost("/api/user", map[string]any{
+			"target": node0.name,
+			"user":   u.name,
+			"pwd":    u.pass,
+			"ttl":    86400,
+			"group":  "default",
+		})
+		requireOK(t, "POST /api/user "+u.name, code, body, err)
+	}
+
+	for _, s := range c.ends {
+		s := s
+		eventually(t, fmt.Sprintf("%s sees %s and %s", s.name, aliceName, bobName), 30*time.Second, func() bool {
+			_, hasAlice := fetchUserGroup(s, aliceName)
+			_, hasBob := fetchUserGroup(s, bobName)
+			return hasAlice && hasBob
+		})
+	}
+
+	// Let legitimate reconcile rounds settle, then guard against a vacuous pass.
+	time.Sleep(5 * time.Second)
+	before := make([]int, len(c.ends))
+	total := 0
+	for i, s := range c.ends {
+		before[i] = s.logs.countLines(marker)
+		total += before[i]
+	}
+	if total == 0 {
+		t.Fatalf("no %q lines on any node — the assertion below would be vacuous "+
+			"(check the log level is debug, cluster_user.enabled is true, and log text still matches)", marker)
+	}
+	t.Logf("user reconciles during add convergence: %v (total %d)", before, total)
+
+	time.Sleep(8 * time.Second)
+	for i, s := range c.ends {
+		after := s.logs.countLines(marker)
+		if after != before[i] {
+			t.Errorf("%s kept reconciling cluster users in steady state: %d -> %d over ~8 heartbeat rounds "+
+				"(users_sum digests are not converging)", s.name, before[i], after)
+		}
+	}
+
+	// Update alice and delete bob on node-1 only; all nodes must converge via
+	// users_sum sync (including the tombstone for bob) and settle again.
+	code, body, err := node1.apiPut("/api/user", map[string]any{
+		"target": node1.name,
+		"user":   aliceName,
+		"group":  "vip",
+	})
+	requireOK(t, "PUT /api/user "+aliceName, code, body, err)
+
+	code, body, err = node1.apiDelete("/api/user", map[string]any{
+		"target": node1.name,
+		"user":   bobName,
+	})
+	requireOK(t, "DELETE /api/user "+bobName, code, body, err)
+
+	for _, s := range c.ends {
+		s := s
+		eventually(t, fmt.Sprintf("%s sees %s group=vip and %s deleted", s.name, aliceName, bobName), 30*time.Second, func() bool {
+			grp, hasAlice := fetchUserGroup(s, aliceName)
+			_, hasBob := fetchUserGroup(s, bobName)
+			return hasAlice && grp == "vip" && !hasBob
+		})
+	}
+
+	time.Sleep(4 * time.Second)
+	before2 := make([]int, len(c.ends))
+	total2 := 0
+	for i, s := range c.ends {
+		before2[i] = s.logs.countLines(marker)
+		total2 += before2[i]
+	}
+	if total2 <= total {
+		t.Fatalf("expected additional %q lines after update+delete (before=%d, after=%d)", marker, total, total2)
+	}
+	t.Logf("user reconciles after update+delete convergence: %v (total %d)", before2, total2)
+
+	time.Sleep(6 * time.Second)
+	for i, s := range c.ends {
+		after2 := s.logs.countLines(marker)
+		if after2 != before2[i] {
+			t.Errorf("%s kept reconciling cluster users after update+delete settled: %d -> %d over ~6 heartbeat rounds",
+				s.name, before2[i], after2)
 		}
 	}
 }

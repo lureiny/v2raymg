@@ -502,3 +502,39 @@ type UserDigest struct {
 - 它只是为整个集群提供一个低复杂度、最终一致的 user 元数据同步层
 
 这个同步层是后续“按 group 自适应把 user 装载到 node”的基础设施。
+
+## 已实现优化：`users_sum` 心跳差量同步
+
+**状态：已实现**（无新增配置开关，`cluster_user.enabled=true` 时始终启用）。在稳态心跳中不再每轮携带全量 `user_digests`，而是仅交换 32 字节摘要，仅在摘要不一致或对端为旧节点时补发摘要列表并按需推送 payload。
+
+### Wire 契约与摘要不变量
+
+- **Proto 字段**（`pkg/rpc/proto/rpc_server.proto`）：
+  - `HeartBeatReq.users_sum = 6`（`bytes`）
+  - `HeartBeatRsp.users_sum = 8`（`bytes`）
+  - 0 用户时仍填充 32 字节 `SHA256("")`；线协议上的空字节严格作为哨兵，表示 `<= v2.18.0` 旧节点或对端 `cluster_user.enabled=false`。
+- **规范化摘要**（`pkg/proxy/usermanager/sync/users_sum.go`）：`ComputeUsersSum(digests []UserDigest) ([]byte, int)` 复制入参后按 `(Username, UpdatedAtUs, OriginNode, Hash)` 排序，逐字段以 4 字节 big-endian 长度前缀写入 SHA-256（与 `cluster.ComputeNodesSum` / `ComputeHash` 一致；tombstone 同样纳入计算，且 `Deleted` 已由 `ComputeHash` 折入 `Hash`）。
+- **单快照不变量**（`pkg/proxy/usermanager/usermanager.go`）：`UserManager.ListDigestsAndSum()` 在单次 `m.mu.RLock()` 内调用 `listDigestsLocked()` 取出包含 tombstone 的摘要列表，释放锁后再调用 `ComputeUsersSum`；`UsersSum()` 复用该路径。服务端 `HeartBeat` 与客户端 `registerOrHeartBeatToEndNode`（每轮单快照，避免跨节点摘要与列表错配）均遵循此不变量。
+
+### 对账流程与节点目录解耦
+
+- **服务端**（`pkg/rpc/server/end_node_cluster.go`）：仅当 `s.userMgr != nil && s.userMgr.IsClusterEnabled()` 时填充 `HeartBeatRsp.UsersSum`；且仅当请求显式携带 `len(user_digests) > 0` 时调用 `usync.CompareDigests` 并回填 `NeedClusterUsers`。
+- **客户端稳态与按需对账**（`pkg/rpc/server/end_node_cluster.go`、`end_node_server.go`）：
+  - 默认乐观探测：仅发送 `UsersSum`，省略 `UserDigests`。
+  - 摘要匹配：调用 `node.ResetUsersSumMismatch()`，零额外 RPC。
+  - 摘要不一致：若本地 `len(userDigests) == 0`，直接跳过空 reconcile（不递增退避计数，等待持有用户的对端主动推送）；否则通过 `reconcileUsersWithPeer` / `sendUserDigestsReconcile` 发送独立 reconcile 心跳。
+  - **解耦与安全**：user reconcile 保留 `NodesSum`、刻意省略 `Nodes`（避免在 `node_sum_sync` 启用时触发服务端回发 `NodesMap`）；reconcile 心跳与随后的 `UpsertClusterUsers` 均构造全新 `rpcClient.NewNodeAuthInfo`（新 nonce，防 `checkReplay` 拒绝）；reconcile 失败不清空 `outToken`。
+  - **独立退避**：连续失配计数 `cluster.Node.usersSumMismatchRounds` 独立于 `nodesSumMismatchRounds`，超过 `usersReconcileStreakLimit = 3` 后每 `usersReconcileBackoffRounds = 6` 轮重试一次。
+
+### 滚动升级与旧版回退
+
+`cluster.Node`（`pkg/cluster/node.go`）新增 `mu` 保护的 `usersSumMismatchRounds` 与 `peerLegacyUserSync` 字段及对应访问器，并在 `handOffRuntimeTo` 中随会话状态一并迁移，确保节点身份补全或重建替换时不丢失对端兼容状态：
+
+- 收到空 `HeartBeatRsp.UsersSum`：置 `peerLegacyUserSync=true` 并清零失配计数；若本轮尚未发送 `user_digests` 且本地有用户，立即执行一次 `sendUserDigestsReconcile`；后续心跳直接随主心跳携带 `user_digests`（1 RTT）。
+- 收到非空 `HeartBeatRsp.UsersSum`：置 `peerLegacyUserSync=false`，自动切回乐观的 `users_sum`-only 模式，双向支持滚动升级与单节点降级。
+
+### 回归测试
+
+- `pkg/proxy/usermanager/sync/users_sum_test.go`、`pkg/proxy/usermanager/users_sum_test.go`、`pkg/cluster/node_users_sum_test.go`
+- `pkg/rpc/server/end_node_users_sync_test.go`（含真实 gRPC 加密编解码、`checkReplay`、`dest_method` 绑定及升降级/退避独立性测试）
+- `pkg/proxy/systemtest/cluster_e2e_test.go`：`TestClusterE2E_UserSumSyncSettles`（3 节点真实进程添加/更新/删除 tombstone 后收敛且稳态零 reconcile）

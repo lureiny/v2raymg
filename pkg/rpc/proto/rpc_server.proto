@@ -172,6 +172,10 @@ message HeartBeatReq {
     // own. The server merges these and answers with its own full nodesMap, so
     // one reconcile exchange converges both directions.
     map<string, Node> nodes = 5;
+    // users_sum: 32-byte SHA-256 digest over the node's cluster user digests
+    // (SHA256("") when 0 users; empty bytes on the wire means legacy peer
+    // <= v2.18.0 or cluster_user.enabled=false).
+    bytes users_sum = 6;
 }
 
 message Node {
@@ -240,6 +244,10 @@ message HeartBeatRsp {
     // than waiting for the node timeout.
     string responder_node_id = 6;
     string responder_name = 7;
+    // users_sum: always populated when cluster_user.enabled=true (32-byte
+    // SHA-256, non-empty even for 0 users; empty means legacy peer or
+    // cluster_user disabled).
+    bytes users_sum = 8;
 }
 
 message RegisterNodeReq {

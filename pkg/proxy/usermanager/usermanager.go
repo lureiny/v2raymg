@@ -2166,7 +2166,10 @@ func (m *UserManager) SyncUpsertUser(incoming *contracts.User) (bool, error) {
 func (m *UserManager) ListDigests() []usync.UserDigest {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.listDigestsLocked()
+}
 
+func (m *UserManager) listDigestsLocked() []usync.UserDigest {
 	digests := make([]usync.UserDigest, 0, len(m.users))
 	for _, u := range m.users {
 		digests = append(digests, usync.UserDigest{
@@ -2177,6 +2180,24 @@ func (m *UserManager) ListDigests() []usync.UserDigest {
 		})
 	}
 	return digests
+}
+
+// ListDigestsAndSum returns all user digests (including tombstones) and their
+// canonical SHA-256 summary computed from the same locked snapshot.
+func (m *UserManager) ListDigestsAndSum() ([]usync.UserDigest, []byte) {
+	m.mu.RLock()
+	digests := m.listDigestsLocked()
+	m.mu.RUnlock()
+
+	sum, _ := usync.ComputeUsersSum(digests)
+	return digests, sum
+}
+
+// UsersSum returns the canonical SHA-256 digest over all users (including
+// tombstones).
+func (m *UserManager) UsersSum() []byte {
+	_, sum := m.ListDigestsAndSum()
+	return sum
 }
 
 // GetUserForSync returns a user by username including tombstones.

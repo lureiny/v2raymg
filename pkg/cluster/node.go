@@ -62,6 +62,13 @@ type Node struct {
 	// reconciling every round would ship two full directories forever, worse
 	// than the unconditional full map this scheme replaced.
 	nodesSumMismatchRounds int32
+	// usersSumMismatchRounds counts consecutive heartbeat rounds in which this
+	// peer's cluster-user digest differed from ours.
+	usersSumMismatchRounds int32
+	// peerLegacyUserSync records whether this peer omitted users_sum
+	// (<= v2.18.0 or cluster_user.enabled=false) so callers can fall back to
+	// legacy digest exchange.
+	peerLegacyUserSync bool
 }
 
 // --- accessors for the mu-guarded runtime fields ---
@@ -95,6 +102,38 @@ func (n *Node) ResetNodesSumMismatch() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.nodesSumMismatchRounds = 0
+}
+
+// BumpUsersSumMismatch records one more consecutive round of cluster-user
+// digest disagreement with this peer and returns the new streak length.
+func (n *Node) BumpUsersSumMismatch() int32 {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.usersSumMismatchRounds++
+	return n.usersSumMismatchRounds
+}
+
+// ResetUsersSumMismatch clears the cluster-user digest disagreement streak.
+func (n *Node) ResetUsersSumMismatch() {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.usersSumMismatchRounds = 0
+}
+
+// IsPeerLegacyUserSync reports whether this peer is treated as legacy for
+// cluster-user sync (did not provide users_sum).
+func (n *Node) IsPeerLegacyUserSync() bool {
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.peerLegacyUserSync
+}
+
+// SetPeerLegacyUserSync updates whether this peer is treated as legacy for
+// cluster-user sync. Safe for concurrent use.
+func (n *Node) SetPeerLegacyUserSync(v bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.peerLegacyUserSync = v
 }
 
 // GetOutToken returns the token the local node uses to access this remote node.
@@ -277,6 +316,8 @@ func (n *Node) handOffRuntimeTo(dst *Node) {
 	dst.recvHeartBeatTime = n.recvHeartBeatTime
 	dst.reportHeartBeatTime = n.reportHeartBeatTime
 	dst.nodesSumMismatchRounds = n.nodesSumMismatchRounds
+	dst.usersSumMismatchRounds = n.usersSumMismatchRounds
+	dst.peerLegacyUserSync = n.peerLegacyUserSync
 	dst.grpcClientConn = n.grpcClientConn
 	n.grpcClientConn = nil
 }
