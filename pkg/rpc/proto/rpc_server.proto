@@ -636,6 +636,13 @@ service EndNodeAccess {
     rpc UpdateOutbound(OutboundOpReq) returns (OutboundOpRsp) {}
     rpc DeleteOutbound(DeleteOutboundReq) returns (OutboundOpRsp) {}
     rpc ListOutbounds(ListOutboundsReq) returns (ListOutboundsRsp) {}
+
+    // routing rule
+    rpc AddRoutingRule(RoutingRuleOpReq) returns (RoutingRuleOpRsp) {}
+    rpc UpdateRoutingRule(RoutingRuleOpReq) returns (RoutingRuleOpRsp) {}
+    rpc DeleteRoutingRule(DeleteRoutingRuleReq) returns (RoutingRuleOpRsp) {}
+    rpc ListRoutingRules(ListRoutingRulesReq) returns (ListRoutingRulesRsp) {}
+    rpc RefreshRoutingRules(RefreshRoutingRulesReq) returns (RefreshRoutingRulesRsp) {}
 }
 
 message GetNodeGroupsReq {
@@ -811,6 +818,82 @@ message ListOutboundsRsp {
     int32 code = 1;
     string msg = 2;
     repeated OutboundInfo outbounds = 3;
+}
+
+message RoutingRuleInfo {
+    string tag = 1;
+    string container = 2;
+    int32 priority = 3;
+    bool enabled = 4;
+    string outbound_tag = 5;
+    repeated string inbounds = 6;
+    repeated string domain = 7;
+    repeated string domain_suffix = 8;
+    repeated string domain_keyword = 9;
+    repeated string ip_cidr = 10;
+    repeated string ports = 11;
+    string network = 12;
+    string remote_url = 13;
+    string remark = 14;
+    string remote_hash = 15;
+    int64 remote_updated_at = 16;
+    int32 remote_entry_count = 17;
+    string remote_last_error = 18;
+    int64 created_at = 19;
+    int64 updated_at = 20;
+}
+
+message RoutingRuleOpReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string tag = 3;
+    int32 priority = 4;
+    bool enabled = 5;
+    string outbound_tag = 6;
+    repeated string inbounds = 7;
+    repeated string domain = 8;
+    repeated string domain_suffix = 9;
+    repeated string domain_keyword = 10;
+    repeated string ip_cidr = 11;
+    repeated string ports = 12;
+    string network = 13;
+    string remote_url = 14;
+    string remark = 15;
+}
+
+message RoutingRuleOpRsp {
+    int32 code = 1;
+    string msg = 2;
+    RoutingRuleInfo rule = 3;
+}
+
+message DeleteRoutingRuleReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string tag = 3;
+}
+
+message ListRoutingRulesReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+}
+
+message ListRoutingRulesRsp {
+    int32 code = 1;
+    string msg = 2;
+    repeated RoutingRuleInfo rules = 3;
+}
+
+message RefreshRoutingRulesReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string tag = 3;
+}
+
+message RefreshRoutingRulesRsp {
+    int32 code = 1;
+    string msg = 2;
+    bool changed = 3;
 }
 
 // The center node was removed in 2026-07. Discovery is handled entirely by

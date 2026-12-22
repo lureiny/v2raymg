@@ -16,6 +16,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 )
 
@@ -297,20 +298,28 @@ func (c *SingboxContainer) getLastAppliedConfig() []byte {
 func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 	var (
 		loaded      *restoredInboundsState
+		fetched     map[string]remoteRuleFetchResult
 		preRendered []byte
 		err         error
 	)
 
+	if c.storeMgr != nil {
+		fetched, err = c.prefetchRemoteRoutingRules(sessionCtx, nil)
+		if err != nil {
+			return fmt.Errorf("singbox: prefetch remote routing rules: %w", err)
+		}
+	}
+
 	c.inboundsMu.Lock()
 	if c.storeMgr != nil {
-		loaded, err = c.loadInboundsFromStoreLocked()
+		loaded, err = c.loadInboundsFromStoreLocked(fetched)
 		if err != nil {
 			c.inboundsMu.Unlock()
 			return fmt.Errorf("singbox: load persisted inbounds: %w", err)
 		}
-		preRendered, err = BuildConfigWithOutbounds(c.cfg, loaded.snapshot, loaded.outboundsSnapshot)
+		preRendered, err = BuildConfigFull(c.cfg, loaded.snapshot, loaded.outboundsSnapshot, loaded.resolvedRules)
 	} else {
-		preRendered, err = BuildConfigWithOutbounds(c.cfg, c.snapshotInboundsLocked(), c.snapshotOutboundsLocked())
+		preRendered, err = BuildConfigFull(c.cfg, c.snapshotInboundsLocked(), c.snapshotOutboundsLocked(), c.snapshotResolvedRulesLocked())
 	}
 	c.inboundsMu.Unlock()
 	if err != nil {
@@ -326,35 +335,58 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 	var dbTags map[string]struct{}
 	var keptPorts map[uint32]struct{}
 
-	c.inboundsMu.Lock()
-	c.procMu.Lock()
-
-	if c.isClosed() {
-		c.procMu.Unlock()
-		c.inboundsMu.Unlock()
-		return fmt.Errorf("singbox: container is closed")
-	}
-
 	var snapshot []*SingboxInbound
 	var outboundsSnapshot []contracts.OutboundSpec
-	if c.storeMgr != nil {
-		loaded, err = c.loadInboundsFromStoreLocked()
-		if err != nil {
+	var resolvedRules []routing.ResolvedRule
+
+	for attempt := 0; ; attempt++ {
+		c.inboundsMu.Lock()
+		c.procMu.Lock()
+
+		if c.isClosed() {
 			c.procMu.Unlock()
 			c.inboundsMu.Unlock()
-			return fmt.Errorf("singbox: reload persisted inbounds: %w", err)
+			return fmt.Errorf("singbox: container is closed")
 		}
-		snapshot = loaded.snapshot
-		outboundsSnapshot = loaded.outboundsSnapshot
-		dropped = loaded.dropped
-		dbTags = loaded.dbTags
-		keptPorts = loaded.keptPorts
-	} else {
-		snapshot = c.snapshotInboundsLocked()
-		outboundsSnapshot = c.snapshotOutboundsLocked()
+
+		if c.storeMgr != nil {
+			loaded, err = c.loadInboundsFromStoreLocked(fetched)
+			if err != nil {
+				c.procMu.Unlock()
+				c.inboundsMu.Unlock()
+				return fmt.Errorf("singbox: reload persisted inbounds: %w", err)
+			}
+			if len(loaded.missingRemoteURLs) > 0 && attempt < 2 {
+				c.procMu.Unlock()
+				c.inboundsMu.Unlock()
+				extra, fetchErr := c.prefetchRemoteURLs(sessionCtx, loaded.missingRemoteURLs)
+				if fetchErr != nil {
+					return fmt.Errorf("singbox: prefetch remote routing rules: %w", fetchErr)
+				}
+				if fetched == nil {
+					fetched = extra
+				} else {
+					for k, v := range extra {
+						fetched[k] = v
+					}
+				}
+				continue
+			}
+			snapshot = loaded.snapshot
+			outboundsSnapshot = loaded.outboundsSnapshot
+			resolvedRules = loaded.resolvedRules
+			dropped = loaded.dropped
+			dbTags = loaded.dbTags
+			keptPorts = loaded.keptPorts
+		} else {
+			snapshot = c.snapshotInboundsLocked()
+			outboundsSnapshot = c.snapshotOutboundsLocked()
+			resolvedRules = c.snapshotResolvedRulesLocked()
+		}
+		break
 	}
 
-	renderedBytes, err := BuildConfigWithOutbounds(c.cfg, snapshot, outboundsSnapshot)
+	renderedBytes, err := BuildConfigFull(c.cfg, snapshot, outboundsSnapshot, resolvedRules)
 	if err != nil {
 		c.procMu.Unlock()
 		c.inboundsMu.Unlock()
@@ -420,6 +452,8 @@ func (c *SingboxContainer) startProcess(sessionCtx context.Context) error {
 	if loaded != nil {
 		c.inbounds = loaded.nextInbounds
 		c.outbounds = loaded.nextOutbounds
+		c.routingRules = loaded.nextRoutingRules
+		c.remoteResolved = loaded.nextRemoteResolved
 	}
 
 	c.procMu.Unlock()
@@ -445,7 +479,7 @@ func (c *SingboxContainer) applyConfigWithOutboundsLocked(prevSnapshot, nextSnap
 		return fmt.Errorf("singbox: container is closed")
 	}
 
-	newData, err := BuildConfigWithOutbounds(c.cfg, nextSnapshot, nextOutbounds)
+	newData, err := BuildConfigFull(c.cfg, nextSnapshot, nextOutbounds, c.snapshotResolvedRulesLocked())
 	if err != nil {
 		return err
 	}
@@ -591,7 +625,7 @@ func (c *SingboxContainer) restartDeadProcessIfNeeded() {
 
 	log.Warnf("singbox: child process is not running while container is Running; restarting")
 	snapshot := c.snapshotInboundsLocked()
-	data, err := BuildConfigWithOutbounds(c.cfg, snapshot, c.snapshotOutboundsLocked())
+	data, err := BuildConfigFull(c.cfg, snapshot, c.snapshotOutboundsLocked(), c.snapshotResolvedRulesLocked())
 	if err != nil {
 		log.Warnf("singbox: reconcile restart render config failed: %v", err)
 		return

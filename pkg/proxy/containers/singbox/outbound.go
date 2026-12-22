@@ -61,7 +61,7 @@ func (c *SingboxContainer) AddOutbound(ctx context.Context, spec contracts.Outbo
 	prevOutbounds := c.snapshotOutboundsLocked()
 	nextOutbounds := append(slices.Clone(prevOutbounds), candidate)
 
-	newData, err := BuildConfigWithOutbounds(c.cfg, prevInbounds, nextOutbounds)
+	newData, err := BuildConfigFull(c.cfg, prevInbounds, nextOutbounds, c.snapshotResolvedRulesLocked())
 	if err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func (c *SingboxContainer) UpdateOutbound(ctx context.Context, spec contracts.Ou
 		nextOutbounds = append(nextOutbounds, ob)
 	}
 
-	newData, err := BuildConfigWithOutbounds(c.cfg, prevInbounds, nextOutbounds)
+	newData, err := BuildConfigFull(c.cfg, prevInbounds, nextOutbounds, c.snapshotResolvedRulesLocked())
 	if err != nil {
 		return err
 	}
@@ -193,7 +193,7 @@ func (c *SingboxContainer) RemoveOutbound(ctx context.Context, tag string) error
 		nextOutbounds = append(nextOutbounds, ob)
 	}
 
-	newData, err := BuildConfigWithOutbounds(c.cfg, prevInbounds, nextOutbounds)
+	newData, err := BuildConfigFull(c.cfg, prevInbounds, nextOutbounds, c.snapshotResolvedRulesLocked())
 	if err != nil {
 		return err
 	}

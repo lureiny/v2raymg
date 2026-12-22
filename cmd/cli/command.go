@@ -142,6 +142,63 @@ func InitPromptAndRegister() *prompt.Prompt {
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 
+	// --- Routing Rules ---
+	m.RegisterHandler(listRoutingRules, "ListRoutingRules",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("all")),
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("optional container filter: xray / mihomo / singbox / all (empty = all)"),
+			),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(addRoutingRule, "AddRoutingRule",
+		prompt.WithSuggests(routingRuleUpsertSuggests),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(updateRoutingRule, "UpdateRoutingRule",
+		prompt.WithSuggests(routingRuleUpsertSuggests),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(deleteRoutingRule, "DeleteRoutingRule",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("")),
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("container type: xray / mihomo / singbox (required)"),
+			),
+			getSuggestWithTemplate(
+				tagSuggest,
+				WihtDefault(""),
+				WihtDescription("routing rule tag (required)"),
+			),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(refreshRoutingRules, "RefreshRoutingRules",
+		prompt.WithSuggests([]prompt.Suggest{
+			getSuggestWithTemplate(targetSuggest, WihtDefault("")),
+			getSuggestWithTemplate(
+				containerSuggest,
+				WihtDefault(""),
+				WihtDescription("optional container filter: xray / mihomo / singbox / all (empty = all)"),
+			),
+			getSuggestWithTemplate(
+				tagSuggest,
+				WihtDefault(""),
+				WihtDescription("optional single routing rule tag to refresh"),
+			),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
 	// --- Container ---
 	m.RegisterHandler(listContainers, "ListContainers",
 		prompt.WithSuggests([]prompt.Suggest{
@@ -924,6 +981,217 @@ func deleteOutbound(target, container, tag string) error {
 		return fmt.Errorf("tag is required")
 	}
 	result, err := client.DeleteOutbound(getHost(), getAuthToken(), target, ct, trimmedTag)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+// ---- Routing Rules ----
+
+var routingRuleUpsertSuggests = []prompt.Suggest{
+	getSuggestWithTemplate(targetSuggest, WihtDefault("")),
+	getSuggestWithTemplate(
+		containerSuggest,
+		WihtDefault(""),
+		WihtDescription("container type: xray / mihomo / singbox (required)"),
+	),
+	getSuggestWithTemplate(
+		tagSuggest,
+		WihtDefault(""),
+		WihtDescription("routing rule tag (required)"),
+	),
+	getSuggestWithTemplate(
+		outboundTagSuggest,
+		WihtDefault(""),
+		WihtDescription("routing target: direct / block / existing named outbound tag (required)"),
+	),
+	routingPrioritySuggest,
+	getSuggestWithTemplate(
+		enabledSuggest,
+		WihtDefault(""),
+		WihtDescription("enable rule: true | false (default true)"),
+	),
+	routingInboundsSuggest,
+	routingDomainSuggest,
+	routingDomainSuffixSuggest,
+	routingDomainKeywordSuggest,
+	routingIPCIDRSuggest,
+	routingPortsSuggest,
+	routingNetworkSuggest,
+	routingRemoteURLSuggest,
+	getSuggestWithTemplate(remarkSuggest, WihtDefault(""), WihtDescription("optional routing rule remark")),
+}
+
+func buildRoutingRuleRequest(
+	target, container, tag, outboundTag string,
+	priority int,
+	enabledRaw, inbounds, domain, domainSuffix, domainKeyword, ipCIDR, ports, network, remoteURL, remark string,
+) (*client.RoutingRuleRequest, error) {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return nil, fmt.Errorf("container is required")
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return nil, fmt.Errorf("tag is required")
+	}
+	trimmedOutbound := strings.TrimSpace(outboundTag)
+	if trimmedOutbound == "" {
+		return nil, fmt.Errorf("outbound_tag is required")
+	}
+	enabled := true
+	if trimmedEnabled := strings.TrimSpace(enabledRaw); trimmedEnabled != "" {
+		parsed, err := strconv.ParseBool(trimmedEnabled)
+		if err != nil {
+			return nil, fmt.Errorf("invalid enabled value %q: must be true or false", enabledRaw)
+		}
+		enabled = parsed
+	}
+	prio := int32(priority)
+	return &client.RoutingRuleRequest{
+		Target:        strings.TrimSpace(target),
+		Container:     ct,
+		Tag:           trimmedTag,
+		Priority:      &prio,
+		Enabled:       &enabled,
+		OutboundTag:   trimmedOutbound,
+		Inbounds:      parseCSVStrings(inbounds),
+		Domain:        parseCSVStrings(domain),
+		DomainSuffix:  parseCSVStrings(domainSuffix),
+		DomainKeyword: parseCSVStrings(domainKeyword),
+		IPCIDR:        parseCSVStrings(ipCIDR),
+		Ports:         parseCSVStrings(ports),
+		Network:       strings.TrimSpace(network),
+		RemoteURL:     strings.TrimSpace(remoteURL),
+		Remark:        strings.TrimSpace(remark),
+	}, nil
+}
+
+func listRoutingRules(target, container string) error {
+	result, err := client.ListRoutingRules(getHost(), getAuthToken(), target, container)
+	if err != nil {
+		return err
+	}
+
+	var data struct {
+		Nodes map[string][]struct {
+			Tag              string   `json:"tag"`
+			Container        string   `json:"container"`
+			Priority         int32    `json:"priority"`
+			Enabled          bool     `json:"enabled"`
+			OutboundTag      string   `json:"outbound_tag"`
+			Inbounds         []string `json:"inbounds"`
+			Network          string   `json:"network"`
+			RemoteURL        string   `json:"remote_url"`
+			RemoteEntryCount int32    `json:"remote_entry_count"`
+			RemoteLastError  string   `json:"remote_last_error"`
+			Remark           string   `json:"remark"`
+		} `json:"nodes"`
+		Failed map[string]string `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(result), &data); err != nil || (data.Nodes == nil && data.Failed == nil) {
+		fmt.Println(result)
+		return nil
+	}
+
+	nodeNames := make([]string, 0, len(data.Nodes))
+	for name := range data.Nodes {
+		nodeNames = append(nodeNames, name)
+	}
+	sort.Strings(nodeNames)
+
+	for _, node := range nodeNames {
+		fmt.Printf("=== %s ===\n", node)
+		for _, r := range data.Nodes[node] {
+			line := fmt.Sprintf("  [%s] %s priority=%d enabled=%t target=%s", r.Container, r.Tag, r.Priority, r.Enabled, r.OutboundTag)
+			if len(r.Inbounds) > 0 {
+				line += fmt.Sprintf(" inbounds=%v", r.Inbounds)
+			}
+			if r.Network != "" {
+				line += fmt.Sprintf(" network=%s", r.Network)
+			}
+			if r.RemoteURL != "" {
+				line += fmt.Sprintf(" remote=%s entries=%d", r.RemoteURL, r.RemoteEntryCount)
+			}
+			if r.RemoteLastError != "" {
+				line += fmt.Sprintf(" remote_err=%q", r.RemoteLastError)
+			}
+			if r.Remark != "" {
+				line += fmt.Sprintf(" remark=%q", r.Remark)
+			}
+			fmt.Println(line)
+		}
+	}
+
+	if len(data.Failed) > 0 {
+		failedNames := make([]string, 0, len(data.Failed))
+		for name := range data.Failed {
+			failedNames = append(failedNames, name)
+		}
+		sort.Strings(failedNames)
+		fmt.Println("=== Failed Nodes ===")
+		for _, name := range failedNames {
+			fmt.Printf("  %s: %s\n", name, data.Failed[name])
+		}
+	}
+	return nil
+}
+
+func addRoutingRule(
+	target, container, tag, outboundTag string,
+	priority int,
+	enabledRaw, inbounds, domain, domainSuffix, domainKeyword, ipCIDR, ports, network, remoteURL, remark string,
+) error {
+	req, err := buildRoutingRuleRequest(target, container, tag, outboundTag, priority, enabledRaw, inbounds, domain, domainSuffix, domainKeyword, ipCIDR, ports, network, remoteURL, remark)
+	if err != nil {
+		return err
+	}
+	result, err := client.AddRoutingRule(getHost(), getAuthToken(), req)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func updateRoutingRule(
+	target, container, tag, outboundTag string,
+	priority int,
+	enabledRaw, inbounds, domain, domainSuffix, domainKeyword, ipCIDR, ports, network, remoteURL, remark string,
+) error {
+	req, err := buildRoutingRuleRequest(target, container, tag, outboundTag, priority, enabledRaw, inbounds, domain, domainSuffix, domainKeyword, ipCIDR, ports, network, remoteURL, remark)
+	if err != nil {
+		return err
+	}
+	result, err := client.UpdateRoutingRule(getHost(), getAuthToken(), req)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func deleteRoutingRule(target, container, tag string) error {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return fmt.Errorf("container is required")
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return fmt.Errorf("tag is required")
+	}
+	result, err := client.DeleteRoutingRule(getHost(), getAuthToken(), target, ct, trimmedTag)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func refreshRoutingRules(target, container, tag string) error {
+	result, err := client.RefreshRoutingRules(getHost(), getAuthToken(), target, container, tag)
 	if err != nil {
 		return err
 	}

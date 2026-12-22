@@ -546,3 +546,118 @@ func TestSanitizeChainURIError_PluginOptsAndReality(t *testing.T) {
 		})
 	}
 }
+
+type mockRoutingRuleEndNodeAccessClient struct {
+	proto.EndNodeAccessClient
+	gotAdd     *proto.RoutingRuleOpReq
+	gotUpdate  *proto.RoutingRuleOpReq
+	gotDelete  *proto.DeleteRoutingRuleReq
+	gotList    *proto.ListRoutingRulesReq
+	gotRefresh *proto.RefreshRoutingRulesReq
+	opRsp      *proto.RoutingRuleOpRsp
+	listRsp    *proto.ListRoutingRulesRsp
+	refreshRsp *proto.RefreshRoutingRulesRsp
+	err        error
+}
+
+func (m *mockRoutingRuleEndNodeAccessClient) AddRoutingRule(_ context.Context, in *proto.RoutingRuleOpReq, _ ...grpc.CallOption) (*proto.RoutingRuleOpRsp, error) {
+	m.gotAdd = in
+	return m.opRsp, m.err
+}
+func (m *mockRoutingRuleEndNodeAccessClient) UpdateRoutingRule(_ context.Context, in *proto.RoutingRuleOpReq, _ ...grpc.CallOption) (*proto.RoutingRuleOpRsp, error) {
+	m.gotUpdate = in
+	return m.opRsp, m.err
+}
+func (m *mockRoutingRuleEndNodeAccessClient) DeleteRoutingRule(_ context.Context, in *proto.DeleteRoutingRuleReq, _ ...grpc.CallOption) (*proto.RoutingRuleOpRsp, error) {
+	m.gotDelete = in
+	return m.opRsp, m.err
+}
+func (m *mockRoutingRuleEndNodeAccessClient) ListRoutingRules(_ context.Context, in *proto.ListRoutingRulesReq, _ ...grpc.CallOption) (*proto.ListRoutingRulesRsp, error) {
+	m.gotList = in
+	return m.listRsp, m.err
+}
+func (m *mockRoutingRuleEndNodeAccessClient) RefreshRoutingRules(_ context.Context, in *proto.RefreshRoutingRulesReq, _ ...grpc.CallOption) (*proto.RefreshRoutingRulesRsp, error) {
+	m.gotRefresh = in
+	return m.refreshRsp, m.err
+}
+
+func TestRoutingRuleClientRPC(t *testing.T) {
+	for _, rt := range []ReqToEndNodeType{
+		AddRoutingRuleReqType,
+		UpdateRoutingRuleReqType,
+		DeleteRoutingRuleReqType,
+		ListRoutingRulesReqType,
+		RefreshRoutingRulesReqType,
+	} {
+		if getReqAndCallbakcFunc(rt) == nil {
+			t.Fatalf("req type %v must be registered by init()", rt)
+		}
+	}
+
+	auth := NewNodeAuthInfo("tok", &proto.Node{Name: "n1"}, &proto.Node{Name: "dst"})
+	rule := &proto.RoutingRuleInfo{Tag: "r-hk", Container: "xray", Priority: 10, Enabled: true, OutboundTag: "hk-exit"}
+	mc := &mockRoutingRuleEndNodeAccessClient{
+		opRsp:      &proto.RoutingRuleOpRsp{Code: 0, Rule: rule},
+		listRsp:    &proto.ListRoutingRulesRsp{Code: 0, Rules: []*proto.RoutingRuleInfo{rule}},
+		refreshRsp: &proto.RefreshRoutingRulesRsp{Code: 0, Changed: true},
+	}
+
+	opBytes, _ := pb.Marshal(&proto.RoutingRuleOpReq{Container: "xray", Tag: "r-hk", Priority: 10, Enabled: true, OutboundTag: "hk-exit"})
+	if res, err := ReqAddRoutingRule(context.Background(), opBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqAddRoutingRule failed: %v", err)
+	} else if rsp, ok := res.(*proto.RoutingRuleOpRsp); !ok || rsp.GetRule().GetTag() != "r-hk" || mc.gotAdd.GetNodeAuthInfo() == nil {
+		t.Fatalf("unexpected AddRoutingRule response: %#v", res)
+	}
+
+	if res, err := ReqUpdateRoutingRule(context.Background(), opBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqUpdateRoutingRule failed: %v", err)
+	} else if rsp, ok := res.(*proto.RoutingRuleOpRsp); !ok || rsp.GetRule().GetTag() != "r-hk" || mc.gotUpdate.GetNodeAuthInfo() == nil {
+		t.Fatalf("unexpected UpdateRoutingRule response: %#v", res)
+	}
+
+	delBytes, _ := pb.Marshal(&proto.DeleteRoutingRuleReq{Container: "xray", Tag: "r-hk"})
+	if res, err := ReqDeleteRoutingRule(context.Background(), delBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqDeleteRoutingRule failed: %v", err)
+	} else if _, ok := res.(*proto.RoutingRuleOpRsp); !ok || mc.gotDelete.GetNodeAuthInfo() == nil {
+		t.Fatalf("unexpected DeleteRoutingRule response: %#v", res)
+	}
+
+	listBytes, _ := pb.Marshal(&proto.ListRoutingRulesReq{Container: "xray"})
+	if res, err := ReqListRoutingRules(context.Background(), listBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqListRoutingRules failed: %v", err)
+	} else if rsp, ok := res.(*proto.ListRoutingRulesRsp); !ok || len(rsp.GetRules()) != 1 || mc.gotList.GetNodeAuthInfo() == nil {
+		t.Fatalf("unexpected ListRoutingRules response: %#v", res)
+	}
+
+	refBytes, _ := pb.Marshal(&proto.RefreshRoutingRulesReq{Container: "xray", Tag: "r-hk"})
+	if res, err := ReqRefreshRoutingRules(context.Background(), refBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqRefreshRoutingRules failed: %v", err)
+	} else if rsp, ok := res.(*proto.RefreshRoutingRulesRsp); !ok || !rsp.GetChanged() || mc.gotRefresh.GetNodeAuthInfo() == nil {
+		t.Fatalf("unexpected RefreshRoutingRules response: %#v", res)
+	}
+
+	// Non-zero code formats [code=N] msg and redacts embedded credentials.
+	mcErr := &mockRoutingRuleEndNodeAccessClient{
+		opRsp:      &proto.RoutingRuleOpRsp{Code: 601, Msg: "bad rule socks5://alice:supersecret@1.2.3.4:1080"},
+		listRsp:    &proto.ListRoutingRulesRsp{Code: 604, Msg: ""},
+		refreshRsp: &proto.RefreshRoutingRulesRsp{Code: 605, Msg: "fetch failed"},
+	}
+	if _, err := ReqAddRoutingRule(context.Background(), opBytes, mcErr, auth, "tok"); err == nil ||
+		!strings.HasPrefix(err.Error(), "[code=601] ") || strings.Contains(err.Error(), "supersecret") {
+		t.Fatalf("unexpected AddRoutingRule error: %v", err)
+	}
+	if _, err := ReqListRoutingRules(context.Background(), listBytes, mcErr, auth, "tok"); err == nil ||
+		err.Error() != "[code=604] routing rule rpc failed with code 604" {
+		t.Fatalf("unexpected ListRoutingRules error: %v", err)
+	}
+	if _, err := ReqRefreshRoutingRules(context.Background(), refBytes, mcErr, auth, "tok"); err == nil ||
+		err.Error() != "[code=605] fetch failed" {
+		t.Fatalf("unexpected RefreshRoutingRules error: %v", err)
+	}
+
+	// Transport error propagates.
+	mcNet := &mockRoutingRuleEndNodeAccessClient{err: context.DeadlineExceeded}
+	if _, err := ReqUpdateRoutingRule(context.Background(), opBytes, mcNet, auth, "tok"); err != context.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+}

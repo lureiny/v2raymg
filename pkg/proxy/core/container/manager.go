@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
@@ -1171,4 +1172,54 @@ func (m *ContainerMgr) TypeStrings() []string {
 		out = append(out, string(k))
 	}
 	return out
+}
+
+// StartRoutingRefreshLoop starts a background goroutine that periodically
+// refreshes remote routing rules on all loaded containers implementing
+// RoutingRuleManager. Defaults interval to 24h when <= 0 and exits cleanly
+// when ctx is canceled.
+func (m *ContainerMgr) StartRoutingRefreshLoop(ctx context.Context, interval time.Duration) {
+	if m == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if interval <= 0 {
+		interval = 24 * time.Hour
+	}
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				m.refreshRemoteRoutingOnce(ctx)
+			}
+		}
+	}()
+}
+
+func (m *ContainerMgr) refreshRemoteRoutingOnce(ctx context.Context) {
+	types := m.snapshotTypes()
+	for _, ct := range types {
+		if ctx.Err() != nil {
+			return
+		}
+		_ = m.WithContainer(ct, func(c Container) error {
+			rm, ok := c.(RoutingRuleManager)
+			if !ok {
+				return nil
+			}
+			changed, err := rm.RefreshRemoteRoutingRules(ctx, "")
+			if err != nil {
+				log.Warn("remote routing rule refresh failed", "container", string(ct), "err", err)
+			} else if changed {
+				log.Info("remote routing rules refreshed", "container", string(ct))
+			}
+			return nil
+		})
+	}
 }

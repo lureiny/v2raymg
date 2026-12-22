@@ -98,6 +98,12 @@ func init() {
 	registerReqToEndNodeFunc(UpdateOutboundReqType, ReqUpdateOutbound)
 	registerReqToEndNodeFunc(DeleteOutboundReqType, ReqDeleteOutbound)
 	registerReqToEndNodeFunc(ListOutboundsReqType, ReqListOutbounds)
+	// routing rule
+	registerReqToEndNodeFunc(AddRoutingRuleReqType, ReqAddRoutingRule)
+	registerReqToEndNodeFunc(UpdateRoutingRuleReqType, ReqUpdateRoutingRule)
+	registerReqToEndNodeFunc(DeleteRoutingRuleReqType, ReqDeleteRoutingRule)
+	registerReqToEndNodeFunc(ListRoutingRulesReqType, ReqListRoutingRules)
+	registerReqToEndNodeFunc(RefreshRoutingRulesReqType, ReqRefreshRoutingRules)
 }
 
 func registerReqToEndNodeFunc(reqType ReqToEndNodeType, f ReqToEndNodeFunc) {
@@ -875,6 +881,99 @@ func ReqListOutbounds(ctx context.Context, reqData []byte, endNodeAccessClient p
 	}
 	if rsp.GetCode() != 0 {
 		return nil, formatOutboundRPCErr(rsp.GetCode(), rsp.GetMsg(), "")
+	}
+	return rsp, nil
+}
+
+func formatRoutingRuleRPCErr(code int32, msg string) error {
+	clean := SanitizeChainURIError(msg, "")
+	if clean == "" {
+		clean = fmt.Sprintf("routing rule rpc failed with code %d", code)
+	}
+	return fmt.Errorf("[code=%d] %s", code, clean)
+}
+
+// ReqAddRoutingRule invokes AddRoutingRule on a target node and returns the typed response.
+func ReqAddRoutingRule(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.RoutingRuleOpReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to RoutingRuleOpReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.AddRoutingRule(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatRoutingRuleRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+// ReqUpdateRoutingRule invokes UpdateRoutingRule on a target node and returns the typed response.
+func ReqUpdateRoutingRule(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.RoutingRuleOpReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to RoutingRuleOpReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.UpdateRoutingRule(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatRoutingRuleRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+// ReqDeleteRoutingRule invokes DeleteRoutingRule on a target node and returns the typed response.
+func ReqDeleteRoutingRule(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.DeleteRoutingRuleReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to DeleteRoutingRuleReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.DeleteRoutingRule(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatRoutingRuleRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+// ReqListRoutingRules invokes ListRoutingRules on a target node and returns the typed response.
+func ReqListRoutingRules(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.ListRoutingRulesReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to ListRoutingRulesReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.ListRoutingRules(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatRoutingRuleRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+// ReqRefreshRoutingRules invokes RefreshRoutingRules on a target node and returns the typed response.
+func ReqRefreshRoutingRules(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.RefreshRoutingRulesReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to RefreshRoutingRulesReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.RefreshRoutingRules(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatRoutingRuleRPCErr(rsp.GetCode(), rsp.GetMsg())
 	}
 	return rsp, nil
 }

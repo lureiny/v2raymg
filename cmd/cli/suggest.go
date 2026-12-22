@@ -405,6 +405,60 @@ var (
 		Description: "optional container config override as compact JSON object (only when enabled=true)",
 		Default:     "",
 	}
+
+	routingPrioritySuggest = prompt.Suggest{
+		Text:        "priority",
+		Description: "rule evaluation priority (lower runs first, default 100)",
+		Default:     int(100),
+	}
+
+	routingInboundsSuggest = prompt.Suggest{
+		Text:        "inbounds",
+		Description: "optional comma-separated direct inbound tags this rule applies to",
+		Default:     "",
+	}
+
+	routingDomainSuggest = prompt.Suggest{
+		Text:        "domain",
+		Description: "optional comma-separated exact domains",
+		Default:     "",
+	}
+
+	routingDomainSuffixSuggest = prompt.Suggest{
+		Text:        "domain_suffix",
+		Description: "optional comma-separated domain suffixes",
+		Default:     "",
+	}
+
+	routingDomainKeywordSuggest = prompt.Suggest{
+		Text:        "domain_keyword",
+		Description: "optional comma-separated domain keywords",
+		Default:     "",
+	}
+
+	routingIPCIDRSuggest = prompt.Suggest{
+		Text:        "ip_cidr",
+		Description: "optional comma-separated IP or CIDR entries",
+		Default:     "",
+	}
+
+	routingPortsSuggest = prompt.Suggest{
+		Text:        "ports",
+		Description: "optional comma-separated destination ports or ranges (e.g. 443,8000-8080)",
+		Default:     "",
+	}
+
+	routingNetworkSuggest = prompt.Suggest{
+		Text:        "network",
+		Description: "optional network filter: tcp | udp (empty = both)",
+		Default:     "",
+	}
+
+	routingRemoteURLSuggest = prompt.Suggest{
+		Text:        "remote_url",
+		Description: "optional http/https URL to plain-text or Clash/YAML rule list",
+		Default:     "",
+	}
 )
 
 type SetSuggestOption func(*prompt.Suggest)
@@ -505,9 +559,12 @@ func isInputEnabledFlag(lastFlag, suggestPrefix string) bool {
 }
 
 func isInputInboundName(lastFlag, suggestPrefix, handlerName string) bool {
-	if lastFlag == suggestPrefix+tagSuggest.Text &&
-		(handlerName == "AddOutbound" || handlerName == "UpdateOutbound" || handlerName == "DeleteOutbound") {
-		return false
+	if lastFlag == suggestPrefix+tagSuggest.Text {
+		switch handlerName {
+		case "AddOutbound", "UpdateOutbound", "DeleteOutbound",
+			"AddRoutingRule", "UpdateRoutingRule", "DeleteRoutingRule", "RefreshRoutingRules":
+			return false
+		}
 	}
 	return lastFlag == suggestPrefix+tagSuggest.Text ||
 		lastFlag == suggestPrefix+srcTagSuggest.Text ||

@@ -43,4 +43,9 @@ const (
 	UpdateOutboundReqType
 	DeleteOutboundReqType
 	ListOutboundsReqType
+	AddRoutingRuleReqType
+	UpdateRoutingRuleReqType
+	DeleteRoutingRuleReqType
+	ListRoutingRulesReqType
+	RefreshRoutingRulesReqType
 )

@@ -124,3 +124,52 @@ func TestRoutingCLIClient_ValidationAndErrorHandling(t *testing.T) {
 	assert.True(t, strings.HasPrefix(chainOutboundTag("abc"), "__chain_out__:"))
 	assert.True(t, strings.HasPrefix(chainRuleTag("abc"), "__chain_rule__:"))
 }
+
+func TestRoutingCLIClient_ReplaceRules(t *testing.T) {
+	var calls []recordedCLICall
+	runner := func(ctx context.Context, binaryPath string, args []string, stdin []byte) ([]byte, error) {
+		calls = append(calls, recordedCLICall{
+			binary: binaryPath,
+			args:   append([]string(nil), args...),
+			stdin:  append([]byte(nil), stdin...),
+		})
+		return []byte("ok"), nil
+	}
+
+	cli := newRoutingCLIClient("/usr/bin/xray", "127.0.0.1:62789", runner)
+	ctx := context.Background()
+
+	rules := []map[string]any{
+		{"type": "field", "ruleTag": "__api__", "inboundTag": []string{"api"}, "outboundTag": "api"},
+		{"type": "field", "ruleTag": "__route__:r1", "domain": []string{"domain:example.com"}, "outboundTag": "direct"},
+	}
+	require.NoError(t, cli.ReplaceRules(ctx, rules))
+	require.NoError(t, cli.ReplaceRules(ctx, nil))
+
+	require.Len(t, calls, 2)
+	assert.Equal(t, []string{"api", "adrules", "--server=127.0.0.1:62789", "stdin:"}, calls[0].args)
+	assert.NotContains(t, calls[0].args, "-append")
+	var payload struct {
+		Routing struct {
+			Rules []map[string]any `json:"rules"`
+		} `json:"routing"`
+	}
+	require.NoError(t, json.Unmarshal(calls[0].stdin, &payload))
+	require.Len(t, payload.Routing.Rules, 2)
+	assert.Equal(t, "__api__", payload.Routing.Rules[0]["ruleTag"])
+	assert.Equal(t, "__route__:r1", payload.Routing.Rules[1]["ruleTag"])
+
+	assert.Equal(t, []string{"api", "adrules", "--server=127.0.0.1:62789", "stdin:"}, calls[1].args)
+	assert.Equal(t, `{"routing":{"rules":[]}}`, string(calls[1].stdin))
+
+	failCLI := newRoutingCLIClient("/usr/bin/xray", "127.0.0.1:62789", func(ctx context.Context, binaryPath string, args []string, stdin []byte) ([]byte, error) {
+		return []byte("boom replace"), errors.New("exit status 2")
+	})
+	err := failCLI.ReplaceRules(ctx, rules)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "adrules (replace)")
+	assert.Contains(t, err.Error(), "boom replace")
+
+	noBinCLI := newRoutingCLIClient("", "127.0.0.1:62789", runner)
+	assert.Error(t, noBinCLI.ReplaceRules(ctx, rules))
+}

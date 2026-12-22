@@ -3,7 +3,9 @@ package container
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
@@ -41,16 +43,18 @@ func newMockMgrContainerWithErrors(kind ContainerType, startErr, stopErr, restor
 	return c
 }
 
-func (c *mockMgrContainer) Init(config any) error                                               { return nil }
-func (c *mockMgrContainer) Reload() error                                                       { return nil }
-func (c *mockMgrContainer) Version() string                                                     { return "mock" }
-func (c *mockMgrContainer) ConfigFile() string                                                  { return "" }
-func (c *mockMgrContainer) Update(_ context.Context, _ UpdateRequest) (*UpdateResult, error)   { return nil, ErrNotSupported }
-func (c *mockMgrContainer) RemoveInboundConfig(_ string) error                                  { return nil }
-func (c *mockMgrContainer) GetInboundConfig(_ string) (Inbound, error)                         { return nil, nil }
-func (c *mockMgrContainer) ListInboundConfigs() []Inbound                                       { return nil }
-func (c *mockMgrContainer) FastAddInbound(_ string, _ map[string]any) error                    { return nil }
-func (c *mockMgrContainer) UserEventChannel() <-chan usermanager.UserEvent                      { return nil }
+func (c *mockMgrContainer) Init(config any) error { return nil }
+func (c *mockMgrContainer) Reload() error         { return nil }
+func (c *mockMgrContainer) Version() string       { return "mock" }
+func (c *mockMgrContainer) ConfigFile() string    { return "" }
+func (c *mockMgrContainer) Update(_ context.Context, _ UpdateRequest) (*UpdateResult, error) {
+	return nil, ErrNotSupported
+}
+func (c *mockMgrContainer) RemoveInboundConfig(_ string) error              { return nil }
+func (c *mockMgrContainer) GetInboundConfig(_ string) (Inbound, error)      { return nil, nil }
+func (c *mockMgrContainer) ListInboundConfigs() []Inbound                   { return nil }
+func (c *mockMgrContainer) FastAddInbound(_ string, _ map[string]any) error { return nil }
+func (c *mockMgrContainer) UserEventChannel() <-chan usermanager.UserEvent  { return nil }
 func (c *mockMgrContainer) GetUserSubscriptions(_ contracts.SubscriptionRequest) ([]contracts.SubscriptionSpec, error) {
 	return nil, nil
 }
@@ -290,5 +294,82 @@ func TestContainerMgr_RestoreAll_errorAccumulated(t *testing.T) {
 	}
 	if !errors.Is(err, restoreErr) {
 		t.Errorf("expected wrapped restoreErr, got: %v", err)
+	}
+}
+
+type mockRoutingContainer struct {
+	*mockMgrContainer
+	calls   atomic.Int32
+	results []struct {
+		changed bool
+		err     error
+	}
+	hitCh chan struct{}
+}
+
+func (c *mockRoutingContainer) AddRoutingRule(_ context.Context, spec contracts.RoutingRuleSpec) (contracts.RoutingRuleSpec, error) {
+	return spec, nil
+}
+func (c *mockRoutingContainer) UpdateRoutingRule(_ context.Context, spec contracts.RoutingRuleSpec) (contracts.RoutingRuleSpec, error) {
+	return spec, nil
+}
+func (c *mockRoutingContainer) RemoveRoutingRule(_ context.Context, _ string) error { return nil }
+func (c *mockRoutingContainer) GetRoutingRule(_ string) (contracts.RoutingRuleSpec, bool) {
+	return contracts.RoutingRuleSpec{}, false
+}
+func (c *mockRoutingContainer) ListRoutingRules() []contracts.RoutingRuleSpec { return nil }
+func (c *mockRoutingContainer) RefreshRemoteRoutingRules(_ context.Context, tag string) (bool, error) {
+	if tag != "" {
+		return false, errors.New("expected empty tag from refresh loop")
+	}
+	idx := int(c.calls.Add(1)) - 1
+	select {
+	case c.hitCh <- struct{}{}:
+	default:
+	}
+	if idx < len(c.results) {
+		return c.results[idx].changed, c.results[idx].err
+	}
+	return false, nil
+}
+
+func TestContainerMgr_StartRoutingRefreshLoop(t *testing.T) {
+	const kind ContainerType = "mgr-test-routing-refresh"
+	rc := &mockRoutingContainer{
+		mockMgrContainer: newMockMgrContainer(kind),
+		hitCh:            make(chan struct{}, 8),
+		results: []struct {
+			changed bool
+			err     error
+		}{
+			{changed: true, err: nil},
+			{changed: false, err: nil},
+			{changed: false, err: errors.New("transient fetch error")},
+		},
+	}
+	plain := newMockMgrContainer("mgr-test-routing-plain")
+
+	mgr := NewContainerMgr(nil, BuildOptions{})
+	mgr.SetForTest(kind, rc)
+	mgr.SetForTest("mgr-test-routing-plain", plain)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	mgr.StartRoutingRefreshLoop(ctx, 15*time.Millisecond)
+
+	for i := 0; i < 3; i++ {
+		select {
+		case <-rc.hitCh:
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for refresh tick %d", i+1)
+		}
+	}
+	cancel()
+
+	// Ensure goroutine stops firing after cancel.
+	time.Sleep(40 * time.Millisecond)
+	afterCancel := rc.calls.Load()
+	time.Sleep(60 * time.Millisecond)
+	if rc.calls.Load() != afterCancel {
+		t.Fatalf("refresh loop kept running after cancel: before=%d after=%d", afterCancel, rc.calls.Load())
 	}
 }

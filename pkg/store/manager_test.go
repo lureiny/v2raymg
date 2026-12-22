@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/lureiny/v2raymg/pkg/http/auth"
@@ -120,6 +121,36 @@ func TestStoreManager_OutboundStore(t *testing.T) {
 	mgr := openTempManager(t)
 	if mgr.OutboundStore() == nil {
 		t.Fatal("OutboundStore() returned nil")
+	}
+}
+
+func TestStoreManager_RoutingRuleStoreAndCacheDir(t *testing.T) {
+	dir := t.TempDir()
+	dsn := filepath.Join(dir, "test.db")
+	mgr, err := store.NewStoreManager(dsn, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager: %v", err)
+	}
+	defer mgr.Close()
+
+	if mgr.RoutingRuleStore() == nil {
+		t.Fatal("RoutingRuleStore() returned nil")
+	}
+	wantCacheDir := filepath.Join(dir, "routing_cache")
+	if got := mgr.RoutingCacheDir(); got != wantCacheDir {
+		t.Fatalf("RoutingCacheDir() = %q, want %q", got, wantCacheDir)
+	}
+
+	memMgr, err := store.NewStoreManager(":memory:", migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager(:memory:): %v", err)
+	}
+	defer memMgr.Close()
+	if memMgr.RoutingRuleStore() == nil {
+		t.Fatal("memMgr.RoutingRuleStore() returned nil")
+	}
+	if got := memMgr.RoutingCacheDir(); got != "" {
+		t.Fatalf("memMgr.RoutingCacheDir() = %q, want empty", got)
 	}
 }
 

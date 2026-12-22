@@ -877,6 +877,220 @@ func DeleteOutbound(host, token, target, container, tag string) (string, error) 
 	return result, err
 }
 
+// RoutingRuleRequest holds parameters for AddRoutingRule and UpdateRoutingRule calls.
+type RoutingRuleRequest struct {
+	Target        string
+	Container     string
+	Tag           string
+	Priority      *int32
+	Enabled       *bool
+	OutboundTag   string
+	Inbounds      []string
+	Domain        []string
+	DomainSuffix  []string
+	DomainKeyword []string
+	IPCIDR        []string
+	Ports         []string
+	Network       string
+	RemoteURL     string
+	Remark        string
+}
+
+func validateRoutingRuleRequest(req *RoutingRuleRequest) (container, tag, outboundTag string, err error) {
+	if req == nil {
+		return "", "", "", fmt.Errorf("routing rule request is required")
+	}
+	container = strings.TrimSpace(req.Container)
+	if container == "" {
+		return "", "", "", fmt.Errorf("container is required")
+	}
+	tag = strings.TrimSpace(req.Tag)
+	if tag == "" {
+		return "", "", "", fmt.Errorf("tag is required")
+	}
+	outboundTag = strings.TrimSpace(req.OutboundTag)
+	if outboundTag == "" {
+		return "", "", "", fmt.Errorf("outbound_tag is required")
+	}
+	return container, tag, outboundTag, nil
+}
+
+func buildRoutingRuleBody(req *RoutingRuleRequest, container, tag, outboundTag string, includeTag bool) map[string]interface{} {
+	body := map[string]interface{}{
+		"container":    container,
+		"outbound_tag": outboundTag,
+	}
+	if includeTag {
+		body["tag"] = tag
+	}
+	if target := strings.TrimSpace(req.Target); target != "" {
+		body["target"] = target
+	}
+	if req.Priority != nil {
+		body["priority"] = *req.Priority
+	}
+	if req.Enabled != nil {
+		body["enabled"] = *req.Enabled
+	}
+	if len(req.Inbounds) > 0 {
+		body["inbounds"] = req.Inbounds
+	}
+	if len(req.Domain) > 0 {
+		body["domain"] = req.Domain
+	}
+	if len(req.DomainSuffix) > 0 {
+		body["domain_suffix"] = req.DomainSuffix
+	}
+	if len(req.DomainKeyword) > 0 {
+		body["domain_keyword"] = req.DomainKeyword
+	}
+	if len(req.IPCIDR) > 0 {
+		body["ip_cidr"] = req.IPCIDR
+	}
+	if len(req.Ports) > 0 {
+		body["ports"] = req.Ports
+	}
+	if network := strings.TrimSpace(req.Network); network != "" {
+		body["network"] = network
+	}
+	if remoteURL := strings.TrimSpace(req.RemoteURL); remoteURL != "" {
+		body["remote_url"] = remoteURL
+	}
+	if remark := strings.TrimSpace(req.Remark); remark != "" {
+		body["remark"] = remark
+	}
+	return body
+}
+
+// ListRoutingRules calls GET /api/routing/rules and returns the raw JSON response.
+func ListRoutingRules(host, token, target, container string) (string, error) {
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	target = strings.TrimSpace(target)
+	if target == "" {
+		target = "all"
+	}
+	params := map[string]interface{}{
+		"target": target,
+	}
+	if ct := strings.TrimSpace(container); ct != "" {
+		params["container"] = ct
+	}
+	reqUrl := fmt.Sprintf("%s/%s", host, common.RoutingRules)
+	err := DoGetRequest(reqUrl, token, params, getCallBackFunc(cb))
+	return result, err
+}
+
+// AddRoutingRule calls POST /api/routing/rules to create a server-side routing rule.
+func AddRoutingRule(host, token string, req *RoutingRuleRequest) (string, error) {
+	container, tag, outboundTag, err := validateRoutingRuleRequest(req)
+	if err != nil {
+		return "", err
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s", host, common.RoutingRules)
+	body := buildRoutingRuleBody(req, container, tag, outboundTag, true)
+	err = DoPostRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// UpdateRoutingRule calls PUT /api/routing/rules/:tag to update a server-side routing rule.
+func UpdateRoutingRule(host, token string, req *RoutingRuleRequest) (string, error) {
+	container, tag, outboundTag, err := validateRoutingRuleRequest(req)
+	if err != nil {
+		return "", err
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s/%s", host, common.RoutingRules, url.PathEscape(tag))
+	body := buildRoutingRuleBody(req, container, tag, outboundTag, false)
+	err = DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// DeleteRoutingRule calls DELETE /api/routing/rules/:tag to delete a server-side routing rule.
+func DeleteRoutingRule(host, token, target, container, tag string) (string, error) {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return "", fmt.Errorf("container is required")
+	}
+	trimmedTag := strings.TrimSpace(tag)
+	if trimmedTag == "" {
+		return "", fmt.Errorf("tag is required")
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s/%s", host, common.RoutingRules, url.PathEscape(trimmedTag))
+	body := map[string]interface{}{
+		"container": ct,
+	}
+	if trimmedTarget := strings.TrimSpace(target); trimmedTarget != "" {
+		body["target"] = trimmedTarget
+	}
+	err := DoDeleteRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// RefreshRoutingRules calls POST /api/routing/rules/refresh to manually refresh remote rule lists.
+func RefreshRoutingRules(host, token, target, container, tag string) (string, error) {
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+
+	reqUrl := fmt.Sprintf("%s/%s", host, common.RefreshRoutingRules)
+	body := map[string]interface{}{}
+	if trimmedTarget := strings.TrimSpace(target); trimmedTarget != "" {
+		body["target"] = trimmedTarget
+	}
+	if ct := strings.TrimSpace(container); ct != "" {
+		body["container"] = ct
+	}
+	if trimmedTag := strings.TrimSpace(tag); trimmedTag != "" {
+		body["tag"] = trimmedTag
+	}
+	err := DoPostRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
 // RotateInboundPort resets the forward port for a specific container+inbound (JWT auth via AuthMiddleware).
 // target is optional: empty = local node; non-empty = target node name.
 // username is optional: empty = token's own user; non-empty = target user (admin only).

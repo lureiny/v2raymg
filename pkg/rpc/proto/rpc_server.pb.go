@@ -6291,6 +6291,710 @@ func (x *ListOutboundsRsp) GetOutbounds() []*OutboundInfo {
 	return nil
 }
 
+type RoutingRuleInfo struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Tag              string                 `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
+	Container        string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	Priority         int32                  `protobuf:"varint,3,opt,name=priority,proto3" json:"priority,omitempty"`
+	Enabled          bool                   `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	OutboundTag      string                 `protobuf:"bytes,5,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
+	Inbounds         []string               `protobuf:"bytes,6,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
+	Domain           []string               `protobuf:"bytes,7,rep,name=domain,proto3" json:"domain,omitempty"`
+	DomainSuffix     []string               `protobuf:"bytes,8,rep,name=domain_suffix,json=domainSuffix,proto3" json:"domain_suffix,omitempty"`
+	DomainKeyword    []string               `protobuf:"bytes,9,rep,name=domain_keyword,json=domainKeyword,proto3" json:"domain_keyword,omitempty"`
+	IpCidr           []string               `protobuf:"bytes,10,rep,name=ip_cidr,json=ipCidr,proto3" json:"ip_cidr,omitempty"`
+	Ports            []string               `protobuf:"bytes,11,rep,name=ports,proto3" json:"ports,omitempty"`
+	Network          string                 `protobuf:"bytes,12,opt,name=network,proto3" json:"network,omitempty"`
+	RemoteUrl        string                 `protobuf:"bytes,13,opt,name=remote_url,json=remoteUrl,proto3" json:"remote_url,omitempty"`
+	Remark           string                 `protobuf:"bytes,14,opt,name=remark,proto3" json:"remark,omitempty"`
+	RemoteHash       string                 `protobuf:"bytes,15,opt,name=remote_hash,json=remoteHash,proto3" json:"remote_hash,omitempty"`
+	RemoteUpdatedAt  int64                  `protobuf:"varint,16,opt,name=remote_updated_at,json=remoteUpdatedAt,proto3" json:"remote_updated_at,omitempty"`
+	RemoteEntryCount int32                  `protobuf:"varint,17,opt,name=remote_entry_count,json=remoteEntryCount,proto3" json:"remote_entry_count,omitempty"`
+	RemoteLastError  string                 `protobuf:"bytes,18,opt,name=remote_last_error,json=remoteLastError,proto3" json:"remote_last_error,omitempty"`
+	CreatedAt        int64                  `protobuf:"varint,19,opt,name=created_at,json=createdAt,proto3" json:"created_at,omitempty"`
+	UpdatedAt        int64                  `protobuf:"varint,20,opt,name=updated_at,json=updatedAt,proto3" json:"updated_at,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *RoutingRuleInfo) Reset() {
+	*x = RoutingRuleInfo{}
+	mi := &file_rpc_server_proto_msgTypes[91]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingRuleInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingRuleInfo) ProtoMessage() {}
+
+func (x *RoutingRuleInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[91]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingRuleInfo.ProtoReflect.Descriptor instead.
+func (*RoutingRuleInfo) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{91}
+}
+
+func (x *RoutingRuleInfo) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *RoutingRuleInfo) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *RoutingRuleInfo) GetOutboundTag() string {
+	if x != nil {
+		return x.OutboundTag
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetInbounds() []string {
+	if x != nil {
+		return x.Inbounds
+	}
+	return nil
+}
+
+func (x *RoutingRuleInfo) GetDomain() []string {
+	if x != nil {
+		return x.Domain
+	}
+	return nil
+}
+
+func (x *RoutingRuleInfo) GetDomainSuffix() []string {
+	if x != nil {
+		return x.DomainSuffix
+	}
+	return nil
+}
+
+func (x *RoutingRuleInfo) GetDomainKeyword() []string {
+	if x != nil {
+		return x.DomainKeyword
+	}
+	return nil
+}
+
+func (x *RoutingRuleInfo) GetIpCidr() []string {
+	if x != nil {
+		return x.IpCidr
+	}
+	return nil
+}
+
+func (x *RoutingRuleInfo) GetPorts() []string {
+	if x != nil {
+		return x.Ports
+	}
+	return nil
+}
+
+func (x *RoutingRuleInfo) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetRemoteUrl() string {
+	if x != nil {
+		return x.RemoteUrl
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetRemoteHash() string {
+	if x != nil {
+		return x.RemoteHash
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetRemoteUpdatedAt() int64 {
+	if x != nil {
+		return x.RemoteUpdatedAt
+	}
+	return 0
+}
+
+func (x *RoutingRuleInfo) GetRemoteEntryCount() int32 {
+	if x != nil {
+		return x.RemoteEntryCount
+	}
+	return 0
+}
+
+func (x *RoutingRuleInfo) GetRemoteLastError() string {
+	if x != nil {
+		return x.RemoteLastError
+	}
+	return ""
+}
+
+func (x *RoutingRuleInfo) GetCreatedAt() int64 {
+	if x != nil {
+		return x.CreatedAt
+	}
+	return 0
+}
+
+func (x *RoutingRuleInfo) GetUpdatedAt() int64 {
+	if x != nil {
+		return x.UpdatedAt
+	}
+	return 0
+}
+
+type RoutingRuleOpReq struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	Tag           string                 `protobuf:"bytes,3,opt,name=tag,proto3" json:"tag,omitempty"`
+	Priority      int32                  `protobuf:"varint,4,opt,name=priority,proto3" json:"priority,omitempty"`
+	Enabled       bool                   `protobuf:"varint,5,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	OutboundTag   string                 `protobuf:"bytes,6,opt,name=outbound_tag,json=outboundTag,proto3" json:"outbound_tag,omitempty"`
+	Inbounds      []string               `protobuf:"bytes,7,rep,name=inbounds,proto3" json:"inbounds,omitempty"`
+	Domain        []string               `protobuf:"bytes,8,rep,name=domain,proto3" json:"domain,omitempty"`
+	DomainSuffix  []string               `protobuf:"bytes,9,rep,name=domain_suffix,json=domainSuffix,proto3" json:"domain_suffix,omitempty"`
+	DomainKeyword []string               `protobuf:"bytes,10,rep,name=domain_keyword,json=domainKeyword,proto3" json:"domain_keyword,omitempty"`
+	IpCidr        []string               `protobuf:"bytes,11,rep,name=ip_cidr,json=ipCidr,proto3" json:"ip_cidr,omitempty"`
+	Ports         []string               `protobuf:"bytes,12,rep,name=ports,proto3" json:"ports,omitempty"`
+	Network       string                 `protobuf:"bytes,13,opt,name=network,proto3" json:"network,omitempty"`
+	RemoteUrl     string                 `protobuf:"bytes,14,opt,name=remote_url,json=remoteUrl,proto3" json:"remote_url,omitempty"`
+	Remark        string                 `protobuf:"bytes,15,opt,name=remark,proto3" json:"remark,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutingRuleOpReq) Reset() {
+	*x = RoutingRuleOpReq{}
+	mi := &file_rpc_server_proto_msgTypes[92]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingRuleOpReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingRuleOpReq) ProtoMessage() {}
+
+func (x *RoutingRuleOpReq) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[92]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingRuleOpReq.ProtoReflect.Descriptor instead.
+func (*RoutingRuleOpReq) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{92}
+}
+
+func (x *RoutingRuleOpReq) GetNodeAuthInfo() *NodeAuthInfo {
+	if x != nil {
+		return x.NodeAuthInfo
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *RoutingRuleOpReq) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *RoutingRuleOpReq) GetPriority() int32 {
+	if x != nil {
+		return x.Priority
+	}
+	return 0
+}
+
+func (x *RoutingRuleOpReq) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+func (x *RoutingRuleOpReq) GetOutboundTag() string {
+	if x != nil {
+		return x.OutboundTag
+	}
+	return ""
+}
+
+func (x *RoutingRuleOpReq) GetInbounds() []string {
+	if x != nil {
+		return x.Inbounds
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetDomain() []string {
+	if x != nil {
+		return x.Domain
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetDomainSuffix() []string {
+	if x != nil {
+		return x.DomainSuffix
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetDomainKeyword() []string {
+	if x != nil {
+		return x.DomainKeyword
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetIpCidr() []string {
+	if x != nil {
+		return x.IpCidr
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetPorts() []string {
+	if x != nil {
+		return x.Ports
+	}
+	return nil
+}
+
+func (x *RoutingRuleOpReq) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
+func (x *RoutingRuleOpReq) GetRemoteUrl() string {
+	if x != nil {
+		return x.RemoteUrl
+	}
+	return ""
+}
+
+func (x *RoutingRuleOpReq) GetRemark() string {
+	if x != nil {
+		return x.Remark
+	}
+	return ""
+}
+
+type RoutingRuleOpRsp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	Rule          *RoutingRuleInfo       `protobuf:"bytes,3,opt,name=rule,proto3" json:"rule,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RoutingRuleOpRsp) Reset() {
+	*x = RoutingRuleOpRsp{}
+	mi := &file_rpc_server_proto_msgTypes[93]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RoutingRuleOpRsp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RoutingRuleOpRsp) ProtoMessage() {}
+
+func (x *RoutingRuleOpRsp) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[93]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RoutingRuleOpRsp.ProtoReflect.Descriptor instead.
+func (*RoutingRuleOpRsp) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{93}
+}
+
+func (x *RoutingRuleOpRsp) GetCode() int32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *RoutingRuleOpRsp) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
+}
+
+func (x *RoutingRuleOpRsp) GetRule() *RoutingRuleInfo {
+	if x != nil {
+		return x.Rule
+	}
+	return nil
+}
+
+type DeleteRoutingRuleReq struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	Tag           string                 `protobuf:"bytes,3,opt,name=tag,proto3" json:"tag,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteRoutingRuleReq) Reset() {
+	*x = DeleteRoutingRuleReq{}
+	mi := &file_rpc_server_proto_msgTypes[94]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteRoutingRuleReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteRoutingRuleReq) ProtoMessage() {}
+
+func (x *DeleteRoutingRuleReq) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[94]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteRoutingRuleReq.ProtoReflect.Descriptor instead.
+func (*DeleteRoutingRuleReq) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{94}
+}
+
+func (x *DeleteRoutingRuleReq) GetNodeAuthInfo() *NodeAuthInfo {
+	if x != nil {
+		return x.NodeAuthInfo
+	}
+	return nil
+}
+
+func (x *DeleteRoutingRuleReq) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *DeleteRoutingRuleReq) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+type ListRoutingRulesReq struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRoutingRulesReq) Reset() {
+	*x = ListRoutingRulesReq{}
+	mi := &file_rpc_server_proto_msgTypes[95]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRoutingRulesReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRoutingRulesReq) ProtoMessage() {}
+
+func (x *ListRoutingRulesReq) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[95]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRoutingRulesReq.ProtoReflect.Descriptor instead.
+func (*ListRoutingRulesReq) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{95}
+}
+
+func (x *ListRoutingRulesReq) GetNodeAuthInfo() *NodeAuthInfo {
+	if x != nil {
+		return x.NodeAuthInfo
+	}
+	return nil
+}
+
+func (x *ListRoutingRulesReq) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+type ListRoutingRulesRsp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	Rules         []*RoutingRuleInfo     `protobuf:"bytes,3,rep,name=rules,proto3" json:"rules,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRoutingRulesRsp) Reset() {
+	*x = ListRoutingRulesRsp{}
+	mi := &file_rpc_server_proto_msgTypes[96]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRoutingRulesRsp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRoutingRulesRsp) ProtoMessage() {}
+
+func (x *ListRoutingRulesRsp) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[96]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRoutingRulesRsp.ProtoReflect.Descriptor instead.
+func (*ListRoutingRulesRsp) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{96}
+}
+
+func (x *ListRoutingRulesRsp) GetCode() int32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *ListRoutingRulesRsp) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
+}
+
+func (x *ListRoutingRulesRsp) GetRules() []*RoutingRuleInfo {
+	if x != nil {
+		return x.Rules
+	}
+	return nil
+}
+
+type RefreshRoutingRulesReq struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	NodeAuthInfo  *NodeAuthInfo          `protobuf:"bytes,1,opt,name=node_auth_info,json=nodeAuthInfo,proto3" json:"node_auth_info,omitempty"`
+	Container     string                 `protobuf:"bytes,2,opt,name=container,proto3" json:"container,omitempty"`
+	Tag           string                 `protobuf:"bytes,3,opt,name=tag,proto3" json:"tag,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshRoutingRulesReq) Reset() {
+	*x = RefreshRoutingRulesReq{}
+	mi := &file_rpc_server_proto_msgTypes[97]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshRoutingRulesReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshRoutingRulesReq) ProtoMessage() {}
+
+func (x *RefreshRoutingRulesReq) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[97]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshRoutingRulesReq.ProtoReflect.Descriptor instead.
+func (*RefreshRoutingRulesReq) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{97}
+}
+
+func (x *RefreshRoutingRulesReq) GetNodeAuthInfo() *NodeAuthInfo {
+	if x != nil {
+		return x.NodeAuthInfo
+	}
+	return nil
+}
+
+func (x *RefreshRoutingRulesReq) GetContainer() string {
+	if x != nil {
+		return x.Container
+	}
+	return ""
+}
+
+func (x *RefreshRoutingRulesReq) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+type RefreshRoutingRulesRsp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Code          int32                  `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Msg           string                 `protobuf:"bytes,2,opt,name=msg,proto3" json:"msg,omitempty"`
+	Changed       bool                   `protobuf:"varint,3,opt,name=changed,proto3" json:"changed,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefreshRoutingRulesRsp) Reset() {
+	*x = RefreshRoutingRulesRsp{}
+	mi := &file_rpc_server_proto_msgTypes[98]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefreshRoutingRulesRsp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefreshRoutingRulesRsp) ProtoMessage() {}
+
+func (x *RefreshRoutingRulesRsp) ProtoReflect() protoreflect.Message {
+	mi := &file_rpc_server_proto_msgTypes[98]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefreshRoutingRulesRsp.ProtoReflect.Descriptor instead.
+func (*RefreshRoutingRulesRsp) Descriptor() ([]byte, []int) {
+	return file_rpc_server_proto_rawDescGZIP(), []int{98}
+}
+
+func (x *RefreshRoutingRulesRsp) GetCode() int32 {
+	if x != nil {
+		return x.Code
+	}
+	return 0
+}
+
+func (x *RefreshRoutingRulesRsp) GetMsg() string {
+	if x != nil {
+		return x.Msg
+	}
+	return ""
+}
+
+func (x *RefreshRoutingRulesRsp) GetChanged() bool {
+	if x != nil {
+		return x.Changed
+	}
+	return false
+}
+
 var File_rpc_server_proto protoreflect.FileDescriptor
 
 const file_rpc_server_proto_rawDesc = "" +
@@ -6795,7 +7499,74 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x10ListOutboundsRsp\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
 	"\x03msg\x18\x02 \x01(\tR\x03msg\x121\n" +
-	"\toutbounds\x18\x03 \x03(\v2\x13.proto.OutboundInfoR\toutbounds*\xec\x02\n" +
+	"\toutbounds\x18\x03 \x03(\v2\x13.proto.OutboundInfoR\toutbounds\"\xff\x04\n" +
+	"\x0fRoutingRuleInfo\x12\x10\n" +
+	"\x03tag\x18\x01 \x01(\tR\x03tag\x12\x1c\n" +
+	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x1a\n" +
+	"\bpriority\x18\x03 \x01(\x05R\bpriority\x12\x18\n" +
+	"\aenabled\x18\x04 \x01(\bR\aenabled\x12!\n" +
+	"\foutbound_tag\x18\x05 \x01(\tR\voutboundTag\x12\x1a\n" +
+	"\binbounds\x18\x06 \x03(\tR\binbounds\x12\x16\n" +
+	"\x06domain\x18\a \x03(\tR\x06domain\x12#\n" +
+	"\rdomain_suffix\x18\b \x03(\tR\fdomainSuffix\x12%\n" +
+	"\x0edomain_keyword\x18\t \x03(\tR\rdomainKeyword\x12\x17\n" +
+	"\aip_cidr\x18\n" +
+	" \x03(\tR\x06ipCidr\x12\x14\n" +
+	"\x05ports\x18\v \x03(\tR\x05ports\x12\x18\n" +
+	"\anetwork\x18\f \x01(\tR\anetwork\x12\x1d\n" +
+	"\n" +
+	"remote_url\x18\r \x01(\tR\tremoteUrl\x12\x16\n" +
+	"\x06remark\x18\x0e \x01(\tR\x06remark\x12\x1f\n" +
+	"\vremote_hash\x18\x0f \x01(\tR\n" +
+	"remoteHash\x12*\n" +
+	"\x11remote_updated_at\x18\x10 \x01(\x03R\x0fremoteUpdatedAt\x12,\n" +
+	"\x12remote_entry_count\x18\x11 \x01(\x05R\x10remoteEntryCount\x12*\n" +
+	"\x11remote_last_error\x18\x12 \x01(\tR\x0fremoteLastError\x12\x1d\n" +
+	"\n" +
+	"created_at\x18\x13 \x01(\x03R\tcreatedAt\x12\x1d\n" +
+	"\n" +
+	"updated_at\x18\x14 \x01(\x03R\tupdatedAt\"\xd6\x03\n" +
+	"\x10RoutingRuleOpReq\x129\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
+	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x10\n" +
+	"\x03tag\x18\x03 \x01(\tR\x03tag\x12\x1a\n" +
+	"\bpriority\x18\x04 \x01(\x05R\bpriority\x12\x18\n" +
+	"\aenabled\x18\x05 \x01(\bR\aenabled\x12!\n" +
+	"\foutbound_tag\x18\x06 \x01(\tR\voutboundTag\x12\x1a\n" +
+	"\binbounds\x18\a \x03(\tR\binbounds\x12\x16\n" +
+	"\x06domain\x18\b \x03(\tR\x06domain\x12#\n" +
+	"\rdomain_suffix\x18\t \x03(\tR\fdomainSuffix\x12%\n" +
+	"\x0edomain_keyword\x18\n" +
+	" \x03(\tR\rdomainKeyword\x12\x17\n" +
+	"\aip_cidr\x18\v \x03(\tR\x06ipCidr\x12\x14\n" +
+	"\x05ports\x18\f \x03(\tR\x05ports\x12\x18\n" +
+	"\anetwork\x18\r \x01(\tR\anetwork\x12\x1d\n" +
+	"\n" +
+	"remote_url\x18\x0e \x01(\tR\tremoteUrl\x12\x16\n" +
+	"\x06remark\x18\x0f \x01(\tR\x06remark\"d\n" +
+	"\x10RoutingRuleOpRsp\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\x12*\n" +
+	"\x04rule\x18\x03 \x01(\v2\x16.proto.RoutingRuleInfoR\x04rule\"\x81\x01\n" +
+	"\x14DeleteRoutingRuleReq\x129\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
+	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x10\n" +
+	"\x03tag\x18\x03 \x01(\tR\x03tag\"n\n" +
+	"\x13ListRoutingRulesReq\x129\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
+	"\tcontainer\x18\x02 \x01(\tR\tcontainer\"i\n" +
+	"\x13ListRoutingRulesRsp\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\x12,\n" +
+	"\x05rules\x18\x03 \x03(\v2\x16.proto.RoutingRuleInfoR\x05rules\"\x83\x01\n" +
+	"\x16RefreshRoutingRulesReq\x129\n" +
+	"\x0enode_auth_info\x18\x01 \x01(\v2\x13.proto.NodeAuthInfoR\fnodeAuthInfo\x12\x1c\n" +
+	"\tcontainer\x18\x02 \x01(\tR\tcontainer\x12\x10\n" +
+	"\x03tag\x18\x03 \x01(\tR\x03tag\"X\n" +
+	"\x16RefreshRoutingRulesRsp\x12\x12\n" +
+	"\x04code\x18\x01 \x01(\x05R\x04code\x12\x10\n" +
+	"\x03msg\x18\x02 \x01(\tR\x03msg\x12\x18\n" +
+	"\achanged\x18\x03 \x01(\bR\achanged*\xec\x02\n" +
 	"\vBuilderType\x12\x15\n" +
 	"\x11UnknowBuilderType\x10\x00\x12\x1b\n" +
 	"\x17VLESSSettingBuilderType\x10\n" +
@@ -6811,7 +7582,7 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\x0fQuicBuilderType\x10\x16\x12\x13\n" +
 	"\x0fMkcpBuilderType\x10\x17\x12\x13\n" +
 	"\x0fGrpcBuilderType\x10\x18\x12\x13\n" +
-	"\x0fHttpBuilderType\x10\x192\x99\x18\n" +
+	"\x0fHttpBuilderType\x10\x192\x9a\x1b\n" +
 	"\rEndNodeAccess\x124\n" +
 	"\bGetUsers\x12\x12.proto.GetUsersReq\x1a\x12.proto.GetUsersRsp\"\x00\x12:\n" +
 	"\n" +
@@ -6863,7 +7634,12 @@ const file_rpc_server_proto_rawDesc = "" +
 	"\vAddOutbound\x12\x14.proto.OutboundOpReq\x1a\x14.proto.OutboundOpRsp\"\x00\x12>\n" +
 	"\x0eUpdateOutbound\x12\x14.proto.OutboundOpReq\x1a\x14.proto.OutboundOpRsp\"\x00\x12B\n" +
 	"\x0eDeleteOutbound\x12\x18.proto.DeleteOutboundReq\x1a\x14.proto.OutboundOpRsp\"\x00\x12C\n" +
-	"\rListOutbounds\x12\x17.proto.ListOutboundsReq\x1a\x17.proto.ListOutboundsRsp\"\x00B)Z'github.com/lureiny/v2raymg/server/protob\x06proto3"
+	"\rListOutbounds\x12\x17.proto.ListOutboundsReq\x1a\x17.proto.ListOutboundsRsp\"\x00\x12D\n" +
+	"\x0eAddRoutingRule\x12\x17.proto.RoutingRuleOpReq\x1a\x17.proto.RoutingRuleOpRsp\"\x00\x12G\n" +
+	"\x11UpdateRoutingRule\x12\x17.proto.RoutingRuleOpReq\x1a\x17.proto.RoutingRuleOpRsp\"\x00\x12K\n" +
+	"\x11DeleteRoutingRule\x12\x1b.proto.DeleteRoutingRuleReq\x1a\x17.proto.RoutingRuleOpRsp\"\x00\x12L\n" +
+	"\x10ListRoutingRules\x12\x1a.proto.ListRoutingRulesReq\x1a\x1a.proto.ListRoutingRulesRsp\"\x00\x12U\n" +
+	"\x13RefreshRoutingRules\x12\x1d.proto.RefreshRoutingRulesReq\x1a\x1d.proto.RefreshRoutingRulesRsp\"\x00B)Z'github.com/lureiny/v2raymg/server/protob\x06proto3"
 
 var (
 	file_rpc_server_proto_rawDescOnce sync.Once
@@ -6878,7 +7654,7 @@ func file_rpc_server_proto_rawDescGZIP() []byte {
 }
 
 var file_rpc_server_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_rpc_server_proto_msgTypes = make([]protoimpl.MessageInfo, 95)
+var file_rpc_server_proto_msgTypes = make([]protoimpl.MessageInfo, 103)
 var file_rpc_server_proto_goTypes = []any{
 	(BuilderType)(0),               // 0: proto.BuilderType
 	(*User)(nil),                   // 1: proto.User
@@ -6972,10 +7748,18 @@ var file_rpc_server_proto_goTypes = []any{
 	(*DeleteOutboundReq)(nil),      // 89: proto.DeleteOutboundReq
 	(*ListOutboundsReq)(nil),       // 90: proto.ListOutboundsReq
 	(*ListOutboundsRsp)(nil),       // 91: proto.ListOutboundsRsp
-	nil,                            // 92: proto.HeartBeatReq.NodesEntry
-	nil,                            // 93: proto.HeartBeatRsp.NodesMapEntry
-	nil,                            // 94: proto.FastAddInboundReq.ExtraParamsEntry
-	nil,                            // 95: proto.RotateAllPortsRsp.PortsEntry
+	(*RoutingRuleInfo)(nil),        // 92: proto.RoutingRuleInfo
+	(*RoutingRuleOpReq)(nil),       // 93: proto.RoutingRuleOpReq
+	(*RoutingRuleOpRsp)(nil),       // 94: proto.RoutingRuleOpRsp
+	(*DeleteRoutingRuleReq)(nil),   // 95: proto.DeleteRoutingRuleReq
+	(*ListRoutingRulesReq)(nil),    // 96: proto.ListRoutingRulesReq
+	(*ListRoutingRulesRsp)(nil),    // 97: proto.ListRoutingRulesRsp
+	(*RefreshRoutingRulesReq)(nil), // 98: proto.RefreshRoutingRulesReq
+	(*RefreshRoutingRulesRsp)(nil), // 99: proto.RefreshRoutingRulesRsp
+	nil,                            // 100: proto.HeartBeatReq.NodesEntry
+	nil,                            // 101: proto.HeartBeatRsp.NodesMapEntry
+	nil,                            // 102: proto.FastAddInboundReq.ExtraParamsEntry
+	nil,                            // 103: proto.RotateAllPortsRsp.PortsEntry
 }
 var file_rpc_server_proto_depIdxs = []int32{
 	15,  // 0: proto.NodeAuthInfo.node:type_name -> proto.Node
@@ -6990,8 +7774,8 @@ var file_rpc_server_proto_depIdxs = []int32{
 	1,   // 9: proto.ClusterUserSync.user:type_name -> proto.User
 	2,   // 10: proto.HeartBeatReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	12,  // 11: proto.HeartBeatReq.user_digests:type_name -> proto.UserDigest
-	92,  // 12: proto.HeartBeatReq.nodes:type_name -> proto.HeartBeatReq.NodesEntry
-	93,  // 13: proto.HeartBeatRsp.nodesMap:type_name -> proto.HeartBeatRsp.NodesMapEntry
+	100, // 12: proto.HeartBeatReq.nodes:type_name -> proto.HeartBeatReq.NodesEntry
+	101, // 13: proto.HeartBeatRsp.nodesMap:type_name -> proto.HeartBeatRsp.NodesMapEntry
 	2,   // 14: proto.RegisterNodeReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 15: proto.GetBandwidthStatsReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	20,  // 16: proto.GetBandwidthStatsRsp.stats:type_name -> proto.Stats
@@ -7013,7 +7797,7 @@ var file_rpc_server_proto_depIdxs = []int32{
 	2,   // 32: proto.FastAddInboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	0,   // 33: proto.FastAddInboundReq.inboundBuilderType:type_name -> proto.BuilderType
 	0,   // 34: proto.FastAddInboundReq.streamBuilderType:type_name -> proto.BuilderType
-	94,  // 35: proto.FastAddInboundReq.extra_params:type_name -> proto.FastAddInboundReq.ExtraParamsEntry
+	102, // 35: proto.FastAddInboundReq.extra_params:type_name -> proto.FastAddInboundReq.ExtraParamsEntry
 	29,  // 36: proto.FastAddInboundReq.chain_ref:type_name -> proto.ChainRef
 	2,   // 37: proto.TransferCertReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 38: proto.GetCertsReq.node_auth_info:type_name -> proto.NodeAuthInfo
@@ -7033,7 +7817,7 @@ var file_rpc_server_proto_depIdxs = []int32{
 	13,  // 52: proto.UpsertClusterUsersReq.users:type_name -> proto.ClusterUserSync
 	2,   // 53: proto.RotateInboundPortReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 54: proto.RotateAllPortsReq.node_auth_info:type_name -> proto.NodeAuthInfo
-	95,  // 55: proto.RotateAllPortsRsp.ports:type_name -> proto.RotateAllPortsRsp.PortsEntry
+	103, // 55: proto.RotateAllPortsRsp.ports:type_name -> proto.RotateAllPortsRsp.PortsEntry
 	2,   // 56: proto.ResetAuthTokenReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 57: proto.GetContainersReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	77,  // 58: proto.GetContainersRsp.container_infos:type_name -> proto.ContainerInfo
@@ -7049,107 +7833,123 @@ var file_rpc_server_proto_depIdxs = []int32{
 	2,   // 68: proto.DeleteOutboundReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	2,   // 69: proto.ListOutboundsReq.node_auth_info:type_name -> proto.NodeAuthInfo
 	86,  // 70: proto.ListOutboundsRsp.outbounds:type_name -> proto.OutboundInfo
-	15,  // 71: proto.HeartBeatReq.NodesEntry.value:type_name -> proto.Node
-	15,  // 72: proto.HeartBeatRsp.NodesMapEntry.value:type_name -> proto.Node
-	3,   // 73: proto.EndNodeAccess.GetUsers:input_type -> proto.GetUsersReq
-	6,   // 74: proto.EndNodeAccess.GetProfile:input_type -> proto.GetProfileReq
-	8,   // 75: proto.EndNodeAccess.AddUsers:input_type -> proto.UserOpReq
-	8,   // 76: proto.EndNodeAccess.DeleteUsers:input_type -> proto.UserOpReq
-	8,   // 77: proto.EndNodeAccess.UpdateUsers:input_type -> proto.UserOpReq
-	8,   // 78: proto.EndNodeAccess.ResetUser:input_type -> proto.UserOpReq
-	8,   // 79: proto.EndNodeAccess.ResetUserTraffic:input_type -> proto.UserOpReq
-	75,  // 80: proto.EndNodeAccess.ResetAuthToken:input_type -> proto.ResetAuthTokenReq
-	71,  // 81: proto.EndNodeAccess.RotateInboundPort:input_type -> proto.RotateInboundPortReq
-	73,  // 82: proto.EndNodeAccess.RotateAllPorts:input_type -> proto.RotateAllPortsReq
-	10,  // 83: proto.EndNodeAccess.GetSub:input_type -> proto.GetSubReq
-	19,  // 84: proto.EndNodeAccess.GetBandWidthStats:input_type -> proto.GetBandwidthStatsReq
-	14,  // 85: proto.EndNodeAccess.HeartBeat:input_type -> proto.HeartBeatReq
-	17,  // 86: proto.EndNodeAccess.RegisterNode:input_type -> proto.RegisterNodeReq
-	40,  // 87: proto.EndNodeAccess.SetGatewayModel:input_type -> proto.SetGatewayModelReq
-	57,  // 88: proto.EndNodeAccess.SetPingCheck:input_type -> proto.SetPingCheckReq
-	22,  // 89: proto.EndNodeAccess.AddInbound:input_type -> proto.InboundOpReq
-	24,  // 90: proto.EndNodeAccess.TransferInbound:input_type -> proto.TransferInboundReq
-	25,  // 91: proto.EndNodeAccess.CopyInbound:input_type -> proto.CopyInboundReq
-	26,  // 92: proto.EndNodeAccess.CopyUser:input_type -> proto.CopyUserReq
-	27,  // 93: proto.EndNodeAccess.GetInbound:input_type -> proto.GetInboundReq
-	32,  // 94: proto.EndNodeAccess.ListInbound:input_type -> proto.ListInboundReq
-	34,  // 95: proto.EndNodeAccess.DeleteInboundByName:input_type -> proto.DeleteInboundByNameReq
-	31,  // 96: proto.EndNodeAccess.SetInboundGroups:input_type -> proto.SetInboundGroupsReq
-	35,  // 97: proto.EndNodeAccess.UpdateProxy:input_type -> proto.UpdateProxyReq
-	37,  // 98: proto.EndNodeAccess.AddAdaptiveConfig:input_type -> proto.AdaptiveOpReq
-	37,  // 99: proto.EndNodeAccess.DeleteAdaptiveConfig:input_type -> proto.AdaptiveOpReq
-	38,  // 100: proto.EndNodeAccess.Adaptive:input_type -> proto.AdaptiveReq
-	44,  // 101: proto.EndNodeAccess.FastAddInbound:input_type -> proto.FastAddInboundReq
-	42,  // 102: proto.EndNodeAccess.ObtainNewCert:input_type -> proto.ObtainNewCertReq
-	46,  // 103: proto.EndNodeAccess.TransferCert:input_type -> proto.TransferCertReq
-	49,  // 104: proto.EndNodeAccess.GetCerts:input_type -> proto.GetCertsReq
-	51,  // 105: proto.EndNodeAccess.DeleteCert:input_type -> proto.DeleteCertReq
-	55,  // 106: proto.EndNodeAccess.GetPingMetric:input_type -> proto.GetPingMetricReq
-	60,  // 107: proto.EndNodeAccess.GetNodeMetric:input_type -> proto.GetNodeMetricReq
-	65,  // 108: proto.EndNodeAccess.GetNodeGroups:input_type -> proto.GetNodeGroupsReq
-	67,  // 109: proto.EndNodeAccess.SetNodeGroups:input_type -> proto.SetNodeGroupsReq
-	69,  // 110: proto.EndNodeAccess.UpsertClusterUsers:input_type -> proto.UpsertClusterUsersReq
-	63,  // 111: proto.EndNodeAccess.GetStatus:input_type -> proto.GetStatusReq
-	78,  // 112: proto.EndNodeAccess.GetContainers:input_type -> proto.GetContainersReq
-	80,  // 113: proto.EndNodeAccess.SetContainerEnabled:input_type -> proto.SetContainerEnabledReq
-	82,  // 114: proto.EndNodeAccess.ProvisionChainRelay:input_type -> proto.ProvisionChainRelayReq
-	84,  // 115: proto.EndNodeAccess.RevokeChainRelay:input_type -> proto.RevokeChainRelayReq
-	87,  // 116: proto.EndNodeAccess.AddOutbound:input_type -> proto.OutboundOpReq
-	87,  // 117: proto.EndNodeAccess.UpdateOutbound:input_type -> proto.OutboundOpReq
-	89,  // 118: proto.EndNodeAccess.DeleteOutbound:input_type -> proto.DeleteOutboundReq
-	90,  // 119: proto.EndNodeAccess.ListOutbounds:input_type -> proto.ListOutboundsReq
-	4,   // 120: proto.EndNodeAccess.GetUsers:output_type -> proto.GetUsersRsp
-	7,   // 121: proto.EndNodeAccess.GetProfile:output_type -> proto.GetProfileRsp
-	9,   // 122: proto.EndNodeAccess.AddUsers:output_type -> proto.UserOpRsp
-	9,   // 123: proto.EndNodeAccess.DeleteUsers:output_type -> proto.UserOpRsp
-	9,   // 124: proto.EndNodeAccess.UpdateUsers:output_type -> proto.UserOpRsp
-	9,   // 125: proto.EndNodeAccess.ResetUser:output_type -> proto.UserOpRsp
-	9,   // 126: proto.EndNodeAccess.ResetUserTraffic:output_type -> proto.UserOpRsp
-	76,  // 127: proto.EndNodeAccess.ResetAuthToken:output_type -> proto.ResetAuthTokenRsp
-	72,  // 128: proto.EndNodeAccess.RotateInboundPort:output_type -> proto.RotateInboundPortRsp
-	74,  // 129: proto.EndNodeAccess.RotateAllPorts:output_type -> proto.RotateAllPortsRsp
-	11,  // 130: proto.EndNodeAccess.GetSub:output_type -> proto.GetSubRsp
-	21,  // 131: proto.EndNodeAccess.GetBandWidthStats:output_type -> proto.GetBandwidthStatsRsp
-	16,  // 132: proto.EndNodeAccess.HeartBeat:output_type -> proto.HeartBeatRsp
-	18,  // 133: proto.EndNodeAccess.RegisterNode:output_type -> proto.RegisterNodeRsp
-	41,  // 134: proto.EndNodeAccess.SetGatewayModel:output_type -> proto.SetGatewayModelRsp
-	58,  // 135: proto.EndNodeAccess.SetPingCheck:output_type -> proto.SetPingCheckRsp
-	23,  // 136: proto.EndNodeAccess.AddInbound:output_type -> proto.InboundOpRsp
-	23,  // 137: proto.EndNodeAccess.TransferInbound:output_type -> proto.InboundOpRsp
-	23,  // 138: proto.EndNodeAccess.CopyInbound:output_type -> proto.InboundOpRsp
-	23,  // 139: proto.EndNodeAccess.CopyUser:output_type -> proto.InboundOpRsp
-	28,  // 140: proto.EndNodeAccess.GetInbound:output_type -> proto.GetInboundRsp
-	33,  // 141: proto.EndNodeAccess.ListInbound:output_type -> proto.ListInboundRsp
-	23,  // 142: proto.EndNodeAccess.DeleteInboundByName:output_type -> proto.InboundOpRsp
-	23,  // 143: proto.EndNodeAccess.SetInboundGroups:output_type -> proto.InboundOpRsp
-	36,  // 144: proto.EndNodeAccess.UpdateProxy:output_type -> proto.UpdateProxyRsp
-	39,  // 145: proto.EndNodeAccess.AddAdaptiveConfig:output_type -> proto.AdaptiveRsp
-	39,  // 146: proto.EndNodeAccess.DeleteAdaptiveConfig:output_type -> proto.AdaptiveRsp
-	39,  // 147: proto.EndNodeAccess.Adaptive:output_type -> proto.AdaptiveRsp
-	45,  // 148: proto.EndNodeAccess.FastAddInbound:output_type -> proto.FastAddInboundRsp
-	43,  // 149: proto.EndNodeAccess.ObtainNewCert:output_type -> proto.ObtainNewCertRsp
-	47,  // 150: proto.EndNodeAccess.TransferCert:output_type -> proto.TransferCertRsp
-	50,  // 151: proto.EndNodeAccess.GetCerts:output_type -> proto.GetCertsRsp
-	52,  // 152: proto.EndNodeAccess.DeleteCert:output_type -> proto.DeleteCertRsp
-	56,  // 153: proto.EndNodeAccess.GetPingMetric:output_type -> proto.GetPingMetricRsp
-	61,  // 154: proto.EndNodeAccess.GetNodeMetric:output_type -> proto.GetNodeMetricRsp
-	66,  // 155: proto.EndNodeAccess.GetNodeGroups:output_type -> proto.GetNodeGroupsRsp
-	68,  // 156: proto.EndNodeAccess.SetNodeGroups:output_type -> proto.SetNodeGroupsRsp
-	70,  // 157: proto.EndNodeAccess.UpsertClusterUsers:output_type -> proto.UpsertClusterUsersRsp
-	64,  // 158: proto.EndNodeAccess.GetStatus:output_type -> proto.GetStatusRsp
-	79,  // 159: proto.EndNodeAccess.GetContainers:output_type -> proto.GetContainersRsp
-	81,  // 160: proto.EndNodeAccess.SetContainerEnabled:output_type -> proto.SetContainerEnabledRsp
-	83,  // 161: proto.EndNodeAccess.ProvisionChainRelay:output_type -> proto.ProvisionChainRelayRsp
-	85,  // 162: proto.EndNodeAccess.RevokeChainRelay:output_type -> proto.RevokeChainRelayRsp
-	88,  // 163: proto.EndNodeAccess.AddOutbound:output_type -> proto.OutboundOpRsp
-	88,  // 164: proto.EndNodeAccess.UpdateOutbound:output_type -> proto.OutboundOpRsp
-	88,  // 165: proto.EndNodeAccess.DeleteOutbound:output_type -> proto.OutboundOpRsp
-	91,  // 166: proto.EndNodeAccess.ListOutbounds:output_type -> proto.ListOutboundsRsp
-	120, // [120:167] is the sub-list for method output_type
-	73,  // [73:120] is the sub-list for method input_type
-	73,  // [73:73] is the sub-list for extension type_name
-	73,  // [73:73] is the sub-list for extension extendee
-	0,   // [0:73] is the sub-list for field type_name
+	2,   // 71: proto.RoutingRuleOpReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	92,  // 72: proto.RoutingRuleOpRsp.rule:type_name -> proto.RoutingRuleInfo
+	2,   // 73: proto.DeleteRoutingRuleReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	2,   // 74: proto.ListRoutingRulesReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	92,  // 75: proto.ListRoutingRulesRsp.rules:type_name -> proto.RoutingRuleInfo
+	2,   // 76: proto.RefreshRoutingRulesReq.node_auth_info:type_name -> proto.NodeAuthInfo
+	15,  // 77: proto.HeartBeatReq.NodesEntry.value:type_name -> proto.Node
+	15,  // 78: proto.HeartBeatRsp.NodesMapEntry.value:type_name -> proto.Node
+	3,   // 79: proto.EndNodeAccess.GetUsers:input_type -> proto.GetUsersReq
+	6,   // 80: proto.EndNodeAccess.GetProfile:input_type -> proto.GetProfileReq
+	8,   // 81: proto.EndNodeAccess.AddUsers:input_type -> proto.UserOpReq
+	8,   // 82: proto.EndNodeAccess.DeleteUsers:input_type -> proto.UserOpReq
+	8,   // 83: proto.EndNodeAccess.UpdateUsers:input_type -> proto.UserOpReq
+	8,   // 84: proto.EndNodeAccess.ResetUser:input_type -> proto.UserOpReq
+	8,   // 85: proto.EndNodeAccess.ResetUserTraffic:input_type -> proto.UserOpReq
+	75,  // 86: proto.EndNodeAccess.ResetAuthToken:input_type -> proto.ResetAuthTokenReq
+	71,  // 87: proto.EndNodeAccess.RotateInboundPort:input_type -> proto.RotateInboundPortReq
+	73,  // 88: proto.EndNodeAccess.RotateAllPorts:input_type -> proto.RotateAllPortsReq
+	10,  // 89: proto.EndNodeAccess.GetSub:input_type -> proto.GetSubReq
+	19,  // 90: proto.EndNodeAccess.GetBandWidthStats:input_type -> proto.GetBandwidthStatsReq
+	14,  // 91: proto.EndNodeAccess.HeartBeat:input_type -> proto.HeartBeatReq
+	17,  // 92: proto.EndNodeAccess.RegisterNode:input_type -> proto.RegisterNodeReq
+	40,  // 93: proto.EndNodeAccess.SetGatewayModel:input_type -> proto.SetGatewayModelReq
+	57,  // 94: proto.EndNodeAccess.SetPingCheck:input_type -> proto.SetPingCheckReq
+	22,  // 95: proto.EndNodeAccess.AddInbound:input_type -> proto.InboundOpReq
+	24,  // 96: proto.EndNodeAccess.TransferInbound:input_type -> proto.TransferInboundReq
+	25,  // 97: proto.EndNodeAccess.CopyInbound:input_type -> proto.CopyInboundReq
+	26,  // 98: proto.EndNodeAccess.CopyUser:input_type -> proto.CopyUserReq
+	27,  // 99: proto.EndNodeAccess.GetInbound:input_type -> proto.GetInboundReq
+	32,  // 100: proto.EndNodeAccess.ListInbound:input_type -> proto.ListInboundReq
+	34,  // 101: proto.EndNodeAccess.DeleteInboundByName:input_type -> proto.DeleteInboundByNameReq
+	31,  // 102: proto.EndNodeAccess.SetInboundGroups:input_type -> proto.SetInboundGroupsReq
+	35,  // 103: proto.EndNodeAccess.UpdateProxy:input_type -> proto.UpdateProxyReq
+	37,  // 104: proto.EndNodeAccess.AddAdaptiveConfig:input_type -> proto.AdaptiveOpReq
+	37,  // 105: proto.EndNodeAccess.DeleteAdaptiveConfig:input_type -> proto.AdaptiveOpReq
+	38,  // 106: proto.EndNodeAccess.Adaptive:input_type -> proto.AdaptiveReq
+	44,  // 107: proto.EndNodeAccess.FastAddInbound:input_type -> proto.FastAddInboundReq
+	42,  // 108: proto.EndNodeAccess.ObtainNewCert:input_type -> proto.ObtainNewCertReq
+	46,  // 109: proto.EndNodeAccess.TransferCert:input_type -> proto.TransferCertReq
+	49,  // 110: proto.EndNodeAccess.GetCerts:input_type -> proto.GetCertsReq
+	51,  // 111: proto.EndNodeAccess.DeleteCert:input_type -> proto.DeleteCertReq
+	55,  // 112: proto.EndNodeAccess.GetPingMetric:input_type -> proto.GetPingMetricReq
+	60,  // 113: proto.EndNodeAccess.GetNodeMetric:input_type -> proto.GetNodeMetricReq
+	65,  // 114: proto.EndNodeAccess.GetNodeGroups:input_type -> proto.GetNodeGroupsReq
+	67,  // 115: proto.EndNodeAccess.SetNodeGroups:input_type -> proto.SetNodeGroupsReq
+	69,  // 116: proto.EndNodeAccess.UpsertClusterUsers:input_type -> proto.UpsertClusterUsersReq
+	63,  // 117: proto.EndNodeAccess.GetStatus:input_type -> proto.GetStatusReq
+	78,  // 118: proto.EndNodeAccess.GetContainers:input_type -> proto.GetContainersReq
+	80,  // 119: proto.EndNodeAccess.SetContainerEnabled:input_type -> proto.SetContainerEnabledReq
+	82,  // 120: proto.EndNodeAccess.ProvisionChainRelay:input_type -> proto.ProvisionChainRelayReq
+	84,  // 121: proto.EndNodeAccess.RevokeChainRelay:input_type -> proto.RevokeChainRelayReq
+	87,  // 122: proto.EndNodeAccess.AddOutbound:input_type -> proto.OutboundOpReq
+	87,  // 123: proto.EndNodeAccess.UpdateOutbound:input_type -> proto.OutboundOpReq
+	89,  // 124: proto.EndNodeAccess.DeleteOutbound:input_type -> proto.DeleteOutboundReq
+	90,  // 125: proto.EndNodeAccess.ListOutbounds:input_type -> proto.ListOutboundsReq
+	93,  // 126: proto.EndNodeAccess.AddRoutingRule:input_type -> proto.RoutingRuleOpReq
+	93,  // 127: proto.EndNodeAccess.UpdateRoutingRule:input_type -> proto.RoutingRuleOpReq
+	95,  // 128: proto.EndNodeAccess.DeleteRoutingRule:input_type -> proto.DeleteRoutingRuleReq
+	96,  // 129: proto.EndNodeAccess.ListRoutingRules:input_type -> proto.ListRoutingRulesReq
+	98,  // 130: proto.EndNodeAccess.RefreshRoutingRules:input_type -> proto.RefreshRoutingRulesReq
+	4,   // 131: proto.EndNodeAccess.GetUsers:output_type -> proto.GetUsersRsp
+	7,   // 132: proto.EndNodeAccess.GetProfile:output_type -> proto.GetProfileRsp
+	9,   // 133: proto.EndNodeAccess.AddUsers:output_type -> proto.UserOpRsp
+	9,   // 134: proto.EndNodeAccess.DeleteUsers:output_type -> proto.UserOpRsp
+	9,   // 135: proto.EndNodeAccess.UpdateUsers:output_type -> proto.UserOpRsp
+	9,   // 136: proto.EndNodeAccess.ResetUser:output_type -> proto.UserOpRsp
+	9,   // 137: proto.EndNodeAccess.ResetUserTraffic:output_type -> proto.UserOpRsp
+	76,  // 138: proto.EndNodeAccess.ResetAuthToken:output_type -> proto.ResetAuthTokenRsp
+	72,  // 139: proto.EndNodeAccess.RotateInboundPort:output_type -> proto.RotateInboundPortRsp
+	74,  // 140: proto.EndNodeAccess.RotateAllPorts:output_type -> proto.RotateAllPortsRsp
+	11,  // 141: proto.EndNodeAccess.GetSub:output_type -> proto.GetSubRsp
+	21,  // 142: proto.EndNodeAccess.GetBandWidthStats:output_type -> proto.GetBandwidthStatsRsp
+	16,  // 143: proto.EndNodeAccess.HeartBeat:output_type -> proto.HeartBeatRsp
+	18,  // 144: proto.EndNodeAccess.RegisterNode:output_type -> proto.RegisterNodeRsp
+	41,  // 145: proto.EndNodeAccess.SetGatewayModel:output_type -> proto.SetGatewayModelRsp
+	58,  // 146: proto.EndNodeAccess.SetPingCheck:output_type -> proto.SetPingCheckRsp
+	23,  // 147: proto.EndNodeAccess.AddInbound:output_type -> proto.InboundOpRsp
+	23,  // 148: proto.EndNodeAccess.TransferInbound:output_type -> proto.InboundOpRsp
+	23,  // 149: proto.EndNodeAccess.CopyInbound:output_type -> proto.InboundOpRsp
+	23,  // 150: proto.EndNodeAccess.CopyUser:output_type -> proto.InboundOpRsp
+	28,  // 151: proto.EndNodeAccess.GetInbound:output_type -> proto.GetInboundRsp
+	33,  // 152: proto.EndNodeAccess.ListInbound:output_type -> proto.ListInboundRsp
+	23,  // 153: proto.EndNodeAccess.DeleteInboundByName:output_type -> proto.InboundOpRsp
+	23,  // 154: proto.EndNodeAccess.SetInboundGroups:output_type -> proto.InboundOpRsp
+	36,  // 155: proto.EndNodeAccess.UpdateProxy:output_type -> proto.UpdateProxyRsp
+	39,  // 156: proto.EndNodeAccess.AddAdaptiveConfig:output_type -> proto.AdaptiveRsp
+	39,  // 157: proto.EndNodeAccess.DeleteAdaptiveConfig:output_type -> proto.AdaptiveRsp
+	39,  // 158: proto.EndNodeAccess.Adaptive:output_type -> proto.AdaptiveRsp
+	45,  // 159: proto.EndNodeAccess.FastAddInbound:output_type -> proto.FastAddInboundRsp
+	43,  // 160: proto.EndNodeAccess.ObtainNewCert:output_type -> proto.ObtainNewCertRsp
+	47,  // 161: proto.EndNodeAccess.TransferCert:output_type -> proto.TransferCertRsp
+	50,  // 162: proto.EndNodeAccess.GetCerts:output_type -> proto.GetCertsRsp
+	52,  // 163: proto.EndNodeAccess.DeleteCert:output_type -> proto.DeleteCertRsp
+	56,  // 164: proto.EndNodeAccess.GetPingMetric:output_type -> proto.GetPingMetricRsp
+	61,  // 165: proto.EndNodeAccess.GetNodeMetric:output_type -> proto.GetNodeMetricRsp
+	66,  // 166: proto.EndNodeAccess.GetNodeGroups:output_type -> proto.GetNodeGroupsRsp
+	68,  // 167: proto.EndNodeAccess.SetNodeGroups:output_type -> proto.SetNodeGroupsRsp
+	70,  // 168: proto.EndNodeAccess.UpsertClusterUsers:output_type -> proto.UpsertClusterUsersRsp
+	64,  // 169: proto.EndNodeAccess.GetStatus:output_type -> proto.GetStatusRsp
+	79,  // 170: proto.EndNodeAccess.GetContainers:output_type -> proto.GetContainersRsp
+	81,  // 171: proto.EndNodeAccess.SetContainerEnabled:output_type -> proto.SetContainerEnabledRsp
+	83,  // 172: proto.EndNodeAccess.ProvisionChainRelay:output_type -> proto.ProvisionChainRelayRsp
+	85,  // 173: proto.EndNodeAccess.RevokeChainRelay:output_type -> proto.RevokeChainRelayRsp
+	88,  // 174: proto.EndNodeAccess.AddOutbound:output_type -> proto.OutboundOpRsp
+	88,  // 175: proto.EndNodeAccess.UpdateOutbound:output_type -> proto.OutboundOpRsp
+	88,  // 176: proto.EndNodeAccess.DeleteOutbound:output_type -> proto.OutboundOpRsp
+	91,  // 177: proto.EndNodeAccess.ListOutbounds:output_type -> proto.ListOutboundsRsp
+	94,  // 178: proto.EndNodeAccess.AddRoutingRule:output_type -> proto.RoutingRuleOpRsp
+	94,  // 179: proto.EndNodeAccess.UpdateRoutingRule:output_type -> proto.RoutingRuleOpRsp
+	94,  // 180: proto.EndNodeAccess.DeleteRoutingRule:output_type -> proto.RoutingRuleOpRsp
+	97,  // 181: proto.EndNodeAccess.ListRoutingRules:output_type -> proto.ListRoutingRulesRsp
+	99,  // 182: proto.EndNodeAccess.RefreshRoutingRules:output_type -> proto.RefreshRoutingRulesRsp
+	131, // [131:183] is the sub-list for method output_type
+	79,  // [79:131] is the sub-list for method input_type
+	79,  // [79:79] is the sub-list for extension type_name
+	79,  // [79:79] is the sub-list for extension extendee
+	0,   // [0:79] is the sub-list for field type_name
 }
 
 func init() { file_rpc_server_proto_init() }
@@ -7163,7 +7963,7 @@ func file_rpc_server_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_rpc_server_proto_rawDesc), len(file_rpc_server_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   95,
+			NumMessages:   103,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

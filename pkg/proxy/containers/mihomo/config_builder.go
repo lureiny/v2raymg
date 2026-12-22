@@ -7,6 +7,7 @@ import (
 
 	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 	"gopkg.in/yaml.v3"
 )
 
@@ -23,7 +24,7 @@ import (
 // base struct's existing Listeners field is overwritten with this slice;
 // callers should not prepopulate it.
 func BuildConfig(base mihomoInitialConfig, inbounds []*MihomoInbound) ([]byte, error) {
-	return BuildConfigWithOutbounds(base, inbounds, nil)
+	return BuildConfigFull(base, inbounds, nil, nil)
 }
 
 // BuildConfigWithOutbounds renders a complete mihomo config.yaml with the
@@ -31,6 +32,16 @@ func BuildConfig(base mihomoInitialConfig, inbounds []*MihomoInbound) ([]byte, e
 // IN-NAME rules, plus standalone named outbounds emitted in tag order under
 // proxies[] as __out__:<tag>.
 func BuildConfigWithOutbounds(base mihomoInitialConfig, inbounds []*MihomoInbound, standaloneOutbounds []contracts.OutboundSpec) ([]byte, error) {
+	return BuildConfigFull(base, inbounds, standaloneOutbounds, nil)
+}
+
+// BuildConfigFull renders a complete mihomo config.yaml including managed
+// listeners[], chain inbound proxies with IN-NAME rules pinned strictly at the
+// top, standalone named outbounds under proxies[] as __out__:<tag>, custom
+// routing rules rendered via routing.RenderMihomoRules ahead of base.Rules,
+// and an auto-enabled sniffer section (override-destination: false) whenever
+// any enabled rule has domain matchers.
+func BuildConfigFull(base mihomoInitialConfig, inbounds []*MihomoInbound, standaloneOutbounds []contracts.OutboundSpec, resolvedRules []routing.ResolvedRule) ([]byte, error) {
 	sorted := append(([]*MihomoInbound)(nil), inbounds...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Tag() < sorted[j].Tag() })
 
@@ -87,9 +98,28 @@ func BuildConfigWithOutbounds(base mihomoInitialConfig, inbounds []*MihomoInboun
 		proxies = append(proxies, proxyDict)
 	}
 
-	rules := make([]string, 0, len(chainRules)+len(base.Rules))
-	rules = append(rules, chainRules...)
+	for _, r := range resolvedRules {
+		if !r.Spec.Enabled {
+			continue
+		}
+		target := strings.ToLower(r.Spec.OutboundTag)
+		if target != contracts.RoutingTargetDirect && target != contracts.RoutingTargetBlock {
+			if _, ok := outboundSet[r.Spec.OutboundTag]; !ok {
+				return nil, fmt.Errorf("mihomo: routing rule %q references missing outbound %q", r.Spec.Tag, r.Spec.OutboundTag)
+			}
+		}
+	}
+
+	renderedRules := routing.RenderMihomoRules(chainRules, resolvedRules)
+	rules := make([]string, 0, len(renderedRules)+len(base.Rules))
+	rules = append(rules, renderedRules...)
 	rules = append(rules, base.Rules...)
+
+	if routing.AnyEnabledHasDomainMatchers(resolvedRules) {
+		base.Sniffer = routing.BuildMihomoSnifferConfig()
+	} else {
+		base.Sniffer = nil
+	}
 
 	if base.ProxyGroups == nil {
 		base.ProxyGroups = []any{}

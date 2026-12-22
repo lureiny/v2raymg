@@ -293,6 +293,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	)
 	rpcServer.SetInboundStore(storeMgr.InboundStore())
 	rpcServer.SetChainRelayManager(chainRelayMgr)
+	rpcServer.SetRoutingRuleStore(storeMgr.RoutingRuleStore())
 
 	// 9a. Cluster sync — enable on UserManager when configured.
 	if cfg.ClusterUser.Enabled {
@@ -388,6 +389,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	if err := chainRelayMgr.RestoreAll(); err != nil {
 		log.Warn("restore chain relays failed", "err", err)
 	}
+	containerMgr.StartRoutingRefreshLoop(ctx, 24*time.Hour)
 
 	// 13. Wait for signal
 	sigCh := make(chan os.Signal, 1)

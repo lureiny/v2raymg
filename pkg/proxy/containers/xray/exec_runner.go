@@ -31,6 +31,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 	errs "github.com/lureiny/v2raymg/pkg/proxy/errors"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
@@ -63,9 +64,15 @@ type Executor struct {
 	grpcAPIAddress           string
 	inbounds                 map[string]*XrayInbound           // in-memory inbound storage
 	outbounds                map[string]contracts.OutboundSpec // in-memory standalone outbound storage (protected by leaf outboundsMu)
+	routingRules             map[string]contracts.RoutingRuleSpec
+	remoteResolved           map[string]*routing.ParsedRuleSet
 	inboundsMu               sync.RWMutex
-	outboundsMu              sync.RWMutex // strict leaf lock guarding e.outbounds; lock order: inboundOpMu -> inboundsMu -> outboundsMu
-	inboundOpMu              sync.Mutex   // serializes inbound/outbound lifecycle mutations (FastAdd/Remove/AddNative/SetTags/Restore/AddOutbound/UpdateOutbound/RemoveOutbound)
+	outboundsMu              sync.RWMutex // strict leaf lock guarding e.outbounds; lock order: inboundOpMu -> inboundsMu -> outboundsMu -> routingRulesMu
+	routingRulesMu           sync.RWMutex // strict leaf lock guarding e.routingRules and e.remoteResolved
+	inboundOpMu              sync.Mutex   // serializes inbound/outbound/routing lifecycle mutations
+	autoSniffActive          bool         // guarded by inboundOpMu
+	remoteFetcherMu          sync.Mutex   // standalone leaf lock guarding lazy initialization of remoteFetcher
+	remoteFetcher            *routing.RemoteRuleFetcher
 	renderer                 *Renderer
 
 	// UserManager integration
@@ -190,6 +197,8 @@ func NewExecutor(cfg ExecutorConfig) (*Executor, error) {
 		grpcAPIAddress: cfg.GRPCAPIAddress,
 		inbounds:       make(map[string]*XrayInbound),
 		outbounds:      make(map[string]contracts.OutboundSpec),
+		routingRules:   make(map[string]contracts.RoutingRuleSpec),
+		remoteResolved: make(map[string]*routing.ParsedRuleSet),
 		renderer:       NewRenderer(),
 		storeMgr:       cfg.StoreMgr,
 		portClaimer:    cfg.PortClaimer,
@@ -994,12 +1003,14 @@ func (e *Executor) ListInboundConfigs() []inbound.Inbound {
 }
 
 type inboundAddOptions struct {
-	meta          contracts.InboundMeta
-	certSource    string
-	certDomain    string
-	tempCertFiles []string
-	persist       bool
-	reconcile     bool
+	meta              contracts.InboundMeta
+	certSource        string
+	certDomain        string
+	tempCertFiles     []string
+	runtimeNativeJSON []byte
+	autoSniffInjected bool
+	persist           bool
+	reconcile         bool
 }
 
 // AddInbound adds an inbound via gRPC (for RuntimeAPI compatibility).
@@ -1086,8 +1097,12 @@ func (e *Executor) addInboundNativeLocked(nativeInboundJSON []byte, persist bool
 }
 
 func (e *Executor) addInboundNativeInternal(nativeInboundJSON []byte, opts inboundAddOptions) error {
+	addJSON := nativeInboundJSON
+	if len(opts.runtimeNativeJSON) > 0 {
+		addJSON = opts.runtimeNativeJSON
+	}
 	api := NewXrayAPI(e.grpcAPIAddress, e.config.Debug)
-	if err := api.AddInbound(nativeInboundJSON); err != nil {
+	if err := api.AddInbound(addJSON); err != nil {
 		return err
 	}
 	return e.registerNativeInboundLocally(nativeInboundJSON, opts)
@@ -1238,6 +1253,7 @@ func (e *Executor) registerNativeInboundLocally(nativeInboundJSON []byte, opts i
 		chainRef:          chainRef,
 		addedUsers:        make(map[string]struct{}),
 	}
+	xi.autoSniffInjected.Store(opts.autoSniffInjected)
 
 	// Inject user manager dependency
 	if e.userMgr != nil {
@@ -1996,15 +2012,16 @@ type XrayInbound struct {
 	// Chain proxy & access-group metadata. groups can be updated at
 	// runtime via SetInboundGroups while concurrent readers inspect it.
 	// metaMu is a strict leaf lock and must never call back into Executor while held.
-	metaMu           sync.RWMutex
-	removed          atomic.Bool
-	inboundType      contracts.InboundType
-	groups           []string
-	outboundTag      string
-	outboundLookup   func(string) (contracts.OutboundSpec, bool)
-	chainOutboundURI string
-	remark           string
-	chainRef         *contracts.ChainRef
+	metaMu            sync.RWMutex
+	removed           atomic.Bool
+	autoSniffInjected atomic.Bool
+	inboundType       contracts.InboundType
+	groups            []string
+	outboundTag       string
+	outboundLookup    func(string) (contracts.OutboundSpec, bool)
+	chainOutboundURI  string
+	remark            string
+	chainRef          *contracts.ChainRef
 
 	// addedUsers tracks users that have been successfully added to this inbound.
 	// Reconcile uses this to skip users that are already wired up, avoiding
@@ -3339,10 +3356,22 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		if outboundTag != "" {
 			_ = boundOutbound // validated above under inboundOpMu
 			kernelOutTag = chain.OutboundKernelTag(outboundTag)
-			_ = cli.RemoveRule(ctx, rTag)
-			if err := cli.AddRule(ctx, rTag, tag, kernelOutTag); err != nil {
-				return errs.Wrap(errs.ErrFastAddInboundFailed,
-					fmt.Sprintf("failed to add chain routing rule for %s", tag), err)
+			if e.hasRoutingRules() {
+				pendingRule := routing.XrayChainRule{
+					RuleTag:     rTag,
+					InboundTag:  tag,
+					OutboundTag: kernelOutTag,
+				}
+				if err := e.syncRoutingRulesLocked(ctx, cli, pendingRule); err != nil {
+					return errs.Wrap(errs.ErrFastAddInboundFailed,
+						fmt.Sprintf("failed to pin chain routing rule for %s", tag), err)
+				}
+			} else {
+				_ = cli.RemoveRule(ctx, rTag)
+				if err := cli.AddRule(ctx, rTag, tag, kernelOutTag); err != nil {
+					return errs.Wrap(errs.ErrFastAddInboundFailed,
+						fmt.Sprintf("failed to add chain routing rule for %s", tag), err)
+				}
 			}
 		} else {
 			obTag := contracts.DeriveChainOutboundTag(tag, func(c string) bool {
@@ -3371,7 +3400,10 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 				UpdatedAt:     now,
 			}
 
-			_ = cli.RemoveRule(ctx, rTag)
+			hasRules := e.hasRoutingRules()
+			if !hasRules {
+				_ = cli.RemoveRule(ctx, rTag)
+			}
 			_ = cli.RemoveOutbound(ctx, kernelOutTag)
 
 			if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
@@ -3395,7 +3427,19 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 			autoOutboundTag = obTag
 			xrayInbound.outboundTag = obTag
 
-			if err := cli.AddRule(ctx, rTag, tag, kernelOutTag); err != nil {
+			if hasRules {
+				pendingRule := routing.XrayChainRule{
+					RuleTag:     rTag,
+					InboundTag:  tag,
+					OutboundTag: kernelOutTag,
+				}
+				if err := e.syncRoutingRulesLocked(ctx, cli, pendingRule); err != nil {
+					rollbackAutoOutbound("after syncRoutingRulesLocked failure")
+					return errs.Wrap(errs.ErrFastAddInboundFailed,
+						fmt.Sprintf("failed to pin chain routing rule for %s", tag),
+						sanitizeOutboundCLIError(err, chainURI))
+				}
+			} else if err := cli.AddRule(ctx, rTag, tag, kernelOutTag); err != nil {
 				rollbackAutoOutbound("after AddRule failure")
 				return errs.Wrap(errs.ErrFastAddInboundFailed,
 					fmt.Sprintf("failed to add chain routing rule for %s", tag),
@@ -3404,14 +3448,33 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		}
 	}
 
+	rollbackChainRule := func(reason string) {
+		if e.hasRoutingRules() {
+			if rbErr := e.syncRoutingRulesLocked(ctx, cli); rbErr != nil {
+				log.Warn("[FastAddInbound] rollback syncRoutingRulesLocked failed "+reason, "tag", tag, "err", rbErr)
+			}
+			return
+		}
+		if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
+			log.Warn("[FastAddInbound] rollback RemoveRule failed "+reason, "tag", tag, "ruleTag", rTag, "err", rbErr)
+		}
+	}
+
 	// Step 5: Add inbound to running xray process via gRPC
+	addInboundJSON := nativeInbound.JSON
+	if inboundType == contracts.InboundTypeDirect && e.autoSniffActive {
+		if sniffedJSON, injected, sniffErr := injectRouteOnlySniffing(nativeInbound.JSON); sniffErr != nil {
+			log.Warn("[FastAddInbound] failed to inject auto route-only sniffing", "tag", tag, "err", sniffErr)
+		} else if injected {
+			addInboundJSON = sniffedJSON
+			xrayInbound.autoSniffInjected.Store(true)
+		}
+	}
 	api := NewXrayAPI(e.grpcAPIAddress, e.config.Debug)
-	if err := api.AddInbound(nativeInbound.JSON); err != nil {
+	if err := api.AddInbound(addInboundJSON); err != nil {
 		if inboundType == contracts.InboundTypeChain {
 			if e.ensureInboundRemovedFailClosed(api, tag) {
-				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
-					log.Warn("[FastAddInbound] rollback RemoveRule failed", "tag", tag, "ruleTag", rTag, "err", rbErr)
-				}
+				rollbackChainRule("")
 				rollbackAutoOutbound("after AddInbound failure")
 			} else {
 				log.Error("[FastAddInbound] live chain inbound could not be confirmed removed during AddInbound rollback; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
@@ -3431,9 +3494,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 		e.inboundsMu.Unlock()
 		if inboundType == contracts.InboundTypeChain {
 			if e.ensureInboundRemovedFailClosed(api, tag) {
-				if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
-					log.Warn("[FastAddInbound] rollback RemoveRule failed after duplicate tag check", "tag", tag, "ruleTag", rTag, "err", rbErr)
-				}
+				rollbackChainRule("after duplicate tag check")
 				rollbackAutoOutbound("after duplicate tag check")
 			} else {
 				log.Error("[FastAddInbound] live chain inbound could not be confirmed removed after duplicate tag check; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
@@ -3450,9 +3511,7 @@ func (e *Executor) FastAddInbound(tag string, params map[string]any) error {
 			e.inboundsMu.Unlock()
 			if inboundType == contracts.InboundTypeChain {
 				if e.ensureInboundRemovedFailClosed(api, tag) {
-					if rbErr := cli.RemoveRule(ctx, rTag); rbErr != nil {
-						log.Warn("[FastAddInbound] rollback RemoveRule failed after store error", "tag", tag, "ruleTag", rTag, "err", rbErr)
-					}
+					rollbackChainRule("after store error")
 					rollbackAutoOutbound("after store error")
 				} else {
 					log.Error("[FastAddInbound] live chain inbound could not be confirmed removed after store error; keeping routing rule/outbound intact (fail-closed)", "tag", tag)
@@ -4021,6 +4080,9 @@ func (e *Executor) Restore(ctx context.Context) error {
 		return nil
 	}
 
+	// Load and fetch remote routing rules BEFORE acquiring inboundOpMu (no network I/O under locks).
+	loadedRules, loadedRemote, loadedOK, loadRuleErrs := e.loadAndFetchRoutingRulesForRestore(ctx)
+
 	e.inboundOpMu.Lock()
 	opLocked := true
 	defer func() {
@@ -4060,10 +4122,31 @@ func (e *Executor) Restore(ctx context.Context) error {
 
 	restoredTags := make(map[string]struct{}, len(records))
 	dbXrayTags := make(map[string]struct{}, len(records))
-	var restoreErrs []error
+	restoreErrs := append([]error(nil), loadRuleErrs...)
 
 	if err := e.restoreOutboundsLocked(ctx, cli); err != nil {
 		restoreErrs = append(restoreErrs, err)
+	}
+
+	prevHadRules := e.hasRoutingRules()
+	if loadedOK {
+		validatedRules, validatedRemote, refErrs := e.filterRoutingRulesByOutboundsLocked(loadedRules, loadedRemote)
+		restoreErrs = append(restoreErrs, refErrs...)
+		e.replaceRoutingRulesLocked(validatedRules, validatedRemote)
+	}
+	hasRules := e.hasRoutingRules()
+	syncRulesAndSniff := hasRules || prevHadRules
+	rulesSynced := false
+	needsSniff := false
+	if syncRulesAndSniff {
+		resolved := e.snapshotResolvedRoutingRulesLocked()
+		needsSniff = routing.AnyEnabledHasDomainMatchers(resolved)
+		plannedChainRules := e.collectPlannedChainRulesLocked(records)
+		if err := e.syncRoutingRulesLocked(ctx, cli, plannedChainRules...); err != nil {
+			restoreErrs = append(restoreErrs, fmt.Errorf("restore routing rules: %w", err))
+		} else {
+			rulesSynced = true
+		}
 	}
 
 	for _, rec := range records {
@@ -4276,38 +4359,80 @@ func (e *Executor) Restore(ctx context.Context) error {
 		}
 		rTag := chainRuleTag(rec.Tag)
 		if inboundType == contracts.InboundTypeChain {
-			_ = cli.RemoveRule(ctx, rTag)
-			if outboundTag == "" {
-				_ = cli.RemoveOutbound(ctx, outTag)
-
-				if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
-					safeErr := sanitizeOutboundCLIError(err, rec.ChainOutboundURI)
-					log.Error("[Restore] failed to replay chain outbound",
-						"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", safeErr)
+			if hasRules {
+				if outboundTag == "" {
+					_ = cli.RemoveOutbound(ctx, outTag)
+					if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
+						safeErr := sanitizeOutboundCLIError(err, rec.ChainOutboundURI)
+						log.Error("[Restore] failed to replay chain outbound",
+							"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", safeErr)
+						cleanupTempCertFiles(tempCertFiles)
+						restoreErrs = append(restoreErrs, fmt.Errorf("restore chain outbound %s: %w", rec.Tag, safeErr))
+						continue
+					}
+					pendingRule := routing.XrayChainRule{
+						RuleTag:     rTag,
+						InboundTag:  rec.Tag,
+						OutboundTag: outTag,
+					}
+					if err := e.syncRoutingRulesLocked(ctx, cli, pendingRule); err != nil {
+						log.Error("[Restore] failed to pin legacy chain rule", "inbound", rec.Tag, "ruleTag", rTag, "err", err)
+						_ = cli.RemoveOutbound(ctx, outTag)
+						cleanupTempCertFiles(tempCertFiles)
+						restoreErrs = append(restoreErrs, fmt.Errorf("restore chain rule %s: %w", rec.Tag, err))
+						continue
+					}
+				} else if !rulesSynced {
+					log.Error("[Restore] routing rule sync failed earlier; skipping bound chain inbound (fail-closed)",
+						"inbound", rec.Tag, "outbound_tag", outboundTag)
 					cleanupTempCertFiles(tempCertFiles)
-					restoreErrs = append(restoreErrs, fmt.Errorf("restore chain outbound %s: %w", rec.Tag, safeErr))
+					restoreErrs = append(restoreErrs, fmt.Errorf("restore chain inbound %s: routing rules not synced (fail-closed)", rec.Tag))
+					continue
+				}
+			} else {
+				_ = cli.RemoveRule(ctx, rTag)
+				if outboundTag == "" {
+					_ = cli.RemoveOutbound(ctx, outTag)
+
+					if err := cli.AddOutbound(ctx, chainOutboundJSON); err != nil {
+						safeErr := sanitizeOutboundCLIError(err, rec.ChainOutboundURI)
+						log.Error("[Restore] failed to replay chain outbound",
+							"inbound", rec.Tag, "chain_uri", chain.RedactURI(rec.ChainOutboundURI), "err", safeErr)
+						cleanupTempCertFiles(tempCertFiles)
+						restoreErrs = append(restoreErrs, fmt.Errorf("restore chain outbound %s: %w", rec.Tag, safeErr))
+						continue
+					}
+				}
+				if err := cli.AddRule(ctx, rTag, rec.Tag, outTag); err != nil {
+					log.Error("[Restore] failed to replay chain rule", "inbound", rec.Tag, "ruleTag", rTag, "err", err)
+					if outboundTag == "" {
+						_ = cli.RemoveOutbound(ctx, outTag)
+					}
+					cleanupTempCertFiles(tempCertFiles)
+					restoreErrs = append(restoreErrs, fmt.Errorf("restore chain rule %s: %w", rec.Tag, err))
 					continue
 				}
 			}
-			if err := cli.AddRule(ctx, rTag, rec.Tag, outTag); err != nil {
-				log.Error("[Restore] failed to replay chain rule", "inbound", rec.Tag, "ruleTag", rTag, "err", err)
-				if outboundTag == "" {
-					_ = cli.RemoveOutbound(ctx, outTag)
-				}
-				cleanupTempCertFiles(tempCertFiles)
-				restoreErrs = append(restoreErrs, fmt.Errorf("restore chain rule %s: %w", rec.Tag, err))
-				continue
-			}
 		}
 
-		if err := e.addInboundNativeInternal(nativeJSON, inboundAddOptions{
+		addOpts := inboundAddOptions{
 			meta:          meta,
 			certSource:    certSource,
 			certDomain:    rec.CertDomain,
 			tempCertFiles: tempCertFiles,
 			persist:       false,
 			reconcile:     false,
-		}); err != nil {
+		}
+		if inboundType == contracts.InboundTypeDirect && needsSniff {
+			if sniffedJSON, injected, sniffErr := injectRouteOnlySniffing(nativeJSON); sniffErr != nil {
+				log.Warn("[Restore] failed to inject auto route-only sniffing", "inbound", rec.Tag, "err", sniffErr)
+			} else if injected {
+				addOpts.runtimeNativeJSON = sniffedJSON
+				addOpts.autoSniffInjected = true
+			}
+		}
+
+		if err := e.addInboundNativeInternal(nativeJSON, addOpts); err != nil {
 			log.Error("[Restore] failed to restore inbound", "inbound", rec.Tag, "err", err)
 			if inboundType == contracts.InboundTypeChain {
 				if e.ensureInboundRemovedFailClosed(api, rec.Tag) {
@@ -4332,6 +4457,12 @@ func (e *Executor) Restore(ctx context.Context) error {
 	// currently live xray inbound tags.
 	for _, liveTag := range e.syncInboundsFromXrayLocked() {
 		restoredTags[liveTag] = struct{}{}
+	}
+
+	if syncRulesAndSniff {
+		if err := e.applyAutoSniffLocked(needsSniff, true); err != nil {
+			restoreErrs = append(restoreErrs, fmt.Errorf("restore auto-sniff: %w", err))
+		}
 	}
 
 	// Evict stale e.inbounds entries that failed or skipped restoration (and are not

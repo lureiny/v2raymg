@@ -873,16 +873,23 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 			}
 		}
 
-		// Pre-check shared outbound references BEFORE deleting the inbound so
-		// neither the inbound nor the outbound is removed on conflict.
+		// Pre-check shared outbound references (inbounds and routing rules) BEFORE
+		// deleting the inbound so neither the inbound nor the outbound is removed on conflict.
 		if req.GetDeleteOutbound() && boundOutboundTag != "" {
-			var otherRefs []string
+			var (
+				otherRefs []string
+				ruleRefs  []string
+			)
 			otherRefs, refCheckErr = s.findInboundsReferencingOutbound(c, ct, boundOutboundTag, name)
 			if refCheckErr != nil {
 				return refCheckErr
 			}
-			if len(otherRefs) > 0 {
-				conflictMsg = fmt.Sprintf("outbound %s:%s is still referenced by other active inbound(s): %s; omit delete_outbound or delete referencing inbound(s) first", ct, boundOutboundTag, strings.Join(otherRefs, ", "))
+			ruleRefs, refCheckErr = s.findRoutingRulesReferencingOutbound(c, ct, boundOutboundTag)
+			if refCheckErr != nil {
+				return refCheckErr
+			}
+			if len(otherRefs) > 0 || len(ruleRefs) > 0 {
+				conflictMsg = formatOutboundRefConflict(ct, boundOutboundTag, otherRefs, ruleRefs, true)
 				return fmt.Errorf("%s", conflictMsg)
 			}
 		}

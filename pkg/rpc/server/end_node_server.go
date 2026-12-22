@@ -53,11 +53,12 @@ type EndNodeServer struct {
 	statsCollector BandwidthStatsCollector
 
 	// injected dependencies
-	userMgr       *usermanager.UserManager
-	containerMgr  *container.ContainerMgr
-	subMgr        *subscription.Manager
-	inboundStore  store.InboundStore
-	chainRelayMgr *chainrelay.Manager
+	userMgr          *usermanager.UserManager
+	containerMgr     *container.ContainerMgr
+	subMgr           *subscription.Manager
+	inboundStore     store.InboundStore
+	routingRuleStore store.RoutingRuleStore
+	chainRelayMgr    *chainrelay.Manager
 
 	// inboundOpMu serializes cross-container tag uniqueness checks and
 	// inbound mutations (FastAddInbound / AddInbound / DeleteInboundByName)
@@ -107,6 +108,15 @@ func (s *EndNodeServer) SetInboundStore(st store.InboundStore) {
 		return
 	}
 	s.inboundStore = st
+}
+
+// SetRoutingRuleStore injects the persistent routing rule store used to block
+// deleting outbounds that are still referenced by enabled or disabled rules.
+func (s *EndNodeServer) SetRoutingRuleStore(st store.RoutingRuleStore) {
+	if s == nil {
+		return
+	}
+	s.routingRuleStore = st
 }
 
 // SetChainRelayManager injects the chain relay manager used for provisioning,
@@ -182,6 +192,11 @@ var methodRspMap = map[string]interface{}{
 	"UpdateOutbound":       &proto.OutboundOpRsp{},
 	"DeleteOutbound":       &proto.OutboundOpRsp{},
 	"ListOutbounds":        &proto.ListOutboundsRsp{},
+	"AddRoutingRule":       &proto.RoutingRuleOpRsp{},
+	"UpdateRoutingRule":    &proto.RoutingRuleOpRsp{},
+	"DeleteRoutingRule":    &proto.RoutingRuleOpRsp{},
+	"ListRoutingRules":     &proto.ListRoutingRulesRsp{},
+	"RefreshRoutingRules":  &proto.RefreshRoutingRulesRsp{},
 }
 
 // newEmptyRsp returns a fresh, per-call response instance for the given method.

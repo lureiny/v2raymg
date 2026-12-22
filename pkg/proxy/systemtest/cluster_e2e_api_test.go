@@ -1515,6 +1515,270 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		requireOK(t, "DELETE oneClickEx2 after oneClickIn2 delete_outbound=true", code, body, err)
 	})
 
+	t.Run("routing_rules", func(t *testing.T) {
+		const (
+			rrUser     = "e2e-rr-normal"
+			rrPass     = "e2e-rr-pass-123456"
+			rrObTag    = "e2e-rr-ob"
+			rrChainTag = "e2e-rr-chain"
+			rrRulePxy  = "e2e-rr-proxy"
+			rrRuleBlk  = "e2e-rr-block"
+		)
+		t.Cleanup(func() {
+			_, _, _ = nodeA.apiDelete("/api/routing/rules/"+rrRulePxy+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+			_, _, _ = nodeA.apiDelete("/api/routing/rules/"+rrRuleBlk+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+			_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{"target": nodeA.name, "container": "mihomo", "name": rrChainTag})
+			_, _, _ = nodeA.apiDelete("/api/outbounds/"+rrObTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+			_, _, _ = nodeA.apiDelete("/api/user", map[string]any{"target": nodeA.name, "user": rrUser})
+		})
+
+		// 1. Empty baseline GET /api/routing/rules.
+		code, body, err := nodeA.apiGet("/api/routing/rules", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/routing/rules (empty baseline)", code, body, err)
+		var emptyResp struct {
+			Nodes  map[string][]any  `json:"nodes"`
+			Failed map[string]string `json:"failed"`
+		}
+		if err := json.Unmarshal(body, &emptyResp); err != nil {
+			t.Fatalf("decode empty GET /api/routing/rules: %v (body=%s)", err, truncate(string(body), 500))
+		}
+		if len(emptyResp.Failed) != 0 {
+			t.Fatalf("empty GET /api/routing/rules unexpected failed: %+v", emptyResp.Failed)
+		}
+		if rules, ok := emptyResp.Nodes[nodeA.name]; !ok || len(rules) != 0 {
+			t.Fatalf("empty GET /api/routing/rules expected 0 rules for %s, got ok=%v rules=%+v", nodeA.name, ok, rules)
+		}
+
+		// 2. Non-admin JWT returns 403 on all 5 routing rule routes.
+		code, body, err = nodeA.apiPost("/api/user", map[string]any{
+			"target": nodeA.name,
+			"user":   rrUser,
+			"pwd":    rrPass,
+			"role":   "normal",
+			"ttl":    86400,
+			"group":  "default",
+		})
+		requireOK(t, "POST /api/user (rrUser)", code, body, err)
+		normalJWT := loginAPIUser(t, nodeA, rrUser, rrPass)
+		for _, tc := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/routing/rules", nil},
+			{http.MethodPost, "/api/routing/rules", map[string]any{"container": "mihomo", "tag": rrRuleBlk, "outbound_tag": "block", "domain_suffix": []string{"denied.example.test"}}},
+			{http.MethodPut, "/api/routing/rules/" + rrRuleBlk, map[string]any{"container": "mihomo", "outbound_tag": "block", "domain_suffix": []string{"denied.example.test"}}},
+			{http.MethodDelete, "/api/routing/rules/" + rrRuleBlk + "?container=mihomo", nil},
+			{http.MethodPost, "/api/routing/rules/refresh", map[string]any{"container": "mihomo"}},
+		} {
+			cCode, cBody, cErr := apiDoWithBearer(t, nodeA, tc.method, tc.path, nil, normalJWT, tc.body)
+			if cErr != nil {
+				t.Fatalf("%s %s with normal JWT: %v", tc.method, tc.path, cErr)
+			}
+			if cCode != http.StatusForbidden {
+				t.Errorf("%s %s with normal JWT: got %d, want 403 (body=%s)", tc.method, tc.path, cCode, truncate(string(cBody), 300))
+			}
+		}
+
+		// 3. Mode A containers (hysteria, snell) return 400 on POST /api/routing/rules.
+		for _, ct := range []string{"hysteria", "snell"} {
+			cCode, cBody, cErr := nodeA.apiPost("/api/routing/rules", map[string]any{
+				"target":        nodeA.name,
+				"container":     ct,
+				"tag":           "e2e-rr-modea-" + ct,
+				"outbound_tag":  "block",
+				"domain_suffix": []string{"modea.example.test"},
+			})
+			if cErr != nil {
+				t.Fatalf("POST /api/routing/rules mode A %s: %v", ct, cErr)
+			}
+			if cCode != http.StatusBadRequest {
+				t.Errorf("POST /api/routing/rules mode A %s: got %d, want 400 (body=%s)", ct, cCode, truncate(string(cBody), 300))
+			}
+		}
+
+		// 4. Create outbound + chain inbound + outbound-backed rule + block rule.
+		code, body, err = nodeA.apiPost("/api/outbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"tag":       rrObTag,
+			"uri":       "socks5://203.0.113.70:1080#RROb",
+			"remark":    "Routing rule outbound",
+		})
+		requireOK(t, "POST /api/outbounds (rrObTag)", code, body, err)
+
+		code, body, err = nodeA.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeA.name,
+			"tag":          rrChainTag,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"inbound_type": "chain",
+			"outbound_tag": rrObTag,
+			"groups":       []string{"default"},
+		})
+		requireOK(t, "POST /api/inbound/fast (rrChainTag)", code, body, err)
+
+		code, body, err = nodeA.apiPost("/api/routing/rules", map[string]any{
+			"target":        nodeA.name,
+			"container":     "mihomo",
+			"tag":           rrRulePxy,
+			"priority":      10,
+			"enabled":       true,
+			"outbound_tag":  rrObTag,
+			"domain_suffix": []string{"rr-proxy.example.test"},
+			"remark":        "proxy rule",
+		})
+		requireOK(t, "POST /api/routing/rules (outbound-backed)", code, body, err)
+
+		code, body, err = nodeA.apiPost("/api/routing/rules", map[string]any{
+			"target":        nodeA.name,
+			"container":     "mihomo",
+			"tag":           rrRuleBlk,
+			"priority":      20,
+			"enabled":       true,
+			"outbound_tag":  "block",
+			"domain_suffix": []string{"rr-block.example.test"},
+			"remark":        "block rule",
+		})
+		requireOK(t, "POST /api/routing/rules (block)", code, body, err)
+
+		// Verify populated listing from peer nodeC.
+		type rrView struct {
+			Tag         string   `json:"tag"`
+			Priority    int32    `json:"priority"`
+			Enabled     bool     `json:"enabled"`
+			OutboundTag string   `json:"outbound_tag"`
+			Suffix      []string `json:"domain_suffix"`
+		}
+		listRules := func(label string) []rrView {
+			t.Helper()
+			lCode, lBody, lErr := nodeC.apiGet("/api/routing/rules", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+			requireOK(t, label, lCode, lBody, lErr)
+			var resp struct {
+				Nodes  map[string][]rrView `json:"nodes"`
+				Failed map[string]string   `json:"failed"`
+			}
+			if err := json.Unmarshal(lBody, &resp); err != nil {
+				t.Fatalf("%s decode: %v (body=%s)", label, err, truncate(string(lBody), 600))
+			}
+			if len(resp.Failed) != 0 {
+				t.Fatalf("%s unexpected failed: %+v", label, resp.Failed)
+			}
+			return resp.Nodes[nodeA.name]
+		}
+		rules := listRules("GET /api/routing/rules (populated)")
+		if len(rules) != 2 || rules[0].Tag != rrRulePxy || !rules[0].Enabled || rules[0].OutboundTag != rrObTag ||
+			rules[1].Tag != rrRuleBlk || !rules[1].Enabled || rules[1].OutboundTag != "block" {
+			t.Fatalf("unexpected populated routing rules: %+v", rules)
+		}
+
+		// 5. PUT /api/routing/rules/:tag updates priority and preserves explicit enabled:false.
+		code, body, err = nodeA.apiPut("/api/routing/rules/"+rrRulePxy, map[string]any{
+			"target":        nodeA.name,
+			"container":     "mihomo",
+			"priority":      5,
+			"enabled":       false,
+			"outbound_tag":  rrObTag,
+			"domain_suffix": []string{"rr-proxy.example.test"},
+			"remark":        "proxy rule disabled",
+		})
+		requireOK(t, "PUT /api/routing/rules/:tag (disable)", code, body, err)
+		rules = listRules("GET /api/routing/rules (after disable)")
+		if len(rules) != 2 || rules[0].Tag != rrRulePxy || rules[0].Priority != 5 || rules[0].Enabled {
+			t.Fatalf("expected disabled priority-5 %s, got: %+v", rrRulePxy, rules)
+		}
+
+		// 6. DELETE /api/outbounds/:tag returns 409 while referenced by routing rule (even when enabled:false!).
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+rrObTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		if err != nil {
+			t.Fatalf("DELETE outbound referenced by disabled routing rule: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("DELETE outbound referenced by disabled routing rule: got %d, want 409 (body=%s)", code, truncate(string(body), 400))
+		}
+		if !strings.Contains(string(body), rrRulePxy) {
+			t.Errorf("DELETE outbound 409 missing routing rule ref %q: %s", rrRulePxy, truncate(string(body), 400))
+		}
+
+		// 7. DELETE /api/inbounds with delete_outbound:true returns 409 atomically, leaving inbound, outbound, and rule intact!
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":          nodeA.name,
+			"container":       "mihomo",
+			"name":            rrChainTag,
+			"delete_outbound": true,
+		})
+		if err != nil {
+			t.Fatalf("DELETE chain inbound delete_outbound=true with routing rule ref: %v", err)
+		}
+		if code != http.StatusConflict {
+			t.Fatalf("DELETE chain inbound delete_outbound=true with routing rule ref: got %d, want 409 (body=%s)", code, truncate(string(body), 400))
+		}
+		if !strings.Contains(string(body), rrRulePxy) {
+			t.Errorf("DELETE chain inbound 409 missing routing rule ref %q: %s", rrRulePxy, truncate(string(body), 400))
+		}
+		code, body, err = nodeC.apiGet("/api/inbound", url.Values{"target": {nodeA.name}, "src_tag": {rrChainTag}, "container": {"mihomo"}})
+		requireOK(t, "chain inbound intact after 409", code, body, err)
+		code, body, err = nodeC.apiGet("/api/outbounds", url.Values{"target": {nodeA.name}, "container": {"mihomo"}})
+		requireOK(t, "GET /api/outbounds after 409", code, body, err)
+		if !strings.Contains(string(body), rrObTag) {
+			t.Fatalf("outbound %q missing after 409: %s", rrObTag, truncate(string(body), 500))
+		}
+		if r := listRules("GET /api/routing/rules after 409"); len(r) != 2 || r[0].Tag != rrRulePxy {
+			t.Fatalf("routing rules mutated after 409: %+v", r)
+		}
+
+		// 8. PUT /api/routing/rules/:tag restores rule to enabled:true, priority:10.
+		code, body, err = nodeA.apiPut("/api/routing/rules/"+rrRulePxy, map[string]any{
+			"target":        nodeA.name,
+			"container":     "mihomo",
+			"priority":      10,
+			"enabled":       true,
+			"outbound_tag":  rrObTag,
+			"domain_suffix": []string{"rr-proxy.example.test"},
+			"remark":        "proxy rule restored",
+		})
+		requireOK(t, "PUT /api/routing/rules/:tag (restore)", code, body, err)
+		rules = listRules("GET /api/routing/rules (after restore)")
+		if len(rules) != 2 || rules[0].Tag != rrRulePxy || rules[0].Priority != 10 || !rules[0].Enabled {
+			t.Fatalf("expected restored enabled priority-10 %s, got: %+v", rrRulePxy, rules)
+		}
+
+		// 9. POST /api/routing/rules/refresh returns 200.
+		code, body, err = nodeA.apiPost("/api/routing/rules/refresh", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+		})
+		requireOK(t, "POST /api/routing/rules/refresh", code, body, err)
+		var refreshResp struct {
+			Code    int  `json:"code"`
+			Changed bool `json:"changed"`
+		}
+		if err := json.Unmarshal(body, &refreshResp); err != nil {
+			t.Fatalf("decode refresh resp: %v (body=%s)", err, truncate(string(body), 400))
+		}
+		if refreshResp.Code != 0 || refreshResp.Changed {
+			t.Fatalf("unexpected refresh resp: %+v", refreshResp)
+		}
+
+		// 10. Clean up rules, remove chain inbound, and verify DELETE /api/outbounds/:tag now returns 200.
+		code, body, err = nodeA.apiDelete("/api/routing/rules/"+rrRulePxy+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		requireOK(t, "DELETE /api/routing/rules/"+rrRulePxy, code, body, err)
+		code, body, err = nodeA.apiDelete("/api/routing/rules/"+rrRuleBlk+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		requireOK(t, "DELETE /api/routing/rules/"+rrRuleBlk, code, body, err)
+		if r := listRules("GET /api/routing/rules (after delete)"); len(r) != 0 {
+			t.Fatalf("expected 0 rules after delete, got: %+v", r)
+		}
+
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeA.name,
+			"container": "mihomo",
+			"name":      rrChainTag,
+		})
+		requireOK(t, "DELETE rrChainTag", code, body, err)
+		code, body, err = nodeA.apiDelete("/api/outbounds/"+rrObTag+"?target="+url.QueryEscape(nodeA.name)+"&container=mihomo", nil)
+		requireOK(t, "DELETE /api/outbounds/"+rrObTag+" after clearing rule and inbound", code, body, err)
+	})
+
 	const sharedChainTag = "e2e-chain-shared"
 	t.Cleanup(func() {
 		_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{
@@ -2562,6 +2826,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			"list_inbounds",
 			"list_nodes",
 			"list_outbounds",
+			"list_routing_rules",
 			"list_users",
 		}
 		if strings.Join(gotAdminTools, ",") != strings.Join(wantAdminTools, ",") {
@@ -3075,7 +3340,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		mcpHeaders := map[string]string{
 			"Accept": "application/json, text/event-stream",
 		}
-		// POST /mcp — tools/list returns the 10 read-only tools.
+		// POST /mcp — tools/list returns the 11 read-only tools.
 		code, body, err := nodeA.apiDoWithHeaders(http.MethodPost, "/mcp", nil, mcpHeaders, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -3093,8 +3358,8 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		if err := json.Unmarshal(body, &listResp); err != nil {
 			t.Fatalf("POST /mcp tools/list decode: %v (body=%s)", err, truncate(string(body), 600))
 		}
-		if len(listResp.Result.Tools) != 10 {
-			t.Errorf("POST /mcp tools/list: got %d tools, want 10 (body=%s)",
+		if len(listResp.Result.Tools) != 11 {
+			t.Errorf("POST /mcp tools/list: got %d tools, want 11 (body=%s)",
 				len(listResp.Result.Tools), truncate(string(body), 600))
 		}
 

@@ -263,9 +263,15 @@ func (s *EndNodeServer) DeleteOutbound(ctx context.Context, req *proto.DeleteOut
 			errMsg = fmt.Sprintf("check inbound references for outbound %s:%s failed: %v", ct, tag, refErr)
 			return refErr
 		}
-		if len(refs) > 0 {
+		ruleRefs, ruleRefErr := s.findRoutingRulesReferencingOutbound(c, ct, tag)
+		if ruleRefErr != nil {
+			errCode = outboundErrCodeInternal
+			errMsg = fmt.Sprintf("check routing rule references for outbound %s:%s failed: %v", ct, tag, ruleRefErr)
+			return ruleRefErr
+		}
+		if len(refs) > 0 || len(ruleRefs) > 0 {
 			errCode = outboundErrCodeConflict
-			errMsg = fmt.Sprintf("outbound %s:%s is still referenced by active inbound(s): %s; delete referencing inbound(s) first", ct, tag, strings.Join(refs, ", "))
+			errMsg = formatOutboundRefConflict(ct, tag, refs, ruleRefs, false)
 			return fmt.Errorf("%s", errMsg)
 		}
 		if prev, found := om.GetOutbound(tag); found && prev.ChainRef != nil && !prev.ChainRef.IsEmpty() {

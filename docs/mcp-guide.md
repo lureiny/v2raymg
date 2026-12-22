@@ -11,7 +11,7 @@ v2raymg 在现有 HTTP 管理服务中内嵌了符合 **Model Context Protocol (
   - `POST /mcp`：处理标准 MCP JSON-RPC 2.0 请求（`initialize`、`tools/list`、`tools/call` 等）并返回 JSON 响应。
   - `GET /mcp`：无状态模式下按 MCP 规范返回 `405 Method Not Allowed`。
   - `DELETE /mcp`：无状态模式下按 MCP 规范返回 `204 No Content`。
-- **同源执行（Single Source of Truth）**：全部 36 个业务接口均基于 `pkg/http/endpoint.go` 的 `Endpoint[Req, Resp]` 实现，HTTP 与 MCP 直接调用同一个 `Execute` 函数，鉴权、默认值、参数校验与多节点 gRPC 扇出行为完全一致。
+- **同源执行（Single Source of Truth）**：全部 41 个业务接口均基于 `pkg/http/endpoint.go` 的 `Endpoint[Req, Resp]` 实现，HTTP 与 MCP 直接调用同一个 `Execute` 函数，鉴权、默认值、参数校验与多节点 gRPC 扇出行为完全一致。
 
 ---
 
@@ -36,7 +36,7 @@ end_node:
 启动 `v2raymg server --conf config.yaml` 后，如果配置生效，日志会打印类似确认信息：
 
 ```text
-level=INFO msg="mcp server registered" read_only=true admin_tools=10 user_tools=3
+level=INFO msg="mcp server registered" read_only=true admin_tools=11 user_tools=3
 ```
 
 > **安全建议**：
@@ -61,8 +61,8 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=10 user_tools=
 | `mcp.enabled` | `mcp.read_only` | Admin (`X-Token` / Admin JWT) | 普通用户 (`normal` JWT) |
 |---|---|---|---|
 | `false`（默认） | 任意 | `/mcp` 返回 `404` | `/mcp` 返回 `404` |
-| `true` | `true`（默认） | **10 个**只读工具（关闭集群同步时为 **9 个**，不含 `get_node_groups`） | **3 个**只读工具：`get_node_status`、`list_users`、`get_profile` |
-| `true` | `false` | **36 个**工具（10 只读 + 26 写；关闭集群同步时为 **34 个**；11 个高危写工具带 `DestructiveHint: true`） | **7 个**工具：3 只读 + `rotate_inbound_port`、`rotate_all_ports`、`change_password`、`reset_auth_token` |
+| `true` | `true`（默认） | **11 个**只读工具（关闭集群同步时为 **10 个**，不含 `get_node_groups`） | **3 个**只读工具：`get_node_status`、`list_users`、`get_profile` |
+| `true` | `false` | **41 个**工具（11 只读 + 30 写；关闭集群同步时为 **39 个**；12 个高危写工具带 `DestructiveHint: true`） | **7 个**工具：3 只读 + `rotate_inbound_port`、`rotate_all_ports`、`change_password`、`reset_auth_token` |
 
 > **注意**：`get_profile`、`change_password`、`reset_auth_token` 需要用户身份上下文。若使用 `X-Token`（无用户名）调用这三个工具，会返回 `isError: true`（`"JWT required"`）；管理员查看或维护他人账户请改用 `list_users`、`update_user`、`reset_user`、`rotate_inbound_port`（传 `username`）等工具。
 
@@ -80,13 +80,13 @@ level=INFO msg="mcp server registered" read_only=true admin_tools=10 user_tools=
    - `list_inbounds`（及 `GET /api/inbounds`）对 `chain` 入站仅返回脱敏后的 `chain_protocol` 与 `chain_target`（`host:port`），绝不返回包含后端密钥/密码的原始 `chain_uri`；`list_outbounds` / `add_outbound` / `update_outbound` 同样绝不返回原始 `uri`。
    - **集群内联动（`chain_target` / Option A `ChainRelay`）零凭据暴露**：`fast_add_inbound` / `add_outbound` / `update_outbound` 指定 `chain_target` 时，自动签发的 `outbound_uri` 与 Hysteria relay `auth_token` 仅在集群加密 gRPC 平面内流转；MCP 响应与错误文本仅保留非敏感拓扑元数据 `chain_ref`（`exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id`）及 `tag`，错误消息亦经 `SanitizeChainURIError`（含 SIP002 `ss://` 与 `vmess://` 解码凭据）统一脱敏。
 3. **高危注解（`ToolAnnotations`）**：
-   - 所有 10 个只读工具标记 `ReadOnlyHint: true`。
-   - 11 个破坏性/高影响写工具（`delete_user`、`reset_user`、`reset_user_traffic`、`reset_auth_token`、`rotate_all_ports`、`change_password`、`delete_inbound`、`delete_outbound`、`delete_cert`、`set_container_enabled`、`update_node_binary`）标记 `DestructiveHint: true`，配合客户端提示人工确认。
+   - 所有 11 个只读工具标记 `ReadOnlyHint: true`。
+   - 12 个破坏性/高影响写工具（`delete_user`、`reset_user`、`reset_user_traffic`、`reset_auth_token`、`rotate_all_ports`、`change_password`、`delete_inbound`、`delete_outbound`、`delete_routing_rule`、`delete_cert`、`set_container_enabled`、`update_node_binary`）标记 `DestructiveHint: true`，配合客户端提示人工确认。
 4. **故意不暴露的 9 个 HTTP 路由**：
    - `POST /api/login`、`POST /api/logout`（凭据应由客户端 Header 注入，避免密码/登出进入对话历史）
    - `POST /api/authHysteria2`（Hysteria2 内核鉴权回调）
    - `GET /sub`（聚合订阅文本体量大且含明文节点凭据）
-   - `POST /api/sub/once`、`GET /api/sub/once`、`DELETE /api/sub/once/:id`（单节点一次性订阅令牌管理保持 HTTP-only，保持 MCP 工具数为 36，避免向 MCP 暴露明文一次性订阅凭据）
+   - `POST /api/sub/once`、`GET /api/sub/once`、`DELETE /api/sub/once/:id`（单节点一次性订阅令牌管理保持 HTTP-only，保持 MCP 工具数为 41，避免向 MCP 暴露明文一次性订阅凭据）
    - `GET /help/*relativePath`（MCP `tools/list` 已内置 Schema 与描述）
    - `GET /api/metrics`（Prometheus 原文体量大，且仅接受 `X-Token`、不支持 JWT；MCP 应改用结构化 `get_node_status`）
 
@@ -234,7 +234,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 
 ---
 
-## 6. 全量 MCP 工具参考（36 个）
+## 6. 全量 MCP 工具参考（41 个）
 
 ### 通用调用约定
 
@@ -245,7 +245,7 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
   - 调用成功时，`result.content[0].text` 为序列化后的 JSON 字符串。
   - 任何校验失败、无节点可用、权限不足或业务错误，均会返回 MCP `isError: true`（包含兼容旧 HTTP 语义返回 `HTTP 200 + code=300/301/404` 的错误路径；端口轮换等非零返回码会保留完整 JSON 结构并标记 `isError: true`）。
 
-### 6.1 只读工具（10 个，`read_only: true` 下可用）
+### 6.1 只读工具（11 个，`read_only: true` 下可用）
 
 | MCP 工具名 | 对应 HTTP 路由 | 权限 | 参数说明 | 功能与注意事项 |
 |---|---|---|---|---|
@@ -256,11 +256,12 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 | `list_containers` | `GET /api/containers` | `ScopeAdmin` | `target?`（默认 `"all"`）、`include_disabled?`（默认 `false`） | 获取目标节点已启用的 container 类型（`nodes`，始终仅含已启用项，如 `xray`/`mihomo`/`singbox`/`hysteria`/`snell`）及能力/状态详情（`details.<node>[]` 含 `type`、`supports_chain`、`enabled`、`state`、`version`、`source`；`include_disabled=true` 时包含已禁用/未加载容器） |
 | `list_inbounds` | `GET /api/inbounds` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出全部 container 的全量 inbound 元数据（管理员视角不受用户分组过滤），含 `container`、`name`、`inbound_type`（`"direct"`\|`"chain"`）、`groups`、`remark`、`outbound_tag?`（统一出站池绑定 tag）、`chain_ref?`（从绑定 outbound 实时丰富的出口拓扑与 `relay_id`）及链式脱敏摘要 `chain_protocol`、`chain_target`（不含原始 `chain_uri`） |
 | `list_outbounds` | `GET /api/outbounds` | `ScopeAdmin` | `target?`（默认 `"all"`）、`container?`（`""`/`"all"`/`"xray"`/`"mihomo"`/`"singbox"`） | 列出目标节点上的独立 outbound 脱敏摘要（含 `tag`、`container`、`protocol`、`target`、`remark`、`chain_ref?`、`managed_by?`、`created_at`、`updated_at`，绝不含原始 `uri`） |
+| `list_routing_rules` | `GET /api/routing/rules` | `ScopeAdmin` | `target?`（默认 `"all"`）、`container?`（`""`/`"all"`/`"xray"`/`"mihomo"`/`"singbox"`） | 列出目标节点上的服务端路由规则及运行期远程规则列表状态（`remote_hash`、`remote_updated_at`、`remote_entry_count`、`remote_last_error`） |
 | `get_inbound` | `GET /api/inbound` | `ScopeAdmin` | `target?`（默认 `"all"`）、`src_tag?`、`container?`（`""` 或 `"all"` 查全部；支持 `"hysteria2"`→`"hysteria"`、`"sing-box"`→`"singbox"` 归一化） | 跨全部容器（`xray`/`mihomo`/`singbox`/`snell`/`hysteria` 等）获取统一 `Detail` / `[]Detail` 详细配置（含 `outbound_tag?`、`chain_ref?`）；省略 `src_tag` 返回全量数组；传 `src_tag` + `container` 时校验归属并拒绝跨容器误匹配（兼容无 `"container"` 的旧版单对象与数组响应；混合集群部分节点失败含旧版 Code `901` 仅记日志并返回其余节点数据）；MCP 返回自动脱敏所有凭据为 `"[REDACTED]"` |
 | `list_certs` | `GET /api/getCerts` | `ScopeAdmin` | `target?`（默认 `"all"`） | 列出目标节点上的 TLS 证书信息（返回 `map[node][]Cert`，含 `domain`、`key_file`、`cert_file`、`expire_time`） |
 | `get_node_groups` | `GET /api/node/:name/groups` | `ScopeAdmin`（集群启用） | `name`（必填） | 获取指定节点所属 group 列表 |
 
-### 6.2 写操作工具（26 个，需 `end_node.mcp.read_only: false`）
+### 6.2 写操作工具（30 个，需 `end_node.mcp.read_only: false`）
 
 #### 用户与自助管理（12 个）
 
@@ -294,7 +295,16 @@ curl -sS -X POST "http://127.0.0.1:8080/mcp" \
 |---|---|---|---|---|
 | `add_outbound` | `POST /api/outbounds` | `ScopeAdmin` | 否 | `container`（必填：`xray`/`mihomo`/`singbox`；Mode A `hysteria`/`snell` 返回 `400`）、`tag`（必填，禁止 `__` 前缀与保留名）、`uri?`（与 `chain_target` 互斥）、`chain_target?`（`{node?, node_id?, container, inbound, host_override?}`；禁止与 `target="all"` 同用、禁止自环/嵌套）、`remark?`、`target?`（省略默认本节点；仅 `uri` 模式支持 `"all"`）；返回脱敏 `OutboundSummary`（不含原始 `uri`） |
 | `update_outbound` | `PUT /api/outbounds/:tag` | `ScopeAdmin` | 否 | `tag`（必填路径参数）、`container`（必填）、`uri?`（与 `chain_target` 互斥）、`chain_target?`（禁止与 `target="all"` 同用）、`remark?`、`target?`；保留 `created_at` 与 `managed_by`；切换/移除 `chain_ref` 时释放锁后同步级联吊销旧 relay，失败回滚新 relay 与内核状态 |
-| `delete_outbound` | `DELETE /api/outbounds/:tag` | `ScopeAdmin` | **是** | `tag`（必填路径参数）、`container`（必填）、`target?`（省略默认本节点，支持 `"all"`）；若仍被活跃入站引用则返回 409 冲突；无引用时删除 outbound 并释放锁后同步 best-effort 级联吊销出口 relay |
+| `delete_outbound` | `DELETE /api/outbounds/:tag` | `ScopeAdmin` | **是** | `tag`（必填路径参数）、`container`（必填）、`target?`（省略默认本节点，支持 `"all"`）；若仍被活跃入站或启用/禁用路由规则引用则返回 409 冲突；无引用时删除 outbound 并释放锁后同步 best-effort 级联吊销出口 relay |
+
+#### Routing Rules 管理（4 个）
+
+| MCP 工具名 | 对应 HTTP 路由 | 权限 | Destructive | 关键参数与说明 |
+|---|---|---|---|---|
+| `add_routing_rule` | `POST /api/routing/rules` | `ScopeAdmin` | 否 | `container`（必填：`xray`/`mihomo`/`singbox`）、`tag`（必填）、`outbound_tag`（必填：`direct`/`block`/已有 outbound）、`priority?`（省略默认 `100`，显式 `0` 保留）、`enabled?`（省略默认 `true`，显式 `false` 保留）、`inbounds?`（仅限 `direct` 入站）、`domain?`/`domain_suffix?`/`domain_keyword?`/`ip_cidr?`/`ports?`/`network?`/`remote_url?`/`remark?`、`target?` |
+| `update_routing_rule` | `PUT /api/routing/rules/:tag` | `ScopeAdmin` | 否 | `tag`（必填路径参数），其余同 `add_routing_rule`；不存在返回 404 |
+| `delete_routing_rule` | `DELETE /api/routing/rules/:tag` | `ScopeAdmin` | **是** | `tag`（必填路径参数）、`container`（必填）、`target?` |
+| `refresh_routing_rules` | `POST /api/routing/rules/refresh` | `ScopeAdmin` | 否 | `target?`、`container?`、`tag?`；手动触发远程规则列表刷新并返回 `changed` |
 
 #### 证书与集群节点控制（7 个）
 

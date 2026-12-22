@@ -66,6 +66,7 @@ var routeParamPatterns = []struct {
 	{regexp.MustCompile(`^/api/node/[^/]+/groups$`), "/api/node/:name/groups"},
 	{regexp.MustCompile(`^/api/containers/[^/]+$`), "/api/containers/:type"},
 	{regexp.MustCompile(`^/api/outbounds/[^/]+$`), "/api/outbounds/:tag"},
+	{regexp.MustCompile(`^/api/routing/rules/[^/]+$`), "/api/routing/rules/:tag"},
 	{regexp.MustCompile(`^/api/sub/once/[^/]+$`), "/api/sub/once/:id"},
 	{regexp.MustCompile(`^/help(/.*)?$`), "/help/*relativePath"},
 }
@@ -74,6 +75,9 @@ func normalizeRoutePath(path string) string {
 	// Drop any query string; routing only ever considers the path.
 	if i := strings.IndexByte(path, '?'); i >= 0 {
 		path = path[:i]
+	}
+	if path == "/api/routing/rules/refresh" {
+		return path
 	}
 	for _, p := range routeParamPatterns {
 		if p.re.MatchString(path) {

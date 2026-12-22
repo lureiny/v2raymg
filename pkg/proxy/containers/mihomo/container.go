@@ -16,6 +16,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
@@ -54,9 +55,11 @@ type MihomoContainer struct {
 	restClient    *RESTClient
 	cachedVersion string
 
-	inboundsMu sync.Mutex
-	inbounds   map[string]*MihomoInbound
-	outbounds  map[string]contracts.OutboundSpec
+	inboundsMu     sync.Mutex
+	inbounds       map[string]*MihomoInbound
+	outbounds      map[string]contracts.OutboundSpec
+	routingRules   map[string]contracts.RoutingRuleSpec
+	remoteResolved map[string]*routing.ParsedRuleSet
 
 	storeMgr *store.StoreManager
 
@@ -115,6 +118,7 @@ var (
 	_ container.InboundGroupUpdater = (*MihomoContainer)(nil)
 	_ container.InboundMetaProvider = (*MihomoContainer)(nil)
 	_ container.OutboundManager     = (*MihomoContainer)(nil)
+	_ container.RoutingRuleManager  = (*MihomoContainer)(nil)
 	_ container.StateProvider       = (*MihomoContainer)(nil)
 )
 
@@ -232,7 +236,7 @@ func (h *mihomoHooks) GetRunFunc() (func() error, func() error) {
 			cleanupSession()
 			return err
 		}
-		if err := h.c.restoreAndPushInbounds(); err != nil {
+		if err := h.c.restoreAndPushInboundsWithContext(s.ctx); err != nil {
 			cleanupSession()
 			_ = h.c.stopProcess()
 			return fmt.Errorf("mihomo: restore inbounds after start: %w", err)
@@ -258,9 +262,11 @@ func (h *mihomoHooks) GetRunFunc() (func() error, func() error) {
 // NewMihomoContainer builds a MihomoContainer from the given config and options.
 func NewMihomoContainer(cfg MihomoConfig, opts ...MihomoOption) (*MihomoContainer, error) {
 	c := &MihomoContainer{
-		cfg:       cfg,
-		inbounds:  make(map[string]*MihomoInbound),
-		outbounds: make(map[string]contracts.OutboundSpec),
+		cfg:            cfg,
+		inbounds:       make(map[string]*MihomoInbound),
+		outbounds:      make(map[string]contracts.OutboundSpec),
+		routingRules:   make(map[string]contracts.RoutingRuleSpec),
+		remoteResolved: make(map[string]*routing.ParsedRuleSet),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -522,8 +528,8 @@ func (c *MihomoContainer) SetInboundGroups(tag string, groups []string) error {
 // store is unreadable or mihomo rejected the config — both warrant caller
 // attention). reconcileUsers's per-user failures are already logged
 // internally and never propagated.
-func (c *MihomoContainer) Restore(_ context.Context) error {
-	if err := c.restoreAndPushInbounds(); err != nil {
+func (c *MihomoContainer) Restore(ctx context.Context) error {
+	if err := c.restoreAndPushInboundsWithContext(ctx); err != nil {
 		return err
 	}
 	c.reconcileUsers()
@@ -1313,6 +1319,10 @@ func (c *MihomoContainer) pushConfigWithSnapshot(inbounds []*MihomoInbound) erro
 }
 
 func (c *MihomoContainer) pushConfigWithSnapshotAndOutbounds(inbounds []*MihomoInbound, outbounds []contracts.OutboundSpec) error {
+	return c.pushConfigWithFullSnapshot(inbounds, outbounds, c.snapshotResolvedRulesLocked())
+}
+
+func (c *MihomoContainer) pushConfigWithFullSnapshot(inbounds []*MihomoInbound, outbounds []contracts.OutboundSpec, resolvedRules []routing.ResolvedRule) error {
 	c.mu.RLock()
 	closed := c.closed
 	rc := c.restClient
@@ -1324,7 +1334,7 @@ func (c *MihomoContainer) pushConfigWithSnapshotAndOutbounds(inbounds []*MihomoI
 		return nil
 	}
 
-	data, err := BuildConfigWithOutbounds(c.buildBaseConfig(), inbounds, outbounds)
+	data, err := BuildConfigFull(c.buildBaseConfig(), inbounds, outbounds, resolvedRules)
 	if err != nil {
 		return err
 	}
@@ -1382,139 +1392,185 @@ func (c *MihomoContainer) buildBaseConfig() mihomoInitialConfig {
 // earlier claim and be indistinguishable from a real conflict. A Stop/Start
 // cycle keeps its claims for the same reason: the records never went away.
 func (c *MihomoContainer) restoreAndPushInbounds() error {
+	return c.restoreAndPushInboundsWithContext(context.Background())
+}
+
+func (c *MihomoContainer) restoreAndPushInboundsWithContext(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var dropped []*MihomoInbound
 	dbMihomoTags := make(map[string]struct{})
 	keptPorts := make(map[uint32]struct{})
 	if c.storeMgr != nil {
-		c.inboundsMu.Lock()
-		if _, err := c.storeMgr.MigrateLegacyChainInbounds(); err != nil {
-			c.inboundsMu.Unlock()
-			return fmt.Errorf("migrate legacy chain inbounds: %w", err)
-		}
-		nextOutbounds, err := c.loadOutboundsFromStore()
+		// Prefetch remote routing rule URLs OUTSIDE c.inboundsMu so network I/O
+		// never blocks concurrent container operations.
+		fetched, err := c.prefetchRemoteRoutingRules(ctx, nil)
 		if err != nil {
-			c.inboundsMu.Unlock()
-			return fmt.Errorf("load outbound records: %w", err)
+			return fmt.Errorf("prefetch remote routing rules: %w", err)
 		}
-		records, err := c.storeMgr.InboundStore().Load()
-		if err != nil {
-			c.inboundsMu.Unlock()
-			return fmt.Errorf("load inbound records: %w", err)
-		}
-		outboundsSnapshot := outboundMapSlice(nextOutbounds)
-		prevInbounds := c.inbounds
-		nextInbounds := make(map[string]*MihomoInbound, len(records))
-		for _, rec := range records {
-			if rec.ContainerType != string(contracts.ContainerMihomo) {
-				continue
+
+		for attempt := 0; ; attempt++ {
+			c.inboundsMu.Lock()
+			if _, err := c.storeMgr.MigrateLegacyChainInbounds(); err != nil {
+				c.inboundsMu.Unlock()
+				return fmt.Errorf("migrate legacy chain inbounds: %w", err)
 			}
-			dbMihomoTags[rec.Tag] = struct{}{}
-			inb, err := FromNative(rec.NativeJSON)
+			nextOutbounds, err := c.loadOutboundsFromStore()
 			if err != nil {
-				// A single corrupt record shouldn't block startup. Log and
-				// skip — operator can fix or delete the record.
-				log.Warnf("mihomo: skip unrecoverable inbound record %q: %v", rec.Tag, err)
-				continue
+				c.inboundsMu.Unlock()
+				return fmt.Errorf("load outbound records: %w", err)
 			}
-			inboundType, err := contracts.NormalizeInboundType(rec.InboundType)
+			records, err := c.storeMgr.InboundStore().Load()
 			if err != nil {
-				log.Warnf("mihomo: skip inbound record %q with invalid inbound_type %q: %v", rec.Tag, rec.InboundType, err)
-				continue
+				c.inboundsMu.Unlock()
+				return fmt.Errorf("load inbound records: %w", err)
 			}
-			var obTag, chainURI string
-			var chainRef *contracts.ChainRef
-			if inboundType == contracts.InboundTypeChain {
-				obTag = strings.TrimSpace(rec.OutboundTag)
-				if obTag != "" {
-					if _, ok := nextOutbounds[obTag]; !ok {
-						log.Warnf("mihomo: skip chain inbound record %q referencing missing outbound %q (fail-closed)",
-							rec.Tag, obTag)
-						continue
+			outboundsSnapshot := outboundMapSlice(nextOutbounds)
+			prevInbounds := c.inbounds
+			nextInbounds := make(map[string]*MihomoInbound, len(records))
+			clear(dbMihomoTags)
+			clear(keptPorts)
+			dropped = nil
+			for _, rec := range records {
+				if rec.ContainerType != string(contracts.ContainerMihomo) {
+					continue
+				}
+				dbMihomoTags[rec.Tag] = struct{}{}
+				inb, err := FromNative(rec.NativeJSON)
+				if err != nil {
+					// A single corrupt record shouldn't block startup. Log and
+					// skip — operator can fix or delete the record.
+					log.Warnf("mihomo: skip unrecoverable inbound record %q: %v", rec.Tag, err)
+					continue
+				}
+				inboundType, err := contracts.NormalizeInboundType(rec.InboundType)
+				if err != nil {
+					log.Warnf("mihomo: skip inbound record %q with invalid inbound_type %q: %v", rec.Tag, rec.InboundType, err)
+					continue
+				}
+				var obTag, chainURI string
+				var chainRef *contracts.ChainRef
+				if inboundType == contracts.InboundTypeChain {
+					obTag = strings.TrimSpace(rec.OutboundTag)
+					if obTag != "" {
+						if _, ok := nextOutbounds[obTag]; !ok {
+							log.Warnf("mihomo: skip chain inbound record %q referencing missing outbound %q (fail-closed)",
+								rec.Tag, obTag)
+							continue
+						}
+						chainURI = ""
+						chainRef = nil
+					} else {
+						if err := c.ValidateChainURI(rec.ChainOutboundURI); err != nil {
+							log.Warnf("mihomo: skip chain inbound record %q with invalid chain_outbound_uri (%s): %v",
+								rec.Tag, chain.RedactURI(rec.ChainOutboundURI), err)
+							continue
+						}
+						chainURI = rec.ChainOutboundURI
+						if strings.TrimSpace(rec.ChainRefJSON) != "" {
+							var refErr error
+							chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
+							if refErr != nil {
+								log.Warnf("mihomo: invalid chain_ref_json for inbound %q, ignoring: %v", rec.Tag, refErr)
+							}
+						}
 					}
-					chainURI = ""
-					chainRef = nil
-				} else {
-					if err := c.ValidateChainURI(rec.ChainOutboundURI); err != nil {
-						log.Warnf("mihomo: skip chain inbound record %q with invalid chain_outbound_uri (%s): %v",
-							rec.Tag, chain.RedactURI(rec.ChainOutboundURI), err)
-						continue
-					}
-					chainURI = rec.ChainOutboundURI
-					if strings.TrimSpace(rec.ChainRefJSON) != "" {
-						var refErr error
-						chainRef, refErr = unmarshalChainRefJSON(rec.ChainRefJSON)
-						if refErr != nil {
-							log.Warnf("mihomo: invalid chain_ref_json for inbound %q, ignoring: %v", rec.Tag, refErr)
+					if inb.ListenAddr() != "127.0.0.1" {
+						inb.DefaultInbound.SetListenAddr("127.0.0.1")
+						if inb.ProtocolParams != nil {
+							inb.ProtocolParams.ListenAddr = "127.0.0.1"
 						}
 					}
 				}
-				if inb.ListenAddr() != "127.0.0.1" {
-					inb.DefaultInbound.SetListenAddr("127.0.0.1")
-					if inb.ProtocolParams != nil {
-						inb.ProtocolParams.ListenAddr = "127.0.0.1"
+				inboundGroups, err := contracts.NormalizeGroups(rec.Groups)
+				if err != nil {
+					log.Warnf("mihomo: skip inbound record %q with invalid groups: %v", rec.Tag, err)
+					continue
+				}
+				inb.SetMeta(contracts.InboundMeta{
+					InboundType:      inboundType,
+					Groups:           inboundGroups,
+					ChainOutboundURI: chainURI,
+					OutboundTag:      obTag,
+					Remark:           rec.Remark,
+					ChainRef:         chainRef,
+				})
+				// Re-attach user manager to restored inbounds so user-event and
+				// reconcile paths can call AddUser/RemoveUser/ReleaseAllUserPorts.
+				if c.userMgr != nil {
+					inb.SetUserManager(c.userMgr)
+				}
+				// Preserve prior addedUsers snapshot for same-tag same-port inbounds
+				// so subsequent reconcileUsers can still revoke rules for users who
+				// lost access across the restore.
+				if prev, existed := prevInbounds[rec.Tag]; existed && prev.Port() == inb.Port() {
+					for _, u := range prev.listAddedUsers() {
+						inb.markAddedUser(u)
 					}
 				}
-			}
-			inboundGroups, err := contracts.NormalizeGroups(rec.Groups)
-			if err != nil {
-				log.Warnf("mihomo: skip inbound record %q with invalid groups: %v", rec.Tag, err)
-				continue
-			}
-			inb.SetMeta(contracts.InboundMeta{
-				InboundType:      inboundType,
-				Groups:           inboundGroups,
-				ChainOutboundURI: chainURI,
-				OutboundTag:      obTag,
-				Remark:           rec.Remark,
-				ChainRef:         chainRef,
-			})
-			// Re-attach user manager to restored inbounds so user-event and
-			// reconcile paths can call AddUser/RemoveUser/ReleaseAllUserPorts.
-			if c.userMgr != nil {
-				inb.SetUserManager(c.userMgr)
-			}
-			// Preserve prior addedUsers snapshot for same-tag same-port inbounds
-			// so subsequent reconcileUsers can still revoke rules for users who
-			// lost access across the restore.
-			if prev, existed := prevInbounds[rec.Tag]; existed && prev.Port() == inb.Port() {
-				for _, u := range prev.listAddedUsers() {
-					inb.markAddedUser(u)
+				nextInbounds[rec.Tag] = inb
+				if inb.Port() != 0 {
+					keptPorts[inb.Port()] = struct{}{}
 				}
 			}
-			nextInbounds[rec.Tag] = inb
-			if inb.Port() != 0 {
-				keptPorts[inb.Port()] = struct{}{}
+
+			nextRules, nextRemote, nextResolved, missingURLs, err := c.loadRoutingRulesLocked(nextInbounds, nextOutbounds, fetched)
+			if err != nil {
+				c.inboundsMu.Unlock()
+				return fmt.Errorf("load routing rule records: %w", err)
 			}
-		}
-		for tag, prev := range prevInbounds {
-			if next, kept := nextInbounds[tag]; !kept || next.Port() != prev.Port() {
-				dropped = append(dropped, prev)
+			if len(missingURLs) > 0 && attempt < 2 {
+				c.inboundsMu.Unlock()
+				extra, fetchErr := c.prefetchRemoteURLs(ctx, missingURLs)
+				if fetchErr != nil {
+					return fmt.Errorf("prefetch remote routing rules: %w", fetchErr)
+				}
+				if fetched == nil {
+					fetched = extra
+				} else {
+					for k, v := range extra {
+						fetched[k] = v
+					}
+				}
+				continue
 			}
-		}
-		snapshot := make([]*MihomoInbound, 0, len(nextInbounds))
-		for _, inb := range nextInbounds {
-			snapshot = append(snapshot, inb)
-		}
-		if err := c.pushConfigWithSnapshotAndOutbounds(snapshot, outboundsSnapshot); err != nil {
+
+			for tag, prev := range prevInbounds {
+				if next, kept := nextInbounds[tag]; !kept || next.Port() != prev.Port() {
+					dropped = append(dropped, prev)
+				}
+			}
+			snapshot := make([]*MihomoInbound, 0, len(nextInbounds))
+			for _, inb := range nextInbounds {
+				snapshot = append(snapshot, inb)
+			}
+			if err := c.pushConfigWithFullSnapshot(snapshot, outboundsSnapshot, nextResolved); err != nil {
+				c.inboundsMu.Unlock()
+				return err
+			}
+			c.inbounds = nextInbounds
+			c.outbounds = nextOutbounds
+			c.routingRules = nextRules
+			c.remoteResolved = nextRemote
 			c.inboundsMu.Unlock()
-			return err
+			break
 		}
-		c.inbounds = nextInbounds
-		c.outbounds = nextOutbounds
-		c.inboundsMu.Unlock()
 	} else {
-		// No store configured: push empty set before clearing c.inbounds and
-		// c.outbounds so failed REST pushes never leave partial/cleared state behind.
+		// No store configured: push empty set before clearing state so failed
+		// REST pushes never leave partial/cleared state behind.
 		c.inboundsMu.Lock()
 		for _, prev := range c.inbounds {
 			dropped = append(dropped, prev)
 		}
-		if err := c.pushConfigWithSnapshotAndOutbounds(nil, nil); err != nil {
+		if err := c.pushConfigWithFullSnapshot(nil, nil, nil); err != nil {
 			c.inboundsMu.Unlock()
 			return err
 		}
 		clear(c.inbounds)
 		clear(c.outbounds)
+		clear(c.routingRules)
+		clear(c.remoteResolved)
 		c.inboundsMu.Unlock()
 	}
 

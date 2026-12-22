@@ -27,8 +27,129 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 23 {
-		t.Errorf("expected 23 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 24 {
+		t.Errorf("expected 24 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion24_RoutingRules(t *testing.T) {
+	m := migrations.All[23] // version 24
+	if m.Version != 24 {
+		t.Fatalf("expected version 24, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS routing_rules",
+		"PRIMARY KEY (container_type, tag)",
+		"idx_routing_rules_container_prio",
+		"idx_routing_rules_outbound",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 24 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v24.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v24: %v", err)
+	}
+	if !tableExists(t, db, "routing_rules") {
+		t.Fatal("routing_rules table should exist after v24")
+	}
+	if !indexExists(t, db, "idx_routing_rules_container_prio") {
+		t.Fatal("idx_routing_rules_container_prio index should exist after v24")
+	}
+	if !indexExists(t, db, "idx_routing_rules_outbound") {
+		t.Fatal("idx_routing_rules_outbound index should exist after v24")
+	}
+
+	if _, err := db.DB().Exec(
+		`INSERT INTO routing_rules (container_type, tag, outbound_tag) VALUES ('xray', 'r-default', 'direct')`,
+	); err != nil {
+		t.Fatalf("insert routing_rules: %v", err)
+	}
+	var prio, enabled int
+	var inb, dom, suf, kw, cidr, ports, network, remoteURL, remark string
+	var createdAt, updatedAt int64
+	if err := db.DB().QueryRow(
+		`SELECT priority, enabled, inbounds_json, domain_json, domain_suffix_json, domain_keyword_json, ip_cidr_json, ports_json, network, remote_url, remark, created_at, updated_at
+		 FROM routing_rules WHERE container_type='xray' AND tag='r-default'`,
+	).Scan(&prio, &enabled, &inb, &dom, &suf, &kw, &cidr, &ports, &network, &remoteURL, &remark, &createdAt, &updatedAt); err != nil {
+		t.Fatalf("scan routing_rules defaults: %v", err)
+	}
+	if prio != 100 || enabled != 1 || inb != "[]" || dom != "[]" || suf != "[]" || kw != "[]" || cidr != "[]" || ports != "[]" ||
+		network != "" || remoteURL != "" || remark != "" || createdAt != 0 || updatedAt != 0 {
+		t.Errorf("unexpected routing_rules defaults: prio=%d enabled=%d json=(%s,%s,%s,%s,%s,%s) tail=(%q,%q,%q,%d,%d)",
+			prio, enabled, inb, dom, suf, kw, cidr, ports, network, remoteURL, remark, createdAt, updatedAt)
+	}
+}
+
+func TestVersion24_UpgradeFromV23(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v23-upgrade.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := store.Migrate(db, migrations.All[:23]); err != nil {
+		_ = db.Close()
+		t.Fatalf("Migrate v1-23: %v", err)
+	}
+	if _, err := db.DB().Exec(`
+		INSERT INTO outbounds (container_type, tag, uri, remark)
+		VALUES ('xray', 'hk-exit', 'socks5://203.0.113.10:1080', 'HK');
+		INSERT INTO inbounds (tag, container_type, native_json, inbound_type, outbound_tag)
+		VALUES ('in-1', 'xray', '{"tag":"in-1","port":10001}', 'chain', 'hk-exit');
+	`); err != nil {
+		_ = db.Close()
+		t.Fatalf("seed v23 data: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close v23 db: %v", err)
+	}
+
+	sm, err := store.NewStoreManager(dbPath, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager upgrade v23->v24: %v", err)
+	}
+	defer sm.Close()
+
+	if !tableExists(t, sm.DB(), "routing_rules") {
+		t.Fatal("routing_rules table missing after v23->v24 upgrade")
+	}
+	if !indexExists(t, sm.DB(), "idx_routing_rules_container_prio") || !indexExists(t, sm.DB(), "idx_routing_rules_outbound") {
+		t.Fatal("routing_rules indexes missing after v23->v24 upgrade")
+	}
+
+	ob, err := sm.OutboundStore().Get("xray", "hk-exit")
+	if err != nil || ob == nil {
+		t.Fatalf("existing outbound lost after v23->v24 upgrade: (%+v, %v)", ob, err)
+	}
+	inb, err := sm.InboundStore().Get("in-1")
+	if err != nil || inb == nil || inb.OutboundTag != "hk-exit" {
+		t.Fatalf("existing inbound lost after v23->v24 upgrade: (%+v, %v)", inb, err)
+	}
+
+	if err := sm.RoutingRuleStore().Save(&store.RoutingRuleRecord{
+		ContainerType: "xray",
+		Tag:           "r-hk",
+		Priority:      10,
+		Enabled:       true,
+		OutboundTag:   "hk-exit",
+		DomainSuffix:  []string{"example.com"},
+	}); err != nil {
+		t.Fatalf("RoutingRuleStore.Save after upgrade: %v", err)
+	}
+	list, err := sm.RoutingRuleStore().ListByOutbound("xray", "hk-exit")
+	if err != nil || len(list) != 1 || list[0].Tag != "r-hk" {
+		t.Fatalf("ListByOutbound after upgrade = (%+v, %v)", list, err)
+	}
+
+	if err := store.Migrate(sm.DB(), migrations.All); err != nil {
+		t.Fatalf("idempotent re-migrate v24 failed: %v", err)
 	}
 }
 

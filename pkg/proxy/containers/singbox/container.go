@@ -17,6 +17,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/inbound"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 	"github.com/lureiny/v2raymg/pkg/proxy/tools/process"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/store"
@@ -43,9 +44,11 @@ type SingboxContainer struct {
 	cachedVersion     string
 	lastAppliedConfig []byte
 
-	inboundsMu sync.Mutex
-	inbounds   map[string]*SingboxInbound
-	outbounds  map[string]contracts.OutboundSpec
+	inboundsMu     sync.Mutex
+	inbounds       map[string]*SingboxInbound
+	outbounds      map[string]contracts.OutboundSpec
+	routingRules   map[string]contracts.RoutingRuleSpec
+	remoteResolved map[string]*routing.ParsedRuleSet
 
 	storeMgr    *store.StoreManager
 	portClaimer container.PortClaimer
@@ -74,6 +77,7 @@ var (
 	_ container.InboundGroupUpdater        = (*SingboxContainer)(nil)
 	_ container.InboundMetaProvider        = (*SingboxContainer)(nil)
 	_ container.OutboundManager            = (*SingboxContainer)(nil)
+	_ container.RoutingRuleManager         = (*SingboxContainer)(nil)
 	_ container.ChainRelayEndpointProvider = (*SingboxContainer)(nil)
 	_ container.Closable                   = (*SingboxContainer)(nil)
 	_ container.StateProvider              = (*SingboxContainer)(nil)
@@ -183,9 +187,11 @@ func NewSingboxContainer(cfg SingboxConfig, opts ...SingboxOption) (*SingboxCont
 		cfg.LogLevel = "info"
 	}
 	c := &SingboxContainer{
-		cfg:       cfg,
-		inbounds:  make(map[string]*SingboxInbound),
-		outbounds: make(map[string]contracts.OutboundSpec),
+		cfg:            cfg,
+		inbounds:       make(map[string]*SingboxInbound),
+		outbounds:      make(map[string]contracts.OutboundSpec),
+		routingRules:   make(map[string]contracts.RoutingRuleSpec),
+		remoteResolved: make(map[string]*routing.ParsedRuleSet),
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -375,44 +381,77 @@ func (c *SingboxContainer) SetInboundGroups(tag string, groups []string) error {
 	return nil
 }
 
-// Restore reloads persisted singbox inbounds from InboundStore, cleans up dropped
-// forward rules/ports, and restarts sing-box only when running and rendered config differs.
-func (c *SingboxContainer) Restore(_ context.Context) error {
+// Restore reloads persisted singbox inbounds, outbounds, and routing rules
+// from store (prefetching remote rule lists outside c.inboundsMu), cleans up
+// dropped forward rules/ports, and restarts sing-box only when running and
+// rendered config differs.
+func (c *SingboxContainer) Restore(ctx context.Context) error {
 	if c.isClosed() {
 		return fmt.Errorf("singbox: container is closed")
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 
 	var dropped []*SingboxInbound
 	var dbTags map[string]struct{}
 	var keptPorts map[uint32]struct{}
 
-	c.inboundsMu.Lock()
 	if c.storeMgr != nil {
-		loaded, err := c.loadInboundsFromStoreLocked()
+		// Prefetch remote routing rule URLs OUTSIDE c.inboundsMu.
+		fetched, err := c.prefetchRemoteRoutingRules(ctx, nil)
 		if err != nil {
-			c.inboundsMu.Unlock()
-			return fmt.Errorf("singbox: load inbound records: %w", err)
+			return fmt.Errorf("singbox: prefetch remote routing rules: %w", err)
 		}
-		data, err := BuildConfigWithOutbounds(c.cfg, loaded.snapshot, loaded.outboundsSnapshot)
-		if err != nil {
-			c.inboundsMu.Unlock()
-			return err
-		}
-		if c.isProcessRunning() && !bytes.Equal(data, c.getLastAppliedConfig()) {
-			prevSnapshot := c.snapshotInboundsLocked()
-			if err := c.applyConfigRunningLocked(data, prevSnapshot, loaded.snapshot); err != nil {
+
+		for attempt := 0; ; attempt++ {
+			c.inboundsMu.Lock()
+			loaded, err := c.loadInboundsFromStoreLocked(fetched)
+			if err != nil {
+				c.inboundsMu.Unlock()
+				return fmt.Errorf("singbox: load inbound records: %w", err)
+			}
+			if len(loaded.missingRemoteURLs) > 0 && attempt < 2 {
+				c.inboundsMu.Unlock()
+				extra, fetchErr := c.prefetchRemoteURLs(ctx, loaded.missingRemoteURLs)
+				if fetchErr != nil {
+					return fmt.Errorf("singbox: prefetch remote routing rules: %w", fetchErr)
+				}
+				if fetched == nil {
+					fetched = extra
+				} else {
+					for k, v := range extra {
+						fetched[k] = v
+					}
+				}
+				continue
+			}
+			data, err := BuildConfigFull(c.cfg, loaded.snapshot, loaded.outboundsSnapshot, loaded.resolvedRules)
+			if err != nil {
 				c.inboundsMu.Unlock()
 				return err
 			}
+			if c.isProcessRunning() && !bytes.Equal(data, c.getLastAppliedConfig()) {
+				prevSnapshot := c.snapshotInboundsLocked()
+				if err := c.applyConfigRunningLocked(data, prevSnapshot, loaded.snapshot); err != nil {
+					c.inboundsMu.Unlock()
+					return err
+				}
+			}
+			c.inbounds = loaded.nextInbounds
+			c.outbounds = loaded.nextOutbounds
+			c.routingRules = loaded.nextRoutingRules
+			c.remoteResolved = loaded.nextRemoteResolved
+			dropped = loaded.dropped
+			dbTags = loaded.dbTags
+			keptPorts = loaded.keptPorts
+			c.inboundsMu.Unlock()
+			break
 		}
-		c.inbounds = loaded.nextInbounds
-		c.outbounds = loaded.nextOutbounds
-		dropped = loaded.dropped
-		dbTags = loaded.dbTags
-		keptPorts = loaded.keptPorts
 	} else {
+		c.inboundsMu.Lock()
 		snapshot := c.snapshotInboundsLocked()
-		data, err := BuildConfigWithOutbounds(c.cfg, snapshot, c.snapshotOutboundsLocked())
+		data, err := BuildConfigFull(c.cfg, snapshot, c.snapshotOutboundsLocked(), c.snapshotResolvedRulesLocked())
 		if err != nil {
 			c.inboundsMu.Unlock()
 			return err
@@ -423,8 +462,8 @@ func (c *SingboxContainer) Restore(_ context.Context) error {
 				return err
 			}
 		}
+		c.inboundsMu.Unlock()
 	}
-	c.inboundsMu.Unlock()
 
 	c.cleanupDroppedInbounds(dropped, dbTags, keptPorts)
 	c.reconcileUsers()
@@ -930,7 +969,7 @@ func (c *SingboxContainer) RemoveInboundConfig(tag string) error {
 
 	// Pre-validate resulting config while running BEFORE tearing down user forward rules.
 	if c.isProcessRunning() {
-		newData, err := BuildConfigWithOutbounds(c.cfg, nextSnapshot, c.snapshotOutboundsLocked())
+		newData, err := BuildConfigFull(c.cfg, nextSnapshot, c.snapshotOutboundsLocked(), c.snapshotResolvedRulesLocked())
 		if err != nil {
 			return fmt.Errorf("singbox: apply config: %w", err)
 		}
@@ -1051,18 +1090,22 @@ func (c *SingboxContainer) deleteInboundRecord(tag string) error {
 }
 
 type restoredInboundsState struct {
-	nextInbounds      map[string]*SingboxInbound
-	snapshot          []*SingboxInbound
-	nextOutbounds     map[string]contracts.OutboundSpec
-	outboundsSnapshot []contracts.OutboundSpec
-	dropped           []*SingboxInbound
-	dbTags            map[string]struct{}
-	keptPorts         map[uint32]struct{}
+	nextInbounds       map[string]*SingboxInbound
+	snapshot           []*SingboxInbound
+	nextOutbounds      map[string]contracts.OutboundSpec
+	outboundsSnapshot  []contracts.OutboundSpec
+	nextRoutingRules   map[string]contracts.RoutingRuleSpec
+	nextRemoteResolved map[string]*routing.ParsedRuleSet
+	resolvedRules      []routing.ResolvedRule
+	missingRemoteURLs  []string
+	dropped            []*SingboxInbound
+	dbTags             map[string]struct{}
+	keptPorts          map[uint32]struct{}
 }
 
-// loadInboundsFromStoreLocked reads persisted singbox records into a fresh map without
-// mutating c.inbounds until the caller commits. Caller MUST hold c.inboundsMu.
-func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState, error) {
+// loadInboundsFromStoreLocked reads persisted singbox records into fresh maps without
+// mutating container fields until the caller commits. Caller MUST hold c.inboundsMu.
+func (c *SingboxContainer) loadInboundsFromStoreLocked(fetched map[string]remoteRuleFetchResult) (*restoredInboundsState, error) {
 	if _, err := c.storeMgr.MigrateLegacyChainInbounds(); err != nil {
 		return nil, fmt.Errorf("migrate legacy chain inbounds: %w", err)
 	}
@@ -1168,14 +1211,23 @@ func (c *SingboxContainer) loadInboundsFromStoreLocked() (*restoredInboundsState
 		snapshot = append(snapshot, inb)
 	}
 
+	nextRoutingRules, nextRemoteResolved, resolvedRules, missingURLs, err := c.loadRoutingRulesLocked(nextInbounds, nextOutbounds, fetched)
+	if err != nil {
+		return nil, fmt.Errorf("load routing rule records: %w", err)
+	}
+
 	return &restoredInboundsState{
-		nextInbounds:      nextInbounds,
-		snapshot:          snapshot,
-		nextOutbounds:     nextOutbounds,
-		outboundsSnapshot: outboundMapSlice(nextOutbounds),
-		dropped:           dropped,
-		dbTags:            dbTags,
-		keptPorts:         keptPorts,
+		nextInbounds:       nextInbounds,
+		snapshot:           snapshot,
+		nextOutbounds:      nextOutbounds,
+		outboundsSnapshot:  outboundMapSlice(nextOutbounds),
+		nextRoutingRules:   nextRoutingRules,
+		nextRemoteResolved: nextRemoteResolved,
+		resolvedRules:      resolvedRules,
+		missingRemoteURLs:  missingURLs,
+		dropped:            dropped,
+		dbTags:             dbTags,
+		keptPorts:          keptPorts,
 	}, nil
 }
 

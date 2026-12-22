@@ -9,11 +9,13 @@ const (
 	PingCheck = "api/pingCheck"
 	ApplyCert = "api/cert"
 
-	FastAddInbound = "api/inbound/fast"
-	Inbound        = "api/inbound"
-	Inbounds       = "api/inbounds"
-	InboundsGroups = "api/inbounds/groups"
-	Outbounds      = "api/outbounds"
+	FastAddInbound      = "api/inbound/fast"
+	Inbound             = "api/inbound"
+	Inbounds            = "api/inbounds"
+	InboundsGroups      = "api/inbounds/groups"
+	Outbounds           = "api/outbounds"
+	RoutingRules        = "api/routing/rules"
+	RefreshRoutingRules = "api/routing/rules/refresh"
 
 	User           = "api/user"
 	UserReset      = "api/user/reset"

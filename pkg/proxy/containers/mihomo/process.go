@@ -19,17 +19,18 @@ import (
 // to their dedicated proxies[] entry via listener.proxy and IN-NAME rules.
 // Listeners start empty; per-inbound listeners are appended via PUT /configs.
 type mihomoInitialConfig struct {
-	MixedPort          int      `yaml:"mixed-port"`
-	AllowLan           bool     `yaml:"allow-lan"`
-	IPv6               bool     `yaml:"ipv6"`
-	ExternalController string   `yaml:"external-controller"`
-	Secret             string   `yaml:"secret"`
-	LogLevel           string   `yaml:"log-level"`
-	Mode               string   `yaml:"mode"`
-	Proxies            []any    `yaml:"proxies"`
-	ProxyGroups        []any    `yaml:"proxy-groups"`
-	Rules              []string `yaml:"rules"`
-	Listeners          []any    `yaml:"listeners"`
+	MixedPort          int            `yaml:"mixed-port"`
+	AllowLan           bool           `yaml:"allow-lan"`
+	IPv6               bool           `yaml:"ipv6"`
+	ExternalController string         `yaml:"external-controller"`
+	Secret             string         `yaml:"secret"`
+	LogLevel           string         `yaml:"log-level"`
+	Mode               string         `yaml:"mode"`
+	Sniffer            map[string]any `yaml:"sniffer,omitempty"`
+	Proxies            []any          `yaml:"proxies"`
+	ProxyGroups        []any          `yaml:"proxy-groups"`
+	Rules              []string       `yaml:"rules"`
+	Listeners          []any          `yaml:"listeners"`
 }
 
 const (

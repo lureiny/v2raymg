@@ -11,6 +11,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/params/protocolparams"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 )
 
 const chainOutboundPrefix = "__chain_out__:"
@@ -26,7 +27,7 @@ func shadowTLSInnerSSTag(tag string) string {
 // BuildConfig deterministically renders a complete sing-box v1.14+ JSON configuration
 // for the given SingboxConfig and managed inbounds.
 func BuildConfig(cfg SingboxConfig, inbounds []*SingboxInbound) ([]byte, error) {
-	return BuildConfigWithOutbounds(cfg, inbounds, nil)
+	return BuildConfigFull(cfg, inbounds, nil, nil)
 }
 
 // BuildConfigWithOutbounds deterministically renders a complete sing-box v1.14+
@@ -34,6 +35,17 @@ func BuildConfig(cfg SingboxConfig, inbounds []*SingboxInbound) ([]byte, error) 
 // and standalone named outbounds emitted in tag order under outbounds[] as
 // __out__:<tag> (with companion __out__:<tag>:shadowtls when needed).
 func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, standaloneOutbounds []contracts.OutboundSpec) ([]byte, error) {
+	return BuildConfigFull(cfg, inbounds, standaloneOutbounds, nil)
+}
+
+// BuildConfigFull deterministically renders a complete sing-box v1.14+ JSON
+// configuration including managed inbounds, chain inbound outbounds and rules
+// pinned strictly at the top, standalone named outbounds under outbounds[] as
+// __out__:<tag>, an automatic sniff action rule inserted right after chain
+// rules when any enabled rule has domain matchers, and custom routing rules
+// rendered via routing.RenderSingboxRouteRules (expanding shadow-tls direct
+// inbounds to [tag, tag+"__ss"]).
+func BuildConfigFull(cfg SingboxConfig, inbounds []*SingboxInbound, standaloneOutbounds []contracts.OutboundSpec, resolvedRules []routing.ResolvedRule) ([]byte, error) {
 	logLevel := strings.ToLower(strings.TrimSpace(cfg.LogLevel))
 	if logLevel == "" {
 		logLevel = "info"
@@ -57,7 +69,8 @@ func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, sta
 			"tag":  "direct",
 		},
 	}
-	rules := make([]map[string]any, 0)
+	chainRules := make([]map[string]any, 0)
+	directInboundTags := make(map[string][]string, len(sorted))
 
 	for _, inb := range sorted {
 		if inb == nil {
@@ -83,7 +96,7 @@ func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, sta
 				if _, ok := outboundSet[obTag]; !ok {
 					return nil, fmt.Errorf("singbox: chain inbound %q references missing outbound %q", inb.Tag(), obTag)
 				}
-				rules = append(rules, map[string]any{
+				chainRules = append(chainRules, map[string]any{
 					"inbound":  routeInboundTags,
 					"action":   "route",
 					"outbound": chain.OutboundKernelTag(obTag),
@@ -103,12 +116,14 @@ func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, sta
 					return nil, fmt.Errorf("singbox: render chain outbound for %q: %w", inb.Tag(), err)
 				}
 				outbounds = append(outbounds, renderedObs...)
-				rules = append(rules, map[string]any{
+				chainRules = append(chainRules, map[string]any{
 					"inbound":  routeInboundTags,
 					"action":   "route",
 					"outbound": outTag,
 				})
 			}
+		} else {
+			directInboundTags[inb.Tag()] = routeInboundTags
 		}
 	}
 
@@ -129,6 +144,21 @@ func BuildConfigWithOutbounds(cfg SingboxConfig, inbounds []*SingboxInbound, sta
 		}
 		outbounds = append(outbounds, renderedObs...)
 	}
+
+	for _, r := range resolvedRules {
+		if !r.Spec.Enabled {
+			continue
+		}
+		target := strings.ToLower(r.Spec.OutboundTag)
+		if target != contracts.RoutingTargetDirect && target != contracts.RoutingTargetBlock {
+			if _, ok := outboundSet[r.Spec.OutboundTag]; !ok {
+				return nil, fmt.Errorf("singbox: routing rule %q references missing outbound %q", r.Spec.Tag, r.Spec.OutboundTag)
+			}
+		}
+	}
+
+	needsSniff := routing.AnyEnabledHasDomainMatchers(resolvedRules)
+	rules := routing.RenderSingboxRouteRules(chainRules, resolvedRules, directInboundTags, needsSniff)
 
 	root := map[string]any{
 		"log": map[string]any{

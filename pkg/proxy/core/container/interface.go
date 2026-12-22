@@ -103,6 +103,17 @@ type OutboundManager interface {
 	ListOutbounds() []contracts.OutboundSpec
 }
 
+// RoutingRuleManager is an optional capability interface implemented by containers
+// that support server-side routing rule management and remote rule refresh.
+type RoutingRuleManager interface {
+	AddRoutingRule(ctx context.Context, spec contracts.RoutingRuleSpec) (contracts.RoutingRuleSpec, error)
+	UpdateRoutingRule(ctx context.Context, spec contracts.RoutingRuleSpec) (contracts.RoutingRuleSpec, error)
+	RemoveRoutingRule(ctx context.Context, tag string) error
+	GetRoutingRule(tag string) (contracts.RoutingRuleSpec, bool)
+	ListRoutingRules() []contracts.RoutingRuleSpec
+	RefreshRemoteRoutingRules(ctx context.Context, tag string) (changed bool, err error)
+}
+
 // Closable is an optional capability interface implemented by containers that
 // allocate background goroutines or subscriptions at construction time and need
 // explicit teardown when disabled or stopped.

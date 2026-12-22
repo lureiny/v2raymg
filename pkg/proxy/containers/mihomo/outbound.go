@@ -12,6 +12,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/log"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/chain"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/routing"
 	"github.com/lureiny/v2raymg/pkg/store"
 )
 
@@ -56,9 +57,10 @@ func (c *MihomoContainer) AddOutbound(ctx context.Context, spec contracts.Outbou
 
 	prevInbounds := c.snapshotInboundsLocked()
 	prevOutbounds := c.snapshotOutboundsLocked()
+	prevResolved := c.snapshotResolvedRulesLocked()
 	nextOutbounds := append(slices.Clone(prevOutbounds), candidate)
 
-	newData, err := BuildConfigWithOutbounds(c.buildBaseConfig(), prevInbounds, nextOutbounds)
+	newData, err := BuildConfigFull(c.buildBaseConfig(), prevInbounds, nextOutbounds, prevResolved)
 	if err != nil {
 		return err
 	}
@@ -76,7 +78,7 @@ func (c *MihomoContainer) AddOutbound(ctx context.Context, spec contracts.Outbou
 	if obStore := c.outboundStore(); obStore != nil {
 		if err := obStore.Save(outboundSpecToRecord(candidate)); err != nil {
 			if rc != nil {
-				c.rollbackOutboundPush(candidate.Tag, prevInbounds, prevOutbounds)
+				c.rollbackOutboundPush(candidate.Tag, prevInbounds, prevOutbounds, prevResolved)
 			}
 			return fmt.Errorf("mihomo: persist outbound %q: %w", candidate.Tag, err)
 		}
@@ -125,6 +127,7 @@ func (c *MihomoContainer) UpdateOutbound(ctx context.Context, spec contracts.Out
 
 	prevInbounds := c.snapshotInboundsLocked()
 	prevOutbounds := c.snapshotOutboundsLocked()
+	prevResolved := c.snapshotResolvedRulesLocked()
 	nextOutbounds := make([]contracts.OutboundSpec, 0, len(prevOutbounds))
 	for _, ob := range prevOutbounds {
 		if ob.Tag == updated.Tag {
@@ -134,7 +137,7 @@ func (c *MihomoContainer) UpdateOutbound(ctx context.Context, spec contracts.Out
 		nextOutbounds = append(nextOutbounds, ob)
 	}
 
-	newData, err := BuildConfigWithOutbounds(c.buildBaseConfig(), prevInbounds, nextOutbounds)
+	newData, err := BuildConfigFull(c.buildBaseConfig(), prevInbounds, nextOutbounds, prevResolved)
 	if err != nil {
 		return err
 	}
@@ -152,7 +155,7 @@ func (c *MihomoContainer) UpdateOutbound(ctx context.Context, spec contracts.Out
 	if obStore := c.outboundStore(); obStore != nil {
 		if err := obStore.Save(outboundSpecToRecord(updated)); err != nil {
 			if rc != nil {
-				c.rollbackOutboundPush(updated.Tag, prevInbounds, prevOutbounds)
+				c.rollbackOutboundPush(updated.Tag, prevInbounds, prevOutbounds, prevResolved)
 			}
 			return fmt.Errorf("mihomo: persist updated outbound %q: %w", updated.Tag, err)
 		}
@@ -184,6 +187,7 @@ func (c *MihomoContainer) RemoveOutbound(ctx context.Context, tag string) error 
 
 	prevInbounds := c.snapshotInboundsLocked()
 	prevOutbounds := c.snapshotOutboundsLocked()
+	prevResolved := c.snapshotResolvedRulesLocked()
 	nextOutbounds := make([]contracts.OutboundSpec, 0, len(prevOutbounds)-1)
 	for _, ob := range prevOutbounds {
 		if ob.Tag == tag {
@@ -192,7 +196,7 @@ func (c *MihomoContainer) RemoveOutbound(ctx context.Context, tag string) error 
 		nextOutbounds = append(nextOutbounds, ob)
 	}
 
-	newData, err := BuildConfigWithOutbounds(c.buildBaseConfig(), prevInbounds, nextOutbounds)
+	newData, err := BuildConfigFull(c.buildBaseConfig(), prevInbounds, nextOutbounds, prevResolved)
 	if err != nil {
 		return err
 	}
@@ -210,7 +214,7 @@ func (c *MihomoContainer) RemoveOutbound(ctx context.Context, tag string) error 
 	if obStore := c.outboundStore(); obStore != nil {
 		if err := obStore.Delete(string(contracts.ContainerMihomo), tag); err != nil {
 			if rc != nil {
-				c.rollbackOutboundPush(tag, prevInbounds, prevOutbounds)
+				c.rollbackOutboundPush(tag, prevInbounds, prevOutbounds, prevResolved)
 			}
 			return fmt.Errorf("mihomo: delete outbound %q: %w", tag, err)
 		}
@@ -278,12 +282,12 @@ func outboundMapSlice(m map[string]contracts.OutboundSpec) []contracts.OutboundS
 	return out
 }
 
-func (c *MihomoContainer) rollbackOutboundPush(tag string, prevInbounds []*MihomoInbound, prevOutbounds []contracts.OutboundSpec) {
+func (c *MihomoContainer) rollbackOutboundPush(tag string, prevInbounds []*MihomoInbound, prevOutbounds []contracts.OutboundSpec, prevResolved []routing.ResolvedRule) {
 	rc := c.currentRESTClient()
 	if rc == nil {
 		return
 	}
-	prevData, err := BuildConfigWithOutbounds(c.buildBaseConfig(), prevInbounds, prevOutbounds)
+	prevData, err := BuildConfigFull(c.buildBaseConfig(), prevInbounds, prevOutbounds, prevResolved)
 	if err != nil {
 		log.Warnf("mihomo: rollback render for outbound %q failed: %v", tag, err)
 		return

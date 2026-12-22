@@ -1076,3 +1076,134 @@ func TestAddUpdateDeleteOutbound_RequestsAndValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutingRulesHTTPClient(t *testing.T) {
+	var hits int
+	var capturedMethod, capturedEscapedPath string
+	var capturedQuery url.Values
+	var capturedBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		capturedMethod = r.Method
+		capturedEscapedPath = r.URL.EscapedPath()
+		capturedQuery = r.URL.Query()
+		capturedBody = nil
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok"}`))
+	}))
+	defer srv.Close()
+
+	// Validation errors make zero HTTP requests.
+	if _, err := AddRoutingRule(srv.URL, "tok", nil); err == nil {
+		t.Fatal("expected error for nil request")
+	}
+	if _, err := AddRoutingRule(srv.URL, "tok", &RoutingRuleRequest{Container: "", Tag: "r1", OutboundTag: "direct"}); err == nil {
+		t.Fatal("expected error for empty container")
+	}
+	if _, err := AddRoutingRule(srv.URL, "tok", &RoutingRuleRequest{Container: "xray", Tag: "", OutboundTag: "direct"}); err == nil {
+		t.Fatal("expected error for empty tag")
+	}
+	if _, err := UpdateRoutingRule(srv.URL, "tok", &RoutingRuleRequest{Container: "xray", Tag: "r1", OutboundTag: ""}); err == nil {
+		t.Fatal("expected error for empty outbound_tag")
+	}
+	if _, err := DeleteRoutingRule(srv.URL, "tok", "", "", "r1"); err == nil {
+		t.Fatal("expected error for delete empty container")
+	}
+	if _, err := DeleteRoutingRule(srv.URL, "tok", "", "xray", ""); err == nil {
+		t.Fatal("expected error for delete empty tag")
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP hits on validation errors, got %d", hits)
+	}
+
+	// ListRoutingRules defaults target=all and omits empty container.
+	if _, err := ListRoutingRules(srv.URL, "tok", "", ""); err != nil {
+		t.Fatalf("ListRoutingRules default: %v", err)
+	}
+	if capturedMethod != http.MethodGet || capturedEscapedPath != "/api/routing/rules" || capturedQuery.Get("target") != "all" || capturedQuery.Has("container") {
+		t.Fatalf("unexpected ListRoutingRules default: %s %s %v", capturedMethod, capturedEscapedPath, capturedQuery)
+	}
+	if _, err := ListRoutingRules(srv.URL, "tok", "n1", "mihomo"); err != nil {
+		t.Fatalf("ListRoutingRules filtered: %v", err)
+	}
+	if capturedQuery.Get("target") != "n1" || capturedQuery.Get("container") != "mihomo" {
+		t.Fatalf("unexpected ListRoutingRules filtered: %v", capturedQuery)
+	}
+
+	// AddRoutingRule omits nil Priority/Enabled and sends explicit 0/false.
+	if _, err := AddRoutingRule(srv.URL, "tok", &RoutingRuleRequest{
+		Container: "xray", Tag: "r-nil", OutboundTag: "direct", Domain: []string{"a.com"},
+	}); err != nil {
+		t.Fatalf("AddRoutingRule nil ptrs: %v", err)
+	}
+	if _, has := capturedBody["priority"]; has {
+		t.Fatalf("expected nil priority omitted, got %+v", capturedBody)
+	}
+	if _, has := capturedBody["enabled"]; has {
+		t.Fatalf("expected nil enabled omitted, got %+v", capturedBody)
+	}
+
+	zero := int32(0)
+	disabled := false
+	if _, err := AddRoutingRule(srv.URL, "tok", &RoutingRuleRequest{
+		Target: "n1", Container: "xray", Tag: "r-zero", Priority: &zero, Enabled: &disabled, OutboundTag: "block",
+		Inbounds: []string{"in1"}, Ports: []string{"443"}, Network: "udp", RemoteURL: "https://example.com/r.txt", Remark: "rem",
+	}); err != nil {
+		t.Fatalf("AddRoutingRule explicit zero/false: %v", err)
+	}
+	if capturedBody["priority"] != float64(0) || capturedBody["enabled"] != false || capturedBody["tag"] != "r-zero" || capturedBody["remote_url"] != "https://example.com/r.txt" {
+		t.Fatalf("unexpected AddRoutingRule body: %+v", capturedBody)
+	}
+
+	// UpdateRoutingRule escapes path tag and omits body tag.
+	if _, err := UpdateRoutingRule(srv.URL, "tok", &RoutingRuleRequest{
+		Container: "singbox", Tag: "rule/a b", Priority: &zero, Enabled: &disabled, OutboundTag: "ob1",
+	}); err != nil {
+		t.Fatalf("UpdateRoutingRule: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedEscapedPath != "/api/routing/rules/rule%2Fa%20b" {
+		t.Fatalf("unexpected UpdateRoutingRule route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if _, hasTag := capturedBody["tag"]; hasTag {
+		t.Fatalf("expected body tag omitted on UpdateRoutingRule, got %+v", capturedBody)
+	}
+
+	// DeleteRoutingRule escapes path tag.
+	if _, err := DeleteRoutingRule(srv.URL, "tok", "n1", "xray", "rule/a b"); err != nil {
+		t.Fatalf("DeleteRoutingRule: %v", err)
+	}
+	if capturedMethod != http.MethodDelete || capturedEscapedPath != "/api/routing/rules/rule%2Fa%20b" {
+		t.Fatalf("unexpected DeleteRoutingRule route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if !reflect.DeepEqual(capturedBody, map[string]any{"container": "xray", "target": "n1"}) {
+		t.Fatalf("unexpected DeleteRoutingRule body: %+v", capturedBody)
+	}
+
+	// RefreshRoutingRules omits empty optional fields and sends non-empty ones.
+	if _, err := RefreshRoutingRules(srv.URL, "tok", "", "", ""); err != nil {
+		t.Fatalf("RefreshRoutingRules empty: %v", err)
+	}
+	if capturedMethod != http.MethodPost || capturedEscapedPath != "/api/routing/rules/refresh" || len(capturedBody) != 0 {
+		t.Fatalf("unexpected RefreshRoutingRules empty: %s %s %+v", capturedMethod, capturedEscapedPath, capturedBody)
+	}
+	if _, err := RefreshRoutingRules(srv.URL, "tok", "n1", "xray", "r1"); err != nil {
+		t.Fatalf("RefreshRoutingRules scoped: %v", err)
+	}
+	if !reflect.DeepEqual(capturedBody, map[string]any{"target": "n1", "container": "xray", "tag": "r1"}) {
+		t.Fatalf("unexpected RefreshRoutingRules scoped body: %+v", capturedBody)
+	}
+
+	// Error propagation.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"code":409,"msg":"routing rule already exists"}`))
+	}))
+	defer errSrv.Close()
+	if _, err := AddRoutingRule(errSrv.URL, "tok", &RoutingRuleRequest{Container: "xray", Tag: "r1", OutboundTag: "direct"}); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Fatalf("expected HTTP 409 error, got %v", err)
+	}
+}

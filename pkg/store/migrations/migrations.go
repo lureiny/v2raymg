@@ -263,4 +263,28 @@ CREATE INDEX IF NOT EXISTS idx_outbounds_container ON outbounds(container_type);
 		SQL: `ALTER TABLE inbounds ADD COLUMN outbound_tag TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_inbounds_outbound ON inbounds(container_type, outbound_tag);`,
 	},
+	{
+		Version: 24,
+		SQL: `CREATE TABLE IF NOT EXISTS routing_rules (
+    container_type TEXT NOT NULL,
+    tag            TEXT NOT NULL,
+    priority       INTEGER NOT NULL DEFAULT 100,
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    outbound_tag   TEXT NOT NULL,
+    inbounds_json  TEXT NOT NULL DEFAULT '[]',
+    domain_json    TEXT NOT NULL DEFAULT '[]',
+    domain_suffix_json  TEXT NOT NULL DEFAULT '[]',
+    domain_keyword_json TEXT NOT NULL DEFAULT '[]',
+    ip_cidr_json   TEXT NOT NULL DEFAULT '[]',
+    ports_json     TEXT NOT NULL DEFAULT '[]',
+    network        TEXT NOT NULL DEFAULT '',
+    remote_url     TEXT NOT NULL DEFAULT '',
+    remark         TEXT NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL DEFAULT 0,
+    updated_at     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (container_type, tag)
+);
+CREATE INDEX IF NOT EXISTS idx_routing_rules_container_prio ON routing_rules(container_type, priority, tag);
+CREATE INDEX IF NOT EXISTS idx_routing_rules_outbound ON routing_rules(container_type, outbound_tag);`,
+	},
 }

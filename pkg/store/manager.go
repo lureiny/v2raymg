@@ -10,7 +10,7 @@ import (
 
 // StoreManager provides unified access to all persistence stores.
 // It manages the database connection and provides access to UserStore, InboundStore,
-// ContainerStateStore, ChainRelayStore, OneTimeSubTokenStore, and OutboundStore.
+// ContainerStateStore, ChainRelayStore, OneTimeSubTokenStore, OutboundStore, and RoutingRuleStore.
 type StoreManager struct {
 	db                   *DB
 	migrateMu            sync.Mutex
@@ -20,6 +20,8 @@ type StoreManager struct {
 	chainRelayStore      ChainRelayStore
 	oneTimeSubTokenStore OneTimeSubTokenStore
 	outboundStore        OutboundStore
+	routingRuleStore     RoutingRuleStore
+	routingCacheDir      string
 }
 
 // NewStoreManager creates a new StoreManager with the given DSN and migrations.
@@ -48,6 +50,11 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 		return nil, err
 	}
 
+	routingCacheDir := ""
+	if isFileDSN(dsn) {
+		routingCacheDir = filepath.Join(filepath.Dir(dsn), "routing_cache")
+	}
+
 	sm := &StoreManager{
 		db:                   db,
 		userStore:            NewSQLiteUserStore(db),
@@ -56,6 +63,8 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 		chainRelayStore:      NewSQLiteChainRelayStore(db),
 		oneTimeSubTokenStore: NewSQLiteOneTimeSubTokenStore(db),
 		outboundStore:        NewSQLiteOutboundStore(db),
+		routingRuleStore:     NewSQLiteRoutingRuleStore(db),
+		routingCacheDir:      routingCacheDir,
 	}
 
 	if _, err := sm.MigrateLegacyChainInbounds(); err != nil {
@@ -71,11 +80,15 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 	return sm, nil
 }
 
+func isFileDSN(dsn string) bool {
+	return dsn != "" && !strings.Contains(dsn, ":memory:") && !strings.Contains(dsn, "?")
+}
+
 // secureSQLiteFiles chmods the sqlite database and its -wal/-shm sidecars to
 // 0600. Best-effort: skips non-file DSNs (":memory:", or a DSN carrying query
 // params we can't map to a path) and sidecars that don't exist yet.
 func secureSQLiteFiles(dsn string) {
-	if dsn == "" || strings.Contains(dsn, ":memory:") || strings.Contains(dsn, "?") {
+	if !isFileDSN(dsn) {
 		return
 	}
 	for _, f := range []string{dsn, dsn + "-wal", dsn + "-shm"} {
@@ -115,6 +128,17 @@ func (m *StoreManager) OneTimeSubTokenStore() OneTimeSubTokenStore {
 // OutboundStore returns the standalone outbound store.
 func (m *StoreManager) OutboundStore() OutboundStore {
 	return m.outboundStore
+}
+
+// RoutingRuleStore returns the routing rule store.
+func (m *StoreManager) RoutingRuleStore() RoutingRuleStore {
+	return m.routingRuleStore
+}
+
+// RoutingCacheDir returns the directory used to cache remote routing rule lists
+// for file-backed SQLite DSNs, or "" for non-file DSNs (such as ":memory:").
+func (m *StoreManager) RoutingCacheDir() string {
+	return m.routingCacheDir
 }
 
 // DB returns the underlying database connection (for advanced use).

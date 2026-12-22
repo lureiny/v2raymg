@@ -66,6 +66,11 @@ const (
 	EndNodeAccess_UpdateOutbound_FullMethodName       = "/proto.EndNodeAccess/UpdateOutbound"
 	EndNodeAccess_DeleteOutbound_FullMethodName       = "/proto.EndNodeAccess/DeleteOutbound"
 	EndNodeAccess_ListOutbounds_FullMethodName        = "/proto.EndNodeAccess/ListOutbounds"
+	EndNodeAccess_AddRoutingRule_FullMethodName       = "/proto.EndNodeAccess/AddRoutingRule"
+	EndNodeAccess_UpdateRoutingRule_FullMethodName    = "/proto.EndNodeAccess/UpdateRoutingRule"
+	EndNodeAccess_DeleteRoutingRule_FullMethodName    = "/proto.EndNodeAccess/DeleteRoutingRule"
+	EndNodeAccess_ListRoutingRules_FullMethodName     = "/proto.EndNodeAccess/ListRoutingRules"
+	EndNodeAccess_RefreshRoutingRules_FullMethodName  = "/proto.EndNodeAccess/RefreshRoutingRules"
 )
 
 // EndNodeAccessClient is the client API for EndNodeAccess service.
@@ -130,6 +135,12 @@ type EndNodeAccessClient interface {
 	UpdateOutbound(ctx context.Context, in *OutboundOpReq, opts ...grpc.CallOption) (*OutboundOpRsp, error)
 	DeleteOutbound(ctx context.Context, in *DeleteOutboundReq, opts ...grpc.CallOption) (*OutboundOpRsp, error)
 	ListOutbounds(ctx context.Context, in *ListOutboundsReq, opts ...grpc.CallOption) (*ListOutboundsRsp, error)
+	// routing rule
+	AddRoutingRule(ctx context.Context, in *RoutingRuleOpReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error)
+	UpdateRoutingRule(ctx context.Context, in *RoutingRuleOpReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error)
+	DeleteRoutingRule(ctx context.Context, in *DeleteRoutingRuleReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error)
+	ListRoutingRules(ctx context.Context, in *ListRoutingRulesReq, opts ...grpc.CallOption) (*ListRoutingRulesRsp, error)
+	RefreshRoutingRules(ctx context.Context, in *RefreshRoutingRulesReq, opts ...grpc.CallOption) (*RefreshRoutingRulesRsp, error)
 }
 
 type endNodeAccessClient struct {
@@ -610,6 +621,56 @@ func (c *endNodeAccessClient) ListOutbounds(ctx context.Context, in *ListOutboun
 	return out, nil
 }
 
+func (c *endNodeAccessClient) AddRoutingRule(ctx context.Context, in *RoutingRuleOpReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutingRuleOpRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_AddRoutingRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) UpdateRoutingRule(ctx context.Context, in *RoutingRuleOpReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutingRuleOpRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_UpdateRoutingRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) DeleteRoutingRule(ctx context.Context, in *DeleteRoutingRuleReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RoutingRuleOpRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_DeleteRoutingRule_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) ListRoutingRules(ctx context.Context, in *ListRoutingRulesReq, opts ...grpc.CallOption) (*ListRoutingRulesRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListRoutingRulesRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_ListRoutingRules_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) RefreshRoutingRules(ctx context.Context, in *RefreshRoutingRulesReq, opts ...grpc.CallOption) (*RefreshRoutingRulesRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RefreshRoutingRulesRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_RefreshRoutingRules_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EndNodeAccessServer is the server API for EndNodeAccess service.
 // All implementations must embed UnimplementedEndNodeAccessServer
 // for forward compatibility.
@@ -672,6 +733,12 @@ type EndNodeAccessServer interface {
 	UpdateOutbound(context.Context, *OutboundOpReq) (*OutboundOpRsp, error)
 	DeleteOutbound(context.Context, *DeleteOutboundReq) (*OutboundOpRsp, error)
 	ListOutbounds(context.Context, *ListOutboundsReq) (*ListOutboundsRsp, error)
+	// routing rule
+	AddRoutingRule(context.Context, *RoutingRuleOpReq) (*RoutingRuleOpRsp, error)
+	UpdateRoutingRule(context.Context, *RoutingRuleOpReq) (*RoutingRuleOpRsp, error)
+	DeleteRoutingRule(context.Context, *DeleteRoutingRuleReq) (*RoutingRuleOpRsp, error)
+	ListRoutingRules(context.Context, *ListRoutingRulesReq) (*ListRoutingRulesRsp, error)
+	RefreshRoutingRules(context.Context, *RefreshRoutingRulesReq) (*RefreshRoutingRulesRsp, error)
 	mustEmbedUnimplementedEndNodeAccessServer()
 }
 
@@ -822,6 +889,21 @@ func (UnimplementedEndNodeAccessServer) DeleteOutbound(context.Context, *DeleteO
 }
 func (UnimplementedEndNodeAccessServer) ListOutbounds(context.Context, *ListOutboundsReq) (*ListOutboundsRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method ListOutbounds not implemented")
+}
+func (UnimplementedEndNodeAccessServer) AddRoutingRule(context.Context, *RoutingRuleOpReq) (*RoutingRuleOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AddRoutingRule not implemented")
+}
+func (UnimplementedEndNodeAccessServer) UpdateRoutingRule(context.Context, *RoutingRuleOpReq) (*RoutingRuleOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method UpdateRoutingRule not implemented")
+}
+func (UnimplementedEndNodeAccessServer) DeleteRoutingRule(context.Context, *DeleteRoutingRuleReq) (*RoutingRuleOpRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteRoutingRule not implemented")
+}
+func (UnimplementedEndNodeAccessServer) ListRoutingRules(context.Context, *ListRoutingRulesReq) (*ListRoutingRulesRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ListRoutingRules not implemented")
+}
+func (UnimplementedEndNodeAccessServer) RefreshRoutingRules(context.Context, *RefreshRoutingRulesReq) (*RefreshRoutingRulesRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RefreshRoutingRules not implemented")
 }
 func (UnimplementedEndNodeAccessServer) mustEmbedUnimplementedEndNodeAccessServer() {}
 func (UnimplementedEndNodeAccessServer) testEmbeddedByValue()                       {}
@@ -1690,6 +1772,96 @@ func _EndNodeAccess_ListOutbounds_Handler(srv interface{}, ctx context.Context, 
 	return interceptor(ctx, in, info, handler)
 }
 
+func _EndNodeAccess_AddRoutingRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoutingRuleOpReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).AddRoutingRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_AddRoutingRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).AddRoutingRule(ctx, req.(*RoutingRuleOpReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_UpdateRoutingRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RoutingRuleOpReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).UpdateRoutingRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_UpdateRoutingRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).UpdateRoutingRule(ctx, req.(*RoutingRuleOpReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_DeleteRoutingRule_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteRoutingRuleReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).DeleteRoutingRule(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_DeleteRoutingRule_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).DeleteRoutingRule(ctx, req.(*DeleteRoutingRuleReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_ListRoutingRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListRoutingRulesReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).ListRoutingRules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_ListRoutingRules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).ListRoutingRules(ctx, req.(*ListRoutingRulesReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_RefreshRoutingRules_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RefreshRoutingRulesReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).RefreshRoutingRules(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_RefreshRoutingRules_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).RefreshRoutingRules(ctx, req.(*RefreshRoutingRulesReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // EndNodeAccess_ServiceDesc is the grpc.ServiceDesc for EndNodeAccess service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -1884,6 +2056,26 @@ var EndNodeAccess_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListOutbounds",
 			Handler:    _EndNodeAccess_ListOutbounds_Handler,
+		},
+		{
+			MethodName: "AddRoutingRule",
+			Handler:    _EndNodeAccess_AddRoutingRule_Handler,
+		},
+		{
+			MethodName: "UpdateRoutingRule",
+			Handler:    _EndNodeAccess_UpdateRoutingRule_Handler,
+		},
+		{
+			MethodName: "DeleteRoutingRule",
+			Handler:    _EndNodeAccess_DeleteRoutingRule_Handler,
+		},
+		{
+			MethodName: "ListRoutingRules",
+			Handler:    _EndNodeAccess_ListRoutingRules_Handler,
+		},
+		{
+			MethodName: "RefreshRoutingRules",
+			Handler:    _EndNodeAccess_RefreshRoutingRules_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

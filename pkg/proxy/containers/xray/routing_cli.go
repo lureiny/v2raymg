@@ -130,6 +130,34 @@ func (c *routingCLIClient) AddRule(ctx context.Context, ruleTag, inboundTag, out
 	return nil
 }
 
+// ReplaceRules calls `xray api adrules --server=<addr> stdin:` (without -append)
+// to atomically replace all routing rules in the running Xray instance.
+func (c *routingCLIClient) ReplaceRules(ctx context.Context, rules []map[string]any) error {
+	if strings.TrimSpace(c.binaryPath) == "" {
+		return fmt.Errorf("xray routing cli: binary path is empty")
+	}
+	if rules == nil {
+		rules = []map[string]any{}
+	}
+
+	payload := map[string]any{
+		"routing": map[string]any{
+			"rules": rules,
+		},
+	}
+	stdinBytes, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("xray routing cli: marshal replace adrules payload: %w", err)
+	}
+
+	args := []string{"api", "adrules", "--server=" + c.serverAddr, "stdin:"}
+	out, err := c.run(ctx, c.binaryPath, args, stdinBytes)
+	if err != nil {
+		return fmt.Errorf("xray api adrules (replace) failed: %w (%s)", err, summarizeCLIOutput(out))
+	}
+	return nil
+}
+
 // RemoveRule calls `xray api rmrules --server=<addr> <ruleTag>`.
 func (c *routingCLIClient) RemoveRule(ctx context.Context, ruleTag string) error {
 	if strings.TrimSpace(c.binaryPath) == "" {

@@ -1,6 +1,6 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-12-21 (v11 - Stage 2 链式入站与统一 Outbound 池融合：Migration v23 `inbounds.outbound_tag`、启动幂等迁移、引用保护 `409 Conflict` 与 `delete_outbound` 显式级联删除)
+> 更新时间: 2026-12-21 (v12 - Stage 3 服务端路由规则：Migration v24 `routing_rules`、结构化匹配器、SSRF 防护 `remote_url` 仅存 URL + 本地缓存回退 + 24h 哈希差量自动刷新、手动刷新接口、出站删除引用保护 `409 Conflict`)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
@@ -50,7 +50,7 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 
 | 值 | 行为 |
 |----|------|
-| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/outbounds`、`GET /api/containers`、`GET /api/getCerts`、`GET /api/status`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
+| 空/不传 | **写操作**（增删改、重置、轮换等）默认当前节点；**跨节点读操作**（`GET /api/user`、`GET /api/profile`、`GET /api/inbound`、`GET /api/inbounds`、`GET /api/outbounds`、`GET /api/routing/rules`、`GET /api/containers`、`GET /api/getCerts`、`GET /api/status`、`GET /api/metrics`、`GET /sub`）默认 `"all"` |
 | `all` | 所有可用节点 |
 | 节点名 / `node_id` | 指定节点 |
 
@@ -89,7 +89,13 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | GET | `/api/outbounds` | Admin | 列出所有 outbound（脱敏摘要，不含原始 `uri`，含 `managed_by`） |
 | POST | `/api/outbounds` | Admin | 添加独立 outbound（支持外部 `uri` 或集群内 `chain_target`） |
 | PUT | `/api/outbounds/:tag` | Admin | 更新 outbound（支持外部 `uri` 或集群内 `chain_target`，自动级联吊销旧 relay） |
-| DELETE | `/api/outbounds/:tag` | Admin | 删除 outbound（仍被活跃入站引用时返回 `409 Conflict`；否则删除并级联吊销出口 relay） |
+| DELETE | `/api/outbounds/:tag` | Admin | 删除 outbound（仍被活跃入站或启用/禁用路由规则引用时返回 `409 Conflict`；否则删除并级联吊销出口 relay） |
+| **路由规则管理** |
+| GET | `/api/routing/rules` | Admin | 列出服务端路由规则（含运行期远程规则列表状态） |
+| POST | `/api/routing/rules` | Admin | 添加服务端路由规则（`enabled` 默认 `true`，`priority` 默认 `100`） |
+| PUT | `/api/routing/rules/:tag` | Admin | 更新服务端路由规则（`enabled` 默认 `true`，`priority` 默认 `100`） |
+| DELETE | `/api/routing/rules/:tag` | Admin | 删除服务端路由规则 |
+| POST | `/api/routing/rules/refresh` | Admin | 手动刷新远程路由规则列表（支持按 `container`/`tag` 过滤） |
 | **证书管理** |
 | GET | `/api/getCerts` | Admin | 列出证书 |
 | POST | `/api/cert` | Admin | 申请证书 |
@@ -1448,9 +1454,96 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 **Error:**
 - `400`：缺少 `container`/`tag`、非法 `tag` 或容器不支持 `OutboundManager`
 - `404`：目标 `(container, tag)` 不存在（`ErrOutboundNotFound`）
-- `409`：目标 outbound 仍被一个或多个活跃入站引用（RPC Code `602`，需先删除引用入站）
+- `409`：目标 outbound 仍被一个或多个活跃入站或路由规则（启用或禁用）引用（RPC Code `602`，需先删除引用入站/路由规则）
 - `502`：`"no available node"`
 - `500`：全部目标节点删除失败或内部错误
+
+---
+
+### Routing Rules 管理
+
+服务端路由规则按 `(container, tag)` 唯一标识并持久化于 SQLite `routing_rules` 表（Migration v24），支持实现 `container.RoutingRuleManager` 的 3 个 Mode B 容器：`xray`、`mihomo`、`singbox`（Mode A 容器 `hysteria`、`snell` 不支持，返回 `400`）。
+
+**通用规则:**
+- **`tag` 校验**：匹配 `^[a-zA-Z0-9._-]{1,64}$`，禁止保留前缀 `__`。
+- **目标（`outbound_tag`）**：支持 `"direct"`、`"block"` 或目标容器内已存在的命名 outbound（缺失返回 `404`）。
+- **入站范围（`inbounds`）**：仅允许绑定 `direct` 入站；引用 `chain` 入站返回 `400`。
+- **至少一个匹配条件**：`domain`、`domain_suffix`、`domain_keyword`、`ip_cidr`、`ports`、`network`、`remote_url` 至少提供其一。
+- **默认值与零值语义**：`POST`/`PUT` 中 `enabled` 为 `*bool`（省略默认 `true`，显式 `false` 保留），`priority` 为 `*int32`（省略默认 `100`，显式 `0` 保留）。
+- **远程规则列表（`remote_url`）**：仅允许 `http://`/`https://`，数据库仅持久化 URL（不存储明文规则体）；拉取复用 `subscription` SSRF 防护与 4 MiB / 50,000 条限制，原子写入 `<db_dir>/routing_cache`（`0600`）作为失败回退，并每 24h 自动按 SHA-256 差量刷新。
+- **引用保护**：启用或禁用的路由规则引用某命名 outbound 时，`DELETE /api/outbounds/:tag` 与 `DELETE /api/inbounds`（`delete_outbound=true`）均原子返回 `409 Conflict`。
+
+#### GET /api/routing/rules - 列出服务端路由规则
+
+**Query:** `?target=all&container=all`（`target` 默认 `"all"`，`container` 可选 `""`/`"all"`/`"xray"`/`"mihomo"`/`"singbox"`）
+
+**Response (200):**
+```json
+{
+  "nodes": {
+    "node1": [
+      {
+        "tag": "streaming",
+        "container": "xray",
+        "priority": 100,
+        "enabled": true,
+        "outbound_tag": "hk-exit",
+        "domain_suffix": ["example.com"],
+        "remote_url": "https://example.com/rules.txt",
+        "remote_hash": "sha256:...",
+        "remote_updated_at": 1766320000,
+        "remote_entry_count": 42,
+        "created_at": 1766320000,
+        "updated_at": 1766320000
+      }
+    ]
+  },
+  "failed": {}
+}
+```
+> **CLI 对应命令**：`ListRoutingRules -target <node|all> [-container <xray|mihomo|singbox|all>]`。
+
+#### POST /api/routing/rules - 添加服务端路由规则
+
+**Request:**
+```json
+{
+  "target": "node1",
+  "container": "xray",
+  "tag": "streaming",
+  "priority": 100,
+  "enabled": true,
+  "outbound_tag": "hk-exit",
+  "inbounds": ["vless-direct"],
+  "domain": ["exact.example.com"],
+  "domain_suffix": ["example.com"],
+  "domain_keyword": ["stream"],
+  "ip_cidr": ["203.0.113.0/24"],
+  "ports": ["443", "8000-8080"],
+  "network": "tcp",
+  "remote_url": "https://example.com/rules.txt",
+  "remark": "route streaming via HK"
+}
+```
+> 单节点返回 `{"code":0,"msg":"ok","rule":{...}}`；多节点（`target="all"`）返回 `{"code":0,"msg":"ok","results":{...},"failed":{...}}`。
+> **错误码**：`400` 参数非法 / Mode A 不支持 / 引用 `chain` 入站；`404` 命名 `outbound_tag` 不存在；`409` 同容器下 `tag` 已存在；`502` 无可用节点；`500` 内部错误。
+> **CLI 对应命令**：`AddRoutingRule -target <node|all> -container <type> -tag <tag> -outbound_tag <target> [-priority 100] [-enabled true|false] ...`。
+
+#### PUT /api/routing/rules/:tag - 更新服务端路由规则
+
+Path `:tag` 覆盖 body 中的 `tag`；请求字段、默认值、返回结构与错误码同 `POST /api/routing/rules`（规则不存在返回 `404`）。
+> **CLI 对应命令**：`UpdateRoutingRule -target <node|all> -container <type> -tag <tag> -outbound_tag <target> ...`。
+
+#### DELETE /api/routing/rules/:tag - 删除服务端路由规则
+
+支持 query `?target=<node>&container=<type>`（允许空 body）或 JSON body。
+> **CLI 对应命令**：`DeleteRoutingRule -target <node|all> -container <type> -tag <tag>`。
+
+#### POST /api/routing/rules/refresh - 手动刷新远程路由规则
+
+可选 body：`{"target":"","container":"","tag":""}`（允许空 body；`target` 默认本节点，`container` 默认全部支持路由的容器，`tag` 为空时刷新全部远程规则）。
+> 单节点返回 `{"code":0,"msg":"ok","changed":true}`；多节点返回 `{"code":0,"msg":"ok","results":{"node1":true},"failed":{}}`。
+> **CLI 对应命令**：`RefreshRoutingRules [-target <node|all>] [-container <type>] [-tag <tag>]`。
 
 ---
 
@@ -2062,7 +2155,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | `401` | 未认证 | 未提供 Token、Token 无效或需 JWT 身份上下文 |
 | `403` | 权限不足 | 非 Admin 访问管理接口、密码错误 |
 | `404` | 资源不存在 | 证书、outbound 不存在、MCP 未启用（`/mcp`）等 |
-| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站/outbound 引用的出口入站（未传 `force: true`）、尝试删除仍被活跃入站引用的 outbound、带 `delete_outbound: true` 删除共享 outbound 的入站，或添加已存在的 outbound `tag` |
+| `409` | 资源冲突 | 尝试删除仍被活跃上游链式入站/outbound 引用的出口入站（未传 `force: true`）、尝试删除仍被活跃入站或启用/禁用路由规则引用的 outbound、带 `delete_outbound: true` 删除仍被引用的入站，或添加已存在的 outbound / 路由规则 `tag` |
 | `500` | 服务端错误 | RPC 调用失败、内部处理出错 |
 | `502` | 节点不可用 | 目标节点无法连接或不存在 |
 
@@ -2089,11 +2182,12 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 端口轮换 | `pkg/http/rotate_inbound_port.go`, `pkg/http/rotate_all_ports.go` |
 | Inbound 与分组隔离 | `pkg/http/bound_handler.go`, `pkg/http/inbound_list_handler.go`, `pkg/http/fastAddInbound_handler.go` |
 | 独立 Outbound 管理 | `pkg/http/outbound_handler.go` |
+| 服务端路由规则管理 | `pkg/http/routing_handler.go`, `pkg/proxy/core/routing/` |
 | 链式 URI 解析与准入 | `pkg/proxy/core/chain/`, `pkg/proxy/chainrelay/` |
 | 证书 | `pkg/http/cert_handler.go`, `pkg/http/get_certs_handler.go`, `pkg/http/tranfer_cert_handler.go`, `pkg/http/delete_cert_handler.go` |
 | 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go` |
 | 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
 | 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/one_time_sub_handler.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |
-| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_outbound.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |
+| RPC Client / Server | `pkg/rpc/client/end_node_rpc.go`, `pkg/rpc/server/end_node_inbound.go`, `pkg/rpc/server/end_node_outbound.go`, `pkg/rpc/server/end_node_routing.go`, `pkg/rpc/server/end_node_containers.go`, `pkg/rpc/server/end_node_chain_relay.go` |
 | Proto 定义 | `pkg/rpc/proto/rpc_server.proto` |

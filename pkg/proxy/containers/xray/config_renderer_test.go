@@ -58,6 +58,22 @@ func TestRenderer_ToProvider_EmptyModel(t *testing.T) {
 	}
 	if _, ok := m["outbounds"]; !ok {
 		t.Error("expected outbounds key")
+	} else {
+		outbounds, ok := m["outbounds"].([]interface{})
+		if !ok || len(outbounds) != 2 {
+			t.Fatalf("expected 2 outbounds (direct, block), got %#v", m["outbounds"])
+		}
+		first, _ := outbounds[0].(map[string]interface{})
+		second, _ := outbounds[1].(map[string]interface{})
+		if first["tag"] != "direct" || first["protocol"] != "freedom" {
+			t.Errorf("expected outbounds[0] direct/freedom, got %#v", first)
+		}
+		if second["tag"] != "block" || second["protocol"] != "blackhole" {
+			t.Errorf("expected outbounds[1] block/blackhole, got %#v", second)
+		}
+		if settings, ok := second["settings"].(map[string]interface{}); !ok || len(settings) != 0 {
+			t.Errorf("expected empty settings on block outbound, got %#v", second["settings"])
+		}
 	}
 	if _, ok := m["routing"]; !ok {
 		t.Error("expected routing key")

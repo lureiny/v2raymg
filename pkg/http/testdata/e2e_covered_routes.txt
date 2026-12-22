@@ -62,6 +62,13 @@ POST /api/outbounds
 PUT /api/outbounds/:tag
 DELETE /api/outbounds/:tag
 
+# --- admin scope: routing ---
+GET /api/routing/rules
+POST /api/routing/rules
+PUT /api/routing/rules/:tag
+DELETE /api/routing/rules/:tag
+POST /api/routing/rules/refresh
+
 # --- admin scope: certificates ---
 GET /api/getCerts
 POST /api/cert

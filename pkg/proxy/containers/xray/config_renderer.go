@@ -35,6 +35,7 @@ func (r *Renderer) ToProvider(model contracts.ContainerModel) (NativeConfig, err
 		"inbounds": []interface{}{},
 		"outbounds": []interface{}{
 			r.buildDirectOutbound(),
+			r.buildBlockOutbound(),
 		},
 		"routing": r.buildRouting(),
 	}
@@ -203,6 +204,15 @@ func (r *Renderer) buildDirectOutbound() map[string]interface{} {
 		"settings": map[string]interface{}{
 			"domainStrategy": "AsIs",
 		},
+	}
+}
+
+// buildBlockOutbound builds the blackhole outbound configuration.
+func (r *Renderer) buildBlockOutbound() map[string]interface{} {
+	return map[string]interface{}{
+		"tag":      contracts.RoutingTargetBlock,
+		"protocol": "blackhole",
+		"settings": map[string]interface{}{},
 	}
 }
 
