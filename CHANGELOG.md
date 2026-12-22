@@ -4,6 +4,24 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-22 — v2.18.0 独立 Outbound 池、链式入站收口与服务端路由规则
+
+本次版本分三阶段落地了跨三大 Mode B 容器（`xray` / `mihomo` / `singbox`）的独立出站池、链式入站统一收口与服务端自定义路由规则体系，并修复全局默认日志器的并发竞态。
+
+### Highlights
+
+- **Stage 1：独立 Outbound 管理与全链路脱敏（Migration v22）**（`pkg/store/outbound_store.go`、`pkg/proxy/core/contracts/outbound.go`、`pkg/proxy/containers/{xray,mihomo,singbox}/outbound.go`、`pkg/rpc/server/end_node_outbound.go`、`pkg/http/outbound_handler.go`、`cmd/cli/`）：新增 `outbounds` 表（按 `(container_type, tag)` 隔离、仅允许 `xray`/`mihomo`/`singbox`，运行时内部名称统一前缀 `__out__:<tag>`），支持手动 URI 代理出站、`direct` 出口（可绑定出口 IP/网卡）与集群节点间自动创建/撤销 `ChainRelay`；新增 4 个 Admin HTTP/MCP/CLI 接口（`GET/POST /api/outbounds`、`GET/DELETE /api/outbounds/:tag`，MCP 工具 `32 → 36`），所有错误日志/响应/列表展示严格脱敏凭据。
+- **Stage 2：链式入站统一收口至 Outbound 池（Migration v23）**（`pkg/store/migrations/migrations.go`、`pkg/store/chain_migration.go`、`pkg/rpc/server/end_node_inbound.go`、`pkg/http/fastAddInbound_handler.go`、`pkg/http/deleteInbound_handler.go`）：`inbounds` 表新增 `outbound_tag` 字段与索引；启动时事务幂等迁移历史 `chain` 入站至 `outbounds`（`managed_by="chain_inbound"`，归一化 `container_type` 别名并清空旧 `chain_outbound_uri`/`chain_ref_json`）；`POST /api/inbound/fast` 支持 `outbound_tag` 复用已有出站，同时保留原一键创建链式入站参数；`ChainRelay` 生命周期收口归属 Outbound；`DELETE /api/inbounds` 新增 `delete_outbound`（默认 `false`）并对存在引用的出站删除返回 HTTP `409 Conflict`（Code `602`）。
+- **Stage 3：服务端路由规则与远程规则集（Migration v24）**（`pkg/proxy/core/routing/`、`pkg/store/routing_rule_store.go`、`pkg/proxy/containers/{xray,mihomo,singbox}/routing_rules.go`、`pkg/rpc/server/end_node_routing.go`、`pkg/http/routing_handler.go`、`cmd/server.go`、`cmd/cli/`）：新增 `routing_rules` 表（数据库仅存 `remote_url`，规则正文落本地 `0600` 磁盘缓存），支持按优先级匹配 `domains`/`ip_cidrs`/`ports`/`networks`/`inbound_tags` 与远程纯文本 / Clash YAML `payload:` 规则集（复用 SSRF 防护、`4 MiB` / `50,000` 条上限、离线缓存兜底、24h 哈希差量自动刷新与手动刷新）；链式入站规则始终置顶于自定义路由之前；启用域名规则时按需自动开启仅路由域名嗅探（不改写目标地址/不污染 DB 入站配置）；新增 5 个 Admin HTTP/MCP/CLI 接口（`GET/POST /api/routing/rules`、`PUT/DELETE /api/routing/rules/:tag`、`POST /api/routing/rules/refresh`，MCP 工具 `36 → 41`）；`DELETE /api/outbounds/:tag` 与 `DELETE /api/inbounds(delete_outbound=true)` 同步校验路由规则引用（含已禁用规则）。
+- **并发日志修复与完整验证**（`pkg/log/logger.go`、`pkg/proxy/systemtest/routing_rules_integration_test.go`、`cluster_e2e_api_test.go`、`docs/http-api-reference.md`、`docs/mcp-guide.md`、`README.md`）：使用 `atomic.Pointer` 修复 `pkg/log` 全局默认日志器读写竞态；补全三核心（Xray / Mihomo / Sing-box）真实内核数据面集成测试、全量 `-race` 测试与 3 节点集群全接口 E2E 测试。
+
+### ⚠️ 升级注意
+
+- **自动数据库迁移（v22 → v24）与历史链式入站无损收口**：首次启动自动建表 `outbounds` / `routing_rules` 并为 `inbounds` 增加 `outbound_tag`，同时以事务幂等方式将旧 `chain` 入站迁移至 `outbounds`（`managed_by="chain_inbound"`），保留原有代理连通性与凭据。
+- **行为变更（`DELETE /api/inbounds` 链式入站出站生命周期）**：删除 `chain` 入站时 `delete_outbound` 默认变为 `false`（仅删入站，保留所绑定的出站及出口节点 `ChainRelay` 以支持多入站/路由复用）；如需一并级联删除出站并撤销出口 `ChainRelay`，请显式传入 `delete_outbound=true` 或随后调用 `DELETE /api/outbounds/:tag`。
+- **出站引用保护（`409 Conflict`）**：`DELETE /api/outbounds/:tag` 与 `DELETE /api/inbounds?delete_outbound=true` 若检测到该出站仍被任何入站或任何路由规则（包括 `enabled=false` 的规则）引用，将原子拒绝并返回 HTTP `409`（RPC Code `602`）。
+- **远程规则集安全与 MCP 工具数**：`remote_url` 仅允许公网 `http(s)` 地址（拦截环回/私网/元数据 IP 及超限跳转）；MCP 管理端工具总数由 `32` 增至 `41`。
+
 ## 2026-12-20 — v2.17.0 单节点一次性订阅 Token
 
 本次版本新增严格单节点本地、仅本人 JWT 自助管理、持久化至本地 SQLite 的一次性订阅 token 能力，完全复用 `GET /sub?token=ott_...` 且认证即刻核销（burn-on-auth）。
