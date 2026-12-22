@@ -4,6 +4,25 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-22 — v2.18.1 集群心跳 `users_sum` 摘要差量同步与历史集成测试适配
+
+本次小版本为集群节点间心跳引入 `users_sum`（32 字节 SHA-256 摘要）差量同步机制，使稳态下的用户同步心跳流量从 `O(N × U)` 降至 `O(N)`，并对 `<= v2.18.0` 旧节点保持全自动向后兼容与零停机滚动升级/回滚能力；同时修复并适配了一批历史 `xray` / `mihomo` / 集群集成测试。
+
+### Highlights
+
+- **集群心跳 `users_sum` 摘要差量同步与旧版自动兼容**（`pkg/rpc/proto/rpc_server.proto`、`pkg/proxy/usermanager/sync/users_sum.go`、`pkg/proxy/usermanager/usermanager.go`、`pkg/cluster/node.go`、`pkg/rpc/server/end_node_cluster.go`、`pkg/rpc/server/end_node_server.go`、`docs/user-sync-design.md`）：
+  - 在 proto3 中新增可选字段 `HeartBeatReq.users_sum = 6` 与 `HeartBeatRsp.users_sum = 8`（32 字节规范化排序 SHA-256 摘要，由 `ComputeUsersSum` 与单锁快照 `ListDigestsAndSum` / `UsersSum` 生成）。
+  - 稳态下心跳仅携带 32 字节 `users_sum`，两端摘要一致时跳过全量 `user_digests` 传输与比对；仅当摘要不一致时在同轮发起独立的 `reconcileUsersWithPeer` 携带完整 `user_digests` 收敛，并配备与节点同步解耦的 3 轮即时重试 / 每 6 轮退避机制与独立 `NewNodeAuthInfo` 防重放 nonce。
+  - **自动兼容 `<= v2.18.0` 旧节点**：首次心跳乐观探测 `users_sum`，若对端返回空 `rsp.users_sum` 则自动标记 `peerLegacyUserSync` 并在当轮立即补发兼容 `user_digests`（第 1 轮即收敛），后续保持 1-RTT 兼容发送；待对端升级返回非空 `users_sum` 后自动切回纯 32 字节稳态模式（节点回滚降级亦可自动切换）。
+- **新增测试与历史集成测试适配**（`pkg/proxy/usermanager/sync/users_sum_test.go`、`pkg/proxy/usermanager/users_sum_test.go`、`pkg/cluster/node_users_sum_test.go`、`pkg/rpc/server/end_node_users_sync_test.go`、`pkg/proxy/systemtest/`）：
+  - 补齐 20 项 `users_sum` 单元、真实 gRPC 滚动升级/降级/防重放以及 3 节点集群 E2E 测试（`TestClusterE2E_UserSumSyncSettles`）。
+  - 适配历史 `systemtest` 集成测试：`mihomo` 协议矩阵共享自签证书改用 `cert_source: "file"` 并移除已废弃的无证书纯 TCP Trojan 探测；`xray` 动态入站测试补齐 `UserManager` 与 `freeTCPPort()`；`xray` 连通性与 Reality E2E 测试遵循 `XRAY_BIN`、迁移至 Xray 26+ `pinnedPeerCertSha256` 并将 Reality 测试目标切换为 `www.apple.com`；集群链式/动态容器 E2E 的 `POST/DELETE /api/user` 改为定向单节点消除 1s 心跳与 bcrypt 竞态。
+
+### ⚠️ 升级注意
+
+- **零配置、无迁移、完全向后兼容 `<= v2.18.0`**：无需修改配置文件或执行数据库迁移，支持集群逐节点零停机滚动升级与随时降级回滚。
+- **混部与收益说明**：滚动升级期间，新-旧节点对自动维持原有 `user_digests` 同步不中断，新-新节点对立即启用 32 字节 `users_sum` 稳态心跳；全集群升级完成后生效全部省流收益。
+
 ## 2026-12-22 — v2.18.0 独立 Outbound 池、链式入站收口与服务端路由规则
 
 本次版本分三阶段落地了跨三大 Mode B 容器（`xray` / `mihomo` / `singbox`）的独立出站池、链式入站统一收口与服务端自定义路由规则体系，并修复全局默认日志器的并发竞态。
