@@ -3,7 +3,10 @@
 package systemtest
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
@@ -33,10 +36,13 @@ func allFastAddCases() []fastAddCase {
 		{Name: "vless-tcp-tls", Protocol: "vless", NeedsCert: true, Params: map[string]any{
 			"transport": "tcp", "security": "tls", "server_name": "localhost",
 		}},
+		// Use www.apple.com rather than www.microsoft.com: www.microsoft.com:443
+		// serves an 8273-byte TLS Certificate message that fails Xray 26.2.6's
+		// REALITY server handshake (hs.c.isHandshakeComplete=false / EOF).
 		{Name: "vless-tcp-reality", Protocol: "vless", UsesReality: true, Params: map[string]any{
 			"transport": "tcp", "security": "reality",
-			"server_name": "www.microsoft.com", "reality_target": "www.microsoft.com:443",
-			"reality_server_names": []string{"www.microsoft.com"},
+			"server_name": "www.apple.com", "reality_target": "www.apple.com:443",
+			"reality_server_names": []string{"www.apple.com"},
 		}},
 		{Name: "vless-ws-tls", Protocol: "vless", NeedsCert: true, Params: map[string]any{
 			"transport": "ws", "security": "tls", "server_name": "localhost",
@@ -48,8 +54,8 @@ func allFastAddCases() []fastAddCase {
 		}},
 		{Name: "vless-grpc-reality", Protocol: "vless", UsesReality: true, Params: map[string]any{
 			"transport": "grpc", "security": "reality",
-			"server_name": "www.microsoft.com", "reality_target": "www.microsoft.com:443",
-			"reality_server_names": []string{"www.microsoft.com"},
+			"server_name": "www.apple.com", "reality_target": "www.apple.com:443",
+			"reality_server_names": []string{"www.apple.com"},
 			"grpc_service_name":    "testgrpc",
 		}},
 		{Name: "vless-httpupgrade-tls", Protocol: "vless", NeedsCert: true, Params: map[string]any{
@@ -62,8 +68,8 @@ func allFastAddCases() []fastAddCase {
 		}},
 		{Name: "vless-xhttp-reality", Protocol: "vless", UsesReality: true, Params: map[string]any{
 			"transport": "xhttp", "security": "reality",
-			"server_name": "www.microsoft.com", "reality_target": "www.microsoft.com:443",
-			"reality_server_names": []string{"www.microsoft.com"},
+			"server_name": "www.apple.com", "reality_target": "www.apple.com:443",
+			"reality_server_names": []string{"www.apple.com"},
 			"xhttp_path":           "/xhttptest",
 		}},
 		{Name: "vless-splithttp-tls", Protocol: "vless", NeedsCert: true, Params: map[string]any{
@@ -72,8 +78,8 @@ func allFastAddCases() []fastAddCase {
 		}},
 		{Name: "vless-splithttp-reality", Protocol: "vless", UsesReality: true, Params: map[string]any{
 			"transport": "splithttp", "security": "reality",
-			"server_name": "www.microsoft.com", "reality_target": "www.microsoft.com:443",
-			"reality_server_names": []string{"www.microsoft.com"},
+			"server_name": "www.apple.com", "reality_target": "www.apple.com:443",
+			"reality_server_names": []string{"www.apple.com"},
 			"xhttp_path":           "/splittest",
 		}},
 
@@ -100,7 +106,7 @@ func allFastAddCases() []fastAddCase {
 }
 
 // TestFastAddConnectivity tests all FastAdd protocol combinations end-to-end.
-// It is fully self-contained: xray binary is auto-downloaded, no XRAY_BIN needed.
+// It honors XRAY_BIN when set and falls back to auto-downloading xray otherwise.
 //
 // Verification strategy:
 //   - A local httptest server is the ONLY test target (not google.com).
@@ -123,14 +129,23 @@ func TestFastAddConnectivity(t *testing.T) {
 
 	tmpDir := t.TempDir()
 
-	// Prepare TLS cert
+	// Prepare TLS cert and compute pinned SHA-256 hex digest for Xray 26+ clients.
 	certPath, keyPath, _, _, err := writeTempCert(tmpDir)
 	if err != nil {
 		t.Fatalf("generate cert: %v", err)
 	}
+	certSHA256, err := leafCertSHA256Hex(certPath)
+	if err != nil {
+		t.Fatalf("compute cert sha256: %v", err)
+	}
 
-	// Prepare server xray binary path and config
-	xrayBin := filepath.Join(tmpDir, "xray")
+	// Prepare server xray binary path and config.
+	xrayBin := os.Getenv("XRAY_BIN")
+	autoDownload := false
+	if xrayBin == "" {
+		xrayBin = filepath.Join(tmpDir, "xray")
+		autoDownload = true
+	}
 	apiPort, err := freeTCPPort()
 	if err != nil {
 		t.Fatalf("alloc API port: %v", err)
@@ -140,19 +155,23 @@ func TestFastAddConnectivity(t *testing.T) {
 		t.Fatalf("write server config: %v", err)
 	}
 
-	// Create server Executor with AutoDownload — binary will be downloaded on Start()
+	// Create server Executor — uses XRAY_BIN if set, otherwise auto-downloads on Start().
 	serverExec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: serverCfgPath,
 		GRPCAPIAddress: fmt.Sprintf("127.0.0.1:%d", apiPort),
-		AutoDownload:   true,
+		AutoDownload:   autoDownload,
 		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create server executor: %v", err)
 	}
 
-	t.Log("Starting server xray (will auto-download binary if needed)...")
+	if autoDownload {
+		t.Log("Starting server xray (will auto-download binary if needed)...")
+	} else {
+		t.Logf("Starting server xray using XRAY_BIN=%s...", xrayBin)
+	}
 	if err := serverExec.Start(); err != nil {
 		t.Fatalf("start server: %v", err)
 	}
@@ -170,9 +189,9 @@ func TestFastAddConnectivity(t *testing.T) {
 				t.Skip("Reality requires external network for dest handshake")
 			}
 			// Positive: real server → must succeed
-			runFastAddSubtest(t, tc, xrayBin, serverExec, certPath, keyPath, tmpDir, targetURL, marker)
+			runFastAddSubtest(t, tc, xrayBin, serverExec, certPath, keyPath, certSHA256, tmpDir, targetURL, marker)
 			// Negative: dead server port → must fail (proves chain is real)
-			runNegativeControl(t, tc, xrayBin, tmpDir, targetURL)
+			runNegativeControl(t, tc, xrayBin, certSHA256, tmpDir, targetURL)
 		})
 	}
 }
@@ -182,7 +201,7 @@ func runFastAddSubtest(
 	tc fastAddCase,
 	xrayBin string,
 	serverExec *xray.Executor,
-	certPath, keyPath, tmpDir string,
+	certPath, keyPath, certSHA256, tmpDir string,
 	targetURL, marker string,
 ) {
 	// Allocate ports
@@ -230,7 +249,7 @@ func runFastAddSubtest(
 	extra := inboundInfo.Extra()
 
 	// Build and write client config
-	clientCfg := buildClientConfig(tc, inboundPort, socksPort, extra)
+	clientCfg := buildClientConfig(tc, inboundPort, socksPort, extra, certSHA256)
 	clientCfgPath := filepath.Join(tmpDir, fmt.Sprintf("client-%s.json", tc.Name))
 	if err := writeJSONConfig(clientCfgPath, clientCfg); err != nil {
 		t.Fatalf("write client config: %v", err)
@@ -280,7 +299,7 @@ func runFastAddSubtest(
 // runNegativeControl proves that the same protocol combo FAILS when the proxy
 // outbound points to a port where no server is listening.
 // This confirms the positive test's success is not a false positive.
-func runNegativeControl(t *testing.T, tc fastAddCase, xrayBin, tmpDir, targetURL string) {
+func runNegativeControl(t *testing.T, tc fastAddCase, xrayBin, certSHA256, tmpDir, targetURL string) {
 	t.Helper()
 	socksPort, _ := freeTCPPort()
 	deadPort, _ := freeTCPPort() // allocated but nothing listening
@@ -306,7 +325,7 @@ func runNegativeControl(t *testing.T, tc fastAddCase, xrayBin, tmpDir, targetURL
 		extra["reality_short_ids"] = []string{"0123456789abcdef"}
 	}
 
-	clientCfg := buildClientConfig(tc, deadPort, socksPort, extra)
+	clientCfg := buildClientConfig(tc, deadPort, socksPort, extra, certSHA256)
 	clientCfgPath := filepath.Join(tmpDir, fmt.Sprintf("client-neg-%s.json", tc.Name))
 	writeJSONConfig(clientCfgPath, clientCfg)
 
@@ -337,8 +356,8 @@ func runNegativeControl(t *testing.T, tc fastAddCase, xrayBin, tmpDir, targetURL
 // Client config builders
 // ---------------------------------------------------------------------------
 
-func buildClientConfig(tc fastAddCase, serverPort, socksPort int, extra map[string]any) map[string]any {
-	outbound := buildClientOutbound(tc, serverPort, extra)
+func buildClientConfig(tc fastAddCase, serverPort, socksPort int, extra map[string]any, certSHA256 string) map[string]any {
+	outbound := buildClientOutbound(tc, serverPort, extra, certSHA256)
 	// Only the proxy outbound — NO freedom/direct outbound.
 	// This guarantees all traffic MUST go through the server xray tunnel.
 	// If the tunnel is broken, requests fail instead of silently going direct.
@@ -353,7 +372,7 @@ func buildClientConfig(tc fastAddCase, serverPort, socksPort int, extra map[stri
 	}
 }
 
-func buildClientOutbound(tc fastAddCase, serverPort int, extra map[string]any) map[string]any {
+func buildClientOutbound(tc fastAddCase, serverPort int, extra map[string]any, certSHA256 string) map[string]any {
 	outbound := map[string]any{
 		"tag":      "proxy",
 		"protocol": tc.Protocol,
@@ -403,14 +422,14 @@ func buildClientOutbound(tc fastAddCase, serverPort int, extra map[string]any) m
 	}
 
 	// Stream settings
-	if stream := buildClientStream(tc, extra); stream != nil {
+	if stream := buildClientStream(tc, extra, certSHA256); stream != nil {
 		outbound["streamSettings"] = stream
 	}
 
 	return outbound
 }
 
-func buildClientStream(tc fastAddCase, extra map[string]any) map[string]any {
+func buildClientStream(tc fastAddCase, extra map[string]any, certSHA256 string) map[string]any {
 	transport := extStr(tc.Params, "transport")
 	security := extStr(tc.Params, "security")
 
@@ -429,8 +448,8 @@ func buildClientStream(tc fastAddCase, extra map[string]any) map[string]any {
 	case "tls":
 		stream["security"] = "tls"
 		tlsSettings := map[string]any{
-			"allowInsecure": true,
-			"serverName":    "localhost",
+			"pinnedPeerCertSha256": certSHA256,
+			"serverName":           "localhost",
 		}
 		if alpn, ok := tc.Params["alpn"].([]string); ok {
 			tlsSettings["alpn"] = alpn
@@ -553,6 +572,19 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func leafCertSHA256Hex(certPath string) (string, error) {
+	data, err := os.ReadFile(certPath)
+	if err != nil {
+		return "", err
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return "", fmt.Errorf("no CERTIFICATE PEM block found in %s", certPath)
+	}
+	sum := sha256.Sum256(block.Bytes)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func writeJSONConfig(path string, data any) error {

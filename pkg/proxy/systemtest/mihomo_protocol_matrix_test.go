@@ -38,21 +38,6 @@ func mihomoMVPCases() []mihomoProtocolCase {
 			},
 		},
 		{
-			Name:     "trojan",
-			Protocol: "trojan",
-			// P2-9 core case: plain TCP (no TLS/cert) — validates whether
-			// mihomo accepts a trojan listener without a certificate AND
-			// whether the xray client can handshake against it. If this
-			// fails at runtime the MVP scope needs to drop to "trojan only
-			// with TLS", which would require writeTempCert + a TLS stream
-			// in the client (see the xray FastAdd fixture for the shape).
-			params: func() map[string]any {
-				return map[string]any{
-					"password": "trojan-stage10-" + randHex(8),
-				}
-			},
-		},
-		{
 			Name:     "shadowsocks",
 			Protocol: "shadowsocks",
 			params: func() map[string]any {

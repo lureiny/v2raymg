@@ -302,7 +302,8 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		require.Contains(t, strings.ToLower(string(body)), "mihomo")
 	}
 
-	// Create 4 normal-role users with target="all" testing unified user.group access control:
+	// Create 4 normal-role users on nodeA and let cluster user sync propagate the single
+	// authoritative user + auth_token to nodeB and nodeC, testing unified user.group access control:
 	// (non-empty inbound groups overrides node.groups; empty inbound groups inherits node.groups)
 	// - carol: group="vip"     -> sees nodeA + nodeB (direct+chain), NOT nodeC (inherits ["sg"])
 	// - alice: group="basic"   -> inherits node.groups on nodeA/nodeB (direct ONLY), excluded from groups=["vip"]
@@ -317,7 +318,7 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 	)
 	addClusterUser := func(username, password, group string) {
 		code, body, err := nodeA.apiPost("/api/user", map[string]any{
-			"target": "all",
+			"target": nodeA.name,
 			"user":   username,
 			"pwd":    password,
 			"role":   "normal",
@@ -327,7 +328,7 @@ func TestClusterE2E_ChainProxy_ThreeNodeRealDataPlane(t *testing.T) {
 		requireOK(t, fmt.Sprintf("POST /api/user(%s)", username), code, body, err)
 		t.Cleanup(func() {
 			_, _, _ = nodeA.apiDelete("/api/user", map[string]any{
-				"target": "all",
+				"target": nodeA.name,
 				"user":   username,
 			})
 		})

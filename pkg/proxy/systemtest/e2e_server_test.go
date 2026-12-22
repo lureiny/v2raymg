@@ -86,13 +86,15 @@ func buildE2EMatrix() []protoMatrixCase {
 		})
 	}
 
-	// VLESS + TCP + reality (requires public internet)
+	// VLESS + TCP + reality (requires public internet).
+	// Use www.apple.com instead of www.microsoft.com: Xray 26.2.6 REALITY fails
+	// handshake completion against www.microsoft.com:443 (Certificate: 8273).
 	cases = append(cases, protoMatrixCase{
 		name: "xray-vless-tcp-reality", container: "xray",
 		protocol: "vless", transport: "tcp", security: "reality",
 		params: map[string]any{
-			"reality_target":       "www.microsoft.com:443",
-			"reality_server_names": []string{"www.microsoft.com"},
+			"reality_target":       "www.apple.com:443",
+			"reality_server_names": []string{"www.apple.com"},
 			"flow":                 "xtls-rprx-vision",
 		},
 		needsNet: true,
@@ -227,8 +229,8 @@ func TestE2EAllContainersProtocolMatrix(t *testing.T) {
 			if tc.skipReason != "" {
 				t.Skip(tc.skipReason)
 			}
-			if tc.needsNet && !probeURL("https://www.microsoft.com") {
-				t.Skip("reality requires public internet (www.microsoft.com unreachable)")
+			if tc.needsNet && !probeURL("https://www.apple.com") {
+				t.Skip("reality requires public internet (www.apple.com unreachable)")
 			}
 			proxy := runProtoMatrixCase(t, srv, origin.URL, mihomoBin, tc, testUser, testPass, marker, tmpDir)
 			if proxy != nil {

@@ -37,8 +37,14 @@ func TestXrayDynamicSocks5Inbound(t *testing.T) {
 		t.Fatalf("alloc port: %v", err)
 	}
 
+	apiPort, err := freeTCPPort()
+	if err != nil {
+		t.Fatalf("alloc API port: %v", err)
+	}
+	apiAddr := fmt.Sprintf("127.0.0.1:%d", apiPort)
+
 	cfgPath := filepath.Join(t.TempDir(), "xray-dynamic.json")
-	if err := writeMinimalXrayConfig(cfgPath, 62789); err != nil {
+	if err := writeMinimalXrayConfig(cfgPath, apiPort); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
@@ -46,7 +52,8 @@ func TestXrayDynamicSocks5Inbound(t *testing.T) {
 	exec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: cfgPath,
-		GRPCAPIAddress: "127.0.0.1:62789",
+		GRPCAPIAddress: apiAddr,
+		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create executor: %v", err)
@@ -59,7 +66,7 @@ func TestXrayDynamicSocks5Inbound(t *testing.T) {
 	defer exec.Stop()
 
 	// Wait for xray to be ready
-	if err := waitPort("127.0.0.1:62789", 10*time.Second); err != nil {
+	if err := waitPort(apiAddr, 10*time.Second); err != nil {
 		t.Fatalf("xray API not ready: %v", err)
 	}
 
@@ -120,16 +127,23 @@ func TestXrayDynamicInbound_VerifyProcessRunning(t *testing.T) {
 		t.Skipf("integration test skipped: XRAY_BIN invalid: %v", err)
 	}
 
+	apiPort, err := freeTCPPort()
+	if err != nil {
+		t.Fatalf("alloc API port: %v", err)
+	}
+	apiAddr := fmt.Sprintf("127.0.0.1:%d", apiPort)
+
 	// Create config with API only
 	cfgPath := filepath.Join(t.TempDir(), "xray-verify.json")
-	if err := writeMinimalXrayConfig(cfgPath, 62790); err != nil {
+	if err := writeMinimalXrayConfig(cfgPath, apiPort); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
 	exec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: cfgPath,
-		GRPCAPIAddress: "127.0.0.1:62790",
+		GRPCAPIAddress: apiAddr,
+		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create executor: %v", err)
@@ -177,15 +191,22 @@ func TestXrayDynamicInbound_MultipleInbounds(t *testing.T) {
 		ports[i] = p
 	}
 
+	apiPort, err := freeTCPPort()
+	if err != nil {
+		t.Fatalf("alloc API port: %v", err)
+	}
+	apiAddr := fmt.Sprintf("127.0.0.1:%d", apiPort)
+
 	cfgPath := filepath.Join(t.TempDir(), "xray-multi.json")
-	if err := writeMinimalXrayConfig(cfgPath, 62791); err != nil {
+	if err := writeMinimalXrayConfig(cfgPath, apiPort); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
 	exec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: cfgPath,
-		GRPCAPIAddress: "127.0.0.1:62791",
+		GRPCAPIAddress: apiAddr,
+		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create executor: %v", err)
@@ -196,7 +217,7 @@ func TestXrayDynamicInbound_MultipleInbounds(t *testing.T) {
 	}
 	defer exec.Stop()
 
-	if err := waitPort("127.0.0.1:62791", 10*time.Second); err != nil {
+	if err := waitPort(apiAddr, 10*time.Second); err != nil {
 		t.Fatalf("xray API not ready: %v", err)
 	}
 
@@ -249,15 +270,22 @@ func TestXrayDynamicInbound_RemoveInbound(t *testing.T) {
 		t.Fatalf("alloc port: %v", err)
 	}
 
+	apiPort, err := freeTCPPort()
+	if err != nil {
+		t.Fatalf("alloc API port: %v", err)
+	}
+	apiAddr := fmt.Sprintf("127.0.0.1:%d", apiPort)
+
 	cfgPath := filepath.Join(t.TempDir(), "xray-remove.json")
-	if err := writeMinimalXrayConfig(cfgPath, 62792); err != nil {
+	if err := writeMinimalXrayConfig(cfgPath, apiPort); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
 	exec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: cfgPath,
-		GRPCAPIAddress: "127.0.0.1:62792",
+		GRPCAPIAddress: apiAddr,
+		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create executor: %v", err)
@@ -268,7 +296,7 @@ func TestXrayDynamicInbound_RemoveInbound(t *testing.T) {
 	}
 	defer exec.Stop()
 
-	if err := waitPort("127.0.0.1:62792", 10*time.Second); err != nil {
+	if err := waitPort(apiAddr, 10*time.Second); err != nil {
 		t.Fatalf("xray API not ready: %v", err)
 	}
 
@@ -319,15 +347,22 @@ func TestXrayInboundConfig_GenericAPI(t *testing.T) {
 		t.Fatalf("alloc port: %v", err)
 	}
 
+	apiPort, err := freeTCPPort()
+	if err != nil {
+		t.Fatalf("alloc API port: %v", err)
+	}
+	apiAddr := fmt.Sprintf("127.0.0.1:%d", apiPort)
+
 	cfgPath := filepath.Join(t.TempDir(), "xray-generic.json")
-	if err := writeMinimalXrayConfig(cfgPath, 62793); err != nil {
+	if err := writeMinimalXrayConfig(cfgPath, apiPort); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
 	exec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: cfgPath,
-		GRPCAPIAddress: "127.0.0.1:62793",
+		GRPCAPIAddress: apiAddr,
+		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create executor: %v", err)
@@ -338,7 +373,7 @@ func TestXrayInboundConfig_GenericAPI(t *testing.T) {
 	}
 	defer exec.Stop()
 
-	if err := waitPort("127.0.0.1:62793", 10*time.Second); err != nil {
+	if err := waitPort(apiAddr, 10*time.Second); err != nil {
 		t.Fatalf("xray API not ready: %v", err)
 	}
 
@@ -446,15 +481,22 @@ func TestXraySocks5ToLocalhost(t *testing.T) {
 		t.Fatalf("alloc port: %v", err)
 	}
 
+	apiPort, err := freeTCPPort()
+	if err != nil {
+		t.Fatalf("alloc API port: %v", err)
+	}
+	apiAddr := fmt.Sprintf("127.0.0.1:%d", apiPort)
+
 	cfgPath := filepath.Join(t.TempDir(), "xray-localhost.json")
-	if err := writeMinimalXrayConfig(cfgPath, 62794); err != nil {
+	if err := writeMinimalXrayConfig(cfgPath, apiPort); err != nil {
 		t.Fatalf("write config: %v", err)
 	}
 
 	exec, err := xray.NewExecutor(xray.ExecutorConfig{
 		BinaryPath:     xrayBin,
 		ConfigFilePath: cfgPath,
-		GRPCAPIAddress: "127.0.0.1:62794",
+		GRPCAPIAddress: apiAddr,
+		UserManager:    newTestUserManager(),
 	})
 	if err != nil {
 		t.Fatalf("create executor: %v", err)
@@ -465,7 +507,7 @@ func TestXraySocks5ToLocalhost(t *testing.T) {
 	}
 	defer exec.Stop()
 
-	if err := waitPort("127.0.0.1:62794", 10*time.Second); err != nil {
+	if err := waitPort(apiAddr, 10*time.Second); err != nil {
 		t.Fatalf("xray API not ready: %v", err)
 	}
 

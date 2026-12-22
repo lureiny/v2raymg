@@ -212,7 +212,7 @@ func runVMessMatrixCase(t *testing.T, rig *mihomoTestRig, mihomoBin string, tc v
 	case "tls":
 		params["cert_file"] = tc.certFile
 		params["key_file"] = tc.keyFile
-		params["cert_source"] = "self_signed"
+		params["cert_source"] = "file"
 	case "reality":
 		params["reality_target"] = tc.realityDest
 		params["reality_server_names"] = tc.realityNames

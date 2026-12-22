@@ -683,7 +683,7 @@ func TestClusterE2E_DynamicContainer_ModeAAndConfigSafety(t *testing.T) {
 		modeAPass = "e2e-modea-pass-12345"
 	)
 	code, body, err := nodeA.apiPost("/api/user", map[string]any{
-		"target": "all",
+		"target": nodeA.name,
 		"user":   modeAUser,
 		"pwd":    modeAPass,
 		"role":   "normal",
@@ -691,7 +691,7 @@ func TestClusterE2E_DynamicContainer_ModeAAndConfigSafety(t *testing.T) {
 	})
 	requireOK(t, "POST /api/user modea", code, body, err)
 	t.Cleanup(func() {
-		_, _, _ = nodeA.apiDelete("/api/user", map[string]any{"target": "all", "user": modeAUser})
+		_, _, _ = nodeA.apiDelete("/api/user", map[string]any{"target": nodeA.name, "user": modeAUser})
 	})
 	for _, s := range c.ends {
 		s := s
