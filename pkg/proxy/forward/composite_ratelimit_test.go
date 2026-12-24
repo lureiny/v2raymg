@@ -1451,3 +1451,146 @@ func TestCompositeUDP_U3_HotUpdateAndDirectionalSeparation(t *testing.T) {
 		t.Errorf("U3p3 released download unexpectedly low: %.0f B/s (want >= %.0f B/s)", downReleased, float64(3*downNode))
 	}
 }
+
+type minGrantCheckReader struct {
+	minSeen atomic.Int64
+	reads   atomic.Int64
+	bytes   atomic.Int64
+	stop    <-chan struct{}
+}
+
+func (r *minGrantCheckReader) Read(p []byte) (int, error) {
+	select {
+	case <-r.stop:
+		return 0, io.EOF
+	default:
+	}
+	sz := int64(len(p))
+	r.reads.Add(1)
+	r.bytes.Add(sz)
+	for {
+		cur := r.minSeen.Load()
+		if sz >= cur {
+			break
+		}
+		if r.minSeen.CompareAndSwap(cur, sz) {
+			break
+		}
+	}
+	return len(p), nil
+}
+
+func TestTokenBucketLimiter_SaturatedMinGrant(t *testing.T) {
+	const rate = 256 * 1024 // 256 KiB/s
+
+	t.Run("direct_and_composite_never_fragment_below_256B", func(t *testing.T) {
+		for _, useComposite := range []bool{false, true} {
+			name := "direct"
+			if useComposite {
+				name = "composite"
+			}
+			t.Run(name, func(t *testing.T) {
+				shared := NewTokenBucketLimiter(rate, rate)
+				var lim Limiter = shared
+				if useComposite {
+					user := NewTokenBucketLimiter(1024*1024, 1024*1024)
+					node := NewTokenBucketLimiter(2048*1024, 2048*1024)
+					lim = NewCompositeLimiter(user, shared, node)
+				}
+
+				stop := make(chan struct{})
+				satReader := &minGrantCheckReader{stop: stop}
+				satReader.minSeen.Store(math.MaxInt64)
+				probeReader := &minGrantCheckReader{stop: stop}
+				probeReader.minSeen.Store(math.MaxInt64)
+
+				var wg sync.WaitGroup
+				runReader := func(src io.Reader) {
+					defer wg.Done()
+					buf := make([]byte, 32*1024)
+					lr := lim.LimitReader(src)
+					for {
+						if _, err := lr.Read(buf); err != nil {
+							return
+						}
+					}
+				}
+
+				// Goroutine A saturates the 256 KiB/s bucket first.
+				wg.Add(1)
+				go runReader(satReader)
+				time.Sleep(450 * time.Millisecond) // drain initial 64 KiB burst
+
+				// Goroutine B joins while the bucket is fully saturated.
+				wg.Add(1)
+				go runReader(probeReader)
+
+				totalBytes := func() int64 {
+					return satReader.bytes.Load() + probeReader.bytes.Load()
+				}
+				bps := measureBPS(150*time.Millisecond, 1000*time.Millisecond, totalBytes)
+				close(stop)
+				wg.Wait()
+
+				if probeReader.reads.Load() == 0 {
+					t.Fatal("probe reader performed zero reads")
+				}
+				if got := satReader.minSeen.Load(); got < 256 {
+					t.Errorf("saturating reader saw micro-fragment %d B (want >= 256 B)", got)
+				}
+				if got := probeReader.minSeen.Load(); got < 256 {
+					t.Errorf("probe reader saw micro-fragment %d B (want >= 256 B)", got)
+				}
+				t.Logf("%s: satMin=%d B (%d reads), probeMin=%d B (%d reads)",
+					name, satReader.minSeen.Load(), satReader.reads.Load(),
+					probeReader.minSeen.Load(), probeReader.reads.Load())
+				assertRateRange(t, name+" saturated throughput", bps, rate, 0.70, 1.30)
+			})
+		}
+	})
+
+	t.Run("setrate_debt_and_reserve_tokens_backoff", func(t *testing.T) {
+		l := NewTokenBucketLimiter(rate, rate)
+		// Force negative debt and verify reserveTokens waits for full deficit.
+		l.mu.Lock()
+		l.tokens = -4096
+		l.last = time.Now()
+		l.mu.Unlock()
+
+		got, wait := l.reserveTokens(512)
+		if got != 0 {
+			t.Fatalf("reserveTokens with debt returned got=%d, want 0", got)
+		}
+		if wait < 10*time.Millisecond {
+			t.Fatalf("reserveTokens wait=%v, want >= 10ms to include reservation debt", wait)
+		}
+
+		// Lowering rate clamps debt to [-newBurst, newBurst].
+		l.mu.Lock()
+		l.tokens = -200 * 1024
+		l.last = time.Now()
+		l.mu.Unlock()
+		l.SetRate(64 * 1024) // new burst = 64 KiB
+		if tok := bucketTokens(l); tok < -64*1024-1 {
+			t.Fatalf("SetRate failed to clamp negative debt: tokens=%.2f", tok)
+		}
+
+		// Clearing rate resets debt to 0 and WaitN returns nil immediately.
+		l.SetRate(0)
+		if tok := bucketTokens(l); tok != 0 {
+			t.Fatalf("SetRate(0) failed to clear tokens: tokens=%.2f", tok)
+		}
+		if err := l.WaitN(context.Background(), 4096); err != nil {
+			t.Fatalf("WaitN after SetRate(0): %v", err)
+		}
+
+		// Zero-length waitForTokens returns 0 without sleeping or altering tokens.
+		if got := l.waitForTokens(0); got != 0 {
+			t.Fatalf("waitForTokens(0) = %d, want 0", got)
+		}
+		l.SetRate(rate)
+		if got := l.waitForTokens(0); got != 0 {
+			t.Fatalf("waitForTokens(0) while limited = %d, want 0", got)
+		}
+	})
+}

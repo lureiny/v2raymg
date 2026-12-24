@@ -74,6 +74,7 @@ func (l *TokenBucketLimiter) SetRate(rate int64) {
 		l.rate = 0
 		l.burst = 0
 		l.maxChunk = 0
+		l.tokens = 0
 		l.mu.Unlock()
 		return
 	}
@@ -81,7 +82,13 @@ func (l *TokenBucketLimiter) SetRate(rate int64) {
 	r := float64(rate)
 
 	l.mu.Lock()
+	now := time.Now()
 	wasUnlimited := l.rate <= 0
+	if !wasUnlimited && l.rate > 0 {
+		elapsed := now.Sub(l.last).Seconds()
+		l.tokens += elapsed * l.rate
+	}
+	l.last = now
 	l.rate = r
 
 	// Tighter burst: max(rate/4, 64KB)
@@ -97,10 +104,20 @@ func (l *TokenBucketLimiter) SetRate(rate int64) {
 	}
 
 	// When switching from unlimited to limited, limit tokens to avoid burst rush
-	// Tokens are capped at burst/2 instead of full burst
+	// Tokens are clamped to [0, burst/2] instead of full burst.
 	if wasUnlimited {
+		if l.tokens < 0 {
+			l.tokens = 0
+		}
 		if l.tokens > l.burst/2 {
 			l.tokens = l.burst / 2
+		}
+	} else {
+		if l.tokens > l.burst {
+			l.tokens = l.burst
+		}
+		if l.tokens < -l.burst {
+			l.tokens = -l.burst
 		}
 	}
 	l.mu.Unlock()
@@ -151,20 +168,25 @@ func (l *TokenBucketLimiter) refundTokens(k int) {
 	l.mu.Unlock()
 }
 
-// waitForTokens blocks until n tokens are available, consuming them.
-// May return fewer tokens if the request is larger than burst.
-// Also limits single release to maxChunk for throughput smoothing.
+// waitForTokens blocks until tokens are available, consuming them using
+// reservation/debt accounting (FIFO queueing without 1-byte micro-fragments).
+// May return fewer tokens than n when limited by available tokens/maxChunk,
+// while keeping grants >= minGrant (at least 256 B for rates >= 2 KiB/s, up to
+// n/burst/maxChunk) so framed protocols such as SS2022 are not split mid-header.
 func (l *TokenBucketLimiter) waitForTokens(n int) int {
+	if n <= 0 {
+		return 0
+	}
 	if l.IsUnlimited() {
 		return n
 	}
 
 	l.mu.Lock()
-	defer l.mu.Unlock()
 
 	// Re-check under lock: rate may have been set to 0 between the atomic
 	// check above and acquiring the mutex (stale-false window).
 	if l.rate <= 0 {
+		l.mu.Unlock()
 		return n
 	}
 
@@ -177,38 +199,62 @@ func (l *TokenBucketLimiter) waitForTokens(n int) int {
 		l.tokens = l.burst
 	}
 
-	// Determine how many bytes we can allow
-	allowed := int(l.tokens)
-	if allowed <= 0 {
-		// Wait for at least 1 byte worth of time
-		wait := time.Duration(float64(time.Second) / l.rate)
+	// Minimum pacing quantum (~20ms) so concurrent flows sharing a saturated
+	// bucket never degrade into tiny 1-64 B fragments that break AEAD headers
+	// (e.g. Xray SS2022 rejects handshakes split below ~128 B).
+	minGrant := int(l.rate / 50)
+	if l.rate >= 2048 {
+		if minGrant < 256 {
+			minGrant = 256
+		}
+		if minGrant > 4096 {
+			minGrant = 4096
+		}
+	} else {
+		if minGrant < 1 {
+			minGrant = 1
+		}
+		if minGrant > 256 {
+			minGrant = 256
+		}
+	}
+	if l.maxChunk > 0 && minGrant > int(l.maxChunk) {
+		minGrant = int(l.maxChunk)
+	}
+	if l.burst >= 1 && minGrant > int(l.burst) {
+		minGrant = int(l.burst)
+	}
+	if minGrant > n {
+		minGrant = n
+	}
+	if minGrant < 1 {
+		minGrant = 1
+	}
+
+	if int(l.tokens) >= minGrant {
+		allowed := int(l.tokens)
+		if l.maxChunk > 0 && allowed > int(l.maxChunk) {
+			allowed = int(l.maxChunk)
+		}
+		if allowed > n {
+			allowed = n
+		}
+		l.tokens -= float64(allowed)
 		l.mu.Unlock()
+		return allowed
+	}
+
+	// Reserve minGrant in advance (allowing tokens to go negative as debt) so
+	// concurrent callers queue in FIFO order and sleep once for their quantum.
+	deficit := float64(minGrant) - l.tokens
+	wait := time.Duration(deficit / l.rate * float64(time.Second))
+	l.tokens -= float64(minGrant)
+	l.mu.Unlock()
+
+	if wait > 0 {
 		time.Sleep(wait)
-		l.mu.Lock()
-
-		now = time.Now()
-		elapsed = now.Sub(l.last).Seconds()
-		l.last = now
-		l.tokens += elapsed * l.rate
-		if l.tokens > l.burst {
-			l.tokens = l.burst
-		}
-		allowed = int(l.tokens)
-		if allowed <= 0 {
-			allowed = 1
-		}
 	}
-
-	// Apply maxChunk limit for smoothing (single release granularity)
-	if l.maxChunk > 0 && allowed > int(l.maxChunk) {
-		allowed = int(l.maxChunk)
-	}
-
-	if allowed > n {
-		allowed = n
-	}
-	l.tokens -= float64(allowed)
-	return allowed
+	return minGrant
 }
 
 // limitedReader wraps an io.Reader with rate limiting.
@@ -315,7 +361,8 @@ func (l *TokenBucketLimiter) reserveTokens(n int) (int, time.Duration) {
 
 	allowed := int(l.tokens)
 	if allowed <= 0 {
-		wait := time.Duration(float64(time.Second) / l.rate)
+		deficit := 1.0 - l.tokens
+		wait := time.Duration(deficit / l.rate * float64(time.Second))
 		if wait <= 0 {
 			wait = time.Millisecond
 		}
