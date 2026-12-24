@@ -4,6 +4,30 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-24 — v2.19.0 Node 级与 Inbound 级带宽限速及三层组合限速
+
+本次版本在现有用户级带宽限速基础上，新增 **Node 级（整节点聚合）** 与 **Inbound 级（单入站聚合）** 动态带宽限速，在 `forward` 转发层实现 `User → Inbound → Node` 三层叠加组合限速（5 个代理容器零代码改动、链式出口中继 `ChainRelay` 自动受控），同时修复了高并发共享令牌桶下的微碎片分片问题并补齐了全链路与真实内核组合限速测试矩阵。
+
+### Highlights
+
+- **三层组合限速数据面与 `waitForTokens` 微碎片修复**（`pkg/proxy/forward/ratelimit.go`、`manager.go`、`forward_manager.go`）：
+  - 新增 `CompositeLimiter`（按 `user → inbound → node` 从窄到宽串接稳定令牌桶引用，支持热更新免断连、全不限速原子快路径、TCP clamp/短读全桶退还，以及 UDP `WaitN` 10ms 超时部分失败逆序退还，确保低速维度丢包不泄漏宽维度配额）。
+  - 新增窄接口 `ScopeBandwidthController` 并在 `DefaultForwardManager` 中落地 Node 级与 Inbound 级限速（上下行独立、按归一化 `<container>:<tag>` 索引）；`ChainRelay`（`__relay:<id>`）自动受 Node 级和对应出口 Inbound 级限速约束，不受人类用户级限速影响。
+  - 修复 `TokenBucketLimiter.waitForTokens` 在共享桶饱和时退化发放 `1–64 B` 微碎片的问题：改为最小分片配额 `minGrant`（`rate >= 2048 B/s` 钳位在 `256–4096 B`）+ 预约欠账（reservation/debt）公平排队模型，并完善 `SetRate` 欠账清理/钳位与 UDP `reserveTokens` 欠账退避，彻底解决高并发共享限速桶下 Xray 26.2.6 SS2022 偶发 `bad header` / `cipher: message authentication failed` 故障。
+- **独立 SQLite 持久化与启动恢复（Migration v25）**（`pkg/store/migrations/migrations.go`、`pkg/store/bandwidth_limit_store.go`、`cmd/server.go`）：
+  - 新增独立表 `bandwidth_limits`（主键 `(scope, target_key)`，`0/0` 自动清理行），避免侵入 `inbounds` 表被容器 `INSERT OR REPLACE` 覆盖；服务端启动时在加载/启动容器及恢复 `ChainRelay` 之前预热全部持久化限速；禁用/重新启用容器保留入站限速，删除入站（`DELETE /api/inbounds`）联动清理对应记录。
+- **全栈控制面（Proto / RPC / HTTP / MCP / CLI / 文档）**（`pkg/rpc/proto/rpc_server.proto`、`pkg/rpc/client/`、`pkg/rpc/server/end_node_bandwidth.go`、`pkg/http/bandwidth_handler.go`、`cmd/cli/`、`docs/`）：
+  - 新增 3 个向后兼容 RPC（`GetNodeBandwidth`、`SetNodeBandwidth`、`SetInboundBandwidth`）及对应 HTTP / MCP / CLI 接口：`GET/PUT /api/node/:name/bandwidth`（`get_node_bandwidth` / `set_node_bandwidth`，支持节点名、`node_id`，`PUT` 支持 `"all"` 扇出）、`PUT /api/inbounds/bandwidth`（`set_inbound_bandwidth`），均无条件注册于 Admin 路由（单机与集群模式均可使用，MCP 管理端工具 `41 → 44`：12 只读 + 32 写）。
+  - `POST /api/inbound/fast`（MCP `fast_add_inbound` / CLI `FastAddInbound`）支持可选初始 `upload_bps` / `download_bps`（持久化或应用失败自动回滚入站及新建托管 outbound）；`GET /api/inbounds`、`GET /api/inbound` 与 `GET /api/status` 同步回显限速字段。
+- **完整组合测试矩阵**（`pkg/proxy/forward/composite_ratelimit_test.go`、`pkg/store/bandwidth_limit_store_test.go`、`pkg/rpc/server/end_node_bandwidth_test.go`、`pkg/http/bandwidth_endpoints_test.go`、`pkg/proxy/systemtest/cluster_e2e_api_test.go`、`pkg/proxy/systemtest/bandwidth_limit_integration_test.go`）：
+  - 覆盖 TCP S1–S9 与 UDP U1–U3 多维度组合/热更新/洪泛退还/`ChainRelay` 测试、饱和最小分片回归测试、3 节点集群全路由 E2E，以及真实 Xray / Mihomo / ChainRelay 内核端到端三层组合吞吐实测。
+
+### ⚠️ 升级注意
+
+- **自动数据库迁移（Migration v25）与零新增配置**：首次启动自动创建 `bandwidth_limits` 表；无需修改 `config.yaml`，默认所有节点与入站均不限速（`0`）。
+- **向后兼容 `<= v2.18.1`**：Node 与 Inbound 限速为节点本地属性，不改动集群心跳同步；proto3 新增字段与 3 个 RPC 完全向后兼容（向未升级旧节点调用新限速接口返回 gRPC `Unimplemented`，查询 `/api/status` 与 `/api/inbounds` 自动回退显示 `0`）。
+- **API 响应与 MCP 变更**：MCP 管理端工具总数由 `41` 增至 `44`（关闭集群模式时由 `39` 增至 `42`）；`GET /api/inbounds` 与 `GET /api/inbound` 中 `upload_bps` / `download_bps` 为 `0` 时在 JSON 中省略（`omitempty`），`GET /api/status` 与 `GET /api/node/:name/bandwidth` 始终显式输出 `0`。
+
 ## 2026-12-22 — v2.18.1 集群心跳 `users_sum` 摘要差量同步与历史集成测试适配
 
 本次小版本为集群节点间心跳引入 `users_sum`（32 字节 SHA-256 摘要）差量同步机制，使稳态下的用户同步心跳流量从 `O(N × U)` 降至 `O(N)`，并对 `<= v2.18.0` 旧节点保持全自动向后兼容与零停机滚动升级/回滚能力；同时修复并适配了一批历史 `xray` / `mihomo` / 集群集成测试。
