@@ -64,6 +64,7 @@ var routeParamPatterns = []struct {
 	{regexp.MustCompile(`^/api/user/[^/]+/bandwidth$`), "/api/user/:name/bandwidth"},
 	{regexp.MustCompile(`^/api/user/[^/]+/client-limit$`), "/api/user/:name/client-limit"},
 	{regexp.MustCompile(`^/api/node/[^/]+/groups$`), "/api/node/:name/groups"},
+	{regexp.MustCompile(`^/api/node/[^/]+/bandwidth$`), "/api/node/:name/bandwidth"},
 	{regexp.MustCompile(`^/api/containers/[^/]+$`), "/api/containers/:type"},
 	{regexp.MustCompile(`^/api/outbounds/[^/]+$`), "/api/outbounds/:tag"},
 	{regexp.MustCompile(`^/api/routing/rules/[^/]+$`), "/api/routing/rules/:tag"},

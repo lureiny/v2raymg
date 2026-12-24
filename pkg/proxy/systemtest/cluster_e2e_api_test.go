@@ -406,10 +406,33 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			code, body, err := s.apiGet("/api/status", url.Values{"target": {"all"}})
 			requireOK(t, s.name+" status", code, body, err)
 			// target=all must reach every node, not just the local one.
+			var statusRaw struct {
+				Nodes []map[string]any `json:"nodes"`
+			}
+			if err := json.Unmarshal(body, &statusRaw); err != nil {
+				t.Fatalf("%s status(target=all): bad JSON: %v (body=%s)", s.name, err, truncate(string(body), 600))
+			}
+			seen := map[string]map[string]any{}
+			for _, item := range statusRaw.Nodes {
+				if name, _ := item["node_name"].(string); name != "" {
+					seen[name] = item
+				}
+			}
 			for _, want := range c.nodeNames() {
-				if !strings.Contains(string(body), want) {
+				item, ok := seen[want]
+				if !ok {
 					t.Errorf("%s status(target=all) missing node %q: %s",
 						s.name, want, truncate(string(body), 800))
+					continue
+				}
+				upRaw, hasUp := item["bandwidth_upload_bps"]
+				downRaw, hasDown := item["bandwidth_download_bps"]
+				if !hasUp || !hasDown {
+					t.Errorf("%s status(target=all) node %q missing bandwidth fields: %+v", s.name, want, item)
+					continue
+				}
+				if upRaw != float64(0) || downRaw != float64(0) {
+					t.Errorf("%s status(target=all) node %q expected initial 0/0 bandwidth, got up=%v down=%v", s.name, want, upRaw, downRaw)
 				}
 			}
 		}
@@ -829,6 +852,189 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		})
 	})
 
+	// --------------------------------------------------------- node bandwidth
+
+	t.Run("node_bandwidth_get_and_set", func(t *testing.T) {
+		const (
+			bwNormalUser = "e2e-bw-normal"
+			bwNormalPass = "e2e-bw-pass-123456"
+		)
+		t.Cleanup(func() {
+			zero := 0
+			_, _, _ = nodeA.apiPut("/api/node/all/bandwidth", map[string]any{
+				"upload_bps":   zero,
+				"download_bps": zero,
+			})
+			_, _, _ = nodeA.apiDelete("/api/user", map[string]any{
+				"target": "all",
+				"user":   bwNormalUser,
+			})
+		})
+
+		type nodeBWResp struct {
+			UploadBps   int64 `json:"upload_bps"`
+			DownloadBps int64 `json:"download_bps"`
+		}
+		getNodeBW := func(s *e2eServer, target string) nodeBWResp {
+			t.Helper()
+			code, body, err := s.apiGet("/api/node/"+target+"/bandwidth", nil)
+			requireOK(t, fmt.Sprintf("%s GET /api/node/%s/bandwidth", s.name, target), code, body, err)
+			var rsp nodeBWResp
+			if err := json.Unmarshal(body, &rsp); err != nil {
+				t.Fatalf("decode node bandwidth %s: %v (body=%s)", target, err, truncate(string(body), 400))
+			}
+			return rsp
+		}
+		getStatusBW := func(s *e2eServer) map[string]nodeBWResp {
+			t.Helper()
+			code, body, err := s.apiGet("/api/status", url.Values{"target": {"all"}})
+			requireOK(t, s.name+" GET /api/status?target=all", code, body, err)
+			var parsed struct {
+				Nodes []struct {
+					NodeName             string `json:"node_name"`
+					BandwidthUploadBps   int64  `json:"bandwidth_upload_bps"`
+					BandwidthDownloadBps int64  `json:"bandwidth_download_bps"`
+				} `json:"nodes"`
+				Failed map[string]string `json:"failed"`
+			}
+			if err := json.Unmarshal(body, &parsed); err != nil {
+				t.Fatalf("decode status: %v (body=%s)", err, truncate(string(body), 600))
+			}
+			if len(parsed.Failed) != 0 {
+				t.Fatalf("GET /api/status?target=all had failures: %v", parsed.Failed)
+			}
+			out := make(map[string]nodeBWResp, len(parsed.Nodes))
+			for _, n := range parsed.Nodes {
+				out[n.NodeName] = nodeBWResp{
+					UploadBps:   n.BandwidthUploadBps,
+					DownloadBps: n.BandwidthDownloadBps,
+				}
+			}
+			return out
+		}
+
+		// 1. Initial 0/0 on every node.
+		for _, name := range c.nodeNames() {
+			got := getNodeBW(nodeA, name)
+			if got.UploadBps != 0 || got.DownloadBps != 0 {
+				t.Fatalf("initial node %s bandwidth=%+v, want 0/0", name, got)
+			}
+		}
+
+		// 2. GET /api/node/all/bandwidth rejected with 400.
+		code, body, err := nodeA.apiGet("/api/node/all/bandwidth", nil)
+		if err != nil {
+			t.Fatalf("GET /api/node/all/bandwidth transport err: %v", err)
+		}
+		if code != http.StatusBadRequest {
+			t.Fatalf("GET /api/node/all/bandwidth status=%d, want 400 (body=%s)", code, truncate(string(body), 300))
+		}
+
+		// 3. Normal user JWT rejected with 403 on all 3 new bandwidth routes.
+		code, body, err = nodeA.apiPost("/api/user", map[string]any{
+			"target": nodeA.name,
+			"user":   bwNormalUser,
+			"pwd":    bwNormalPass,
+			"role":   "normal",
+			"ttl":    86400,
+			"group":  "default",
+		})
+		requireOK(t, "POST /api/user (bwNormalUser)", code, body, err)
+		normalJWT := loginAPIUser(t, nodeA, bwNormalUser, bwNormalPass)
+		for _, tc := range []struct {
+			method, path string
+			body         any
+		}{
+			{http.MethodGet, "/api/node/" + nodeB.name + "/bandwidth", nil},
+			{http.MethodPut, "/api/node/" + nodeB.name + "/bandwidth", map[string]any{"upload_bps": 1000}},
+			{http.MethodPut, "/api/inbounds/bandwidth", map[string]any{"container": "mihomo", "name": "any", "upload_bps": 1000}},
+		} {
+			cCode, cBody, cErr := apiDoWithBearer(t, nodeA, tc.method, tc.path, nil, normalJWT, tc.body)
+			if cErr != nil {
+				t.Fatalf("%s %s normal JWT err: %v", tc.method, tc.path, cErr)
+			}
+			if cCode != http.StatusForbidden {
+				t.Errorf("%s %s normal JWT status=%d, want 403 (body=%s)", tc.method, tc.path, cCode, truncate(string(cBody), 300))
+			}
+		}
+
+		// 4. Single-node validation errors return 400.
+		for _, bad := range []struct {
+			name string
+			body map[string]any
+		}{
+			{"empty", map[string]any{}},
+			{"negative_upload", map[string]any{"upload_bps": -1}},
+			{"negative_download", map[string]any{"download_bps": -5}},
+		} {
+			bCode, bBody, bErr := nodeA.apiPut("/api/node/"+nodeB.name+"/bandwidth", bad.body)
+			if bErr != nil {
+				t.Fatalf("PUT node bandwidth (%s): %v", bad.name, bErr)
+			}
+			if bCode != http.StatusBadRequest {
+				t.Errorf("PUT node bandwidth (%s) status=%d, want 400 (body=%s)", bad.name, bCode, truncate(string(bBody), 300))
+			}
+		}
+
+		// 5. Single-node set, partial update, and clear one direction with 0.
+		pathB := "/api/node/" + nodeB.name + "/bandwidth"
+		code, body, err = nodeA.apiPut(pathB, map[string]any{"upload_bps": 1000000, "download_bps": 2000000})
+		requireOK(t, "PUT nodeB bandwidth set", code, body, err)
+
+		if got := getNodeBW(nodeA, nodeB.name); got.UploadBps != 1000000 || got.DownloadBps != 2000000 {
+			t.Fatalf("nodeB bandwidth after set=%+v, want 1000000/2000000", got)
+		}
+		st := getStatusBW(nodeC)
+		if st[nodeB.name].UploadBps != 1000000 || st[nodeB.name].DownloadBps != 2000000 {
+			t.Fatalf("status nodeB bandwidth=%+v, want 1000000/2000000", st[nodeB.name])
+		}
+		for _, other := range []string{nodeA.name, nodeC.name} {
+			if st[other].UploadBps != 0 || st[other].DownloadBps != 0 {
+				t.Fatalf("status %s bandwidth=%+v, want untouched 0/0", other, st[other])
+			}
+		}
+
+		// Partial update: omit upload_bps, change download_bps only.
+		code, body, err = nodeC.apiPut(pathB, map[string]any{"download_bps": 3000000})
+		requireOK(t, "PUT nodeB bandwidth partial update", code, body, err)
+		if got := getNodeBW(nodeA, nodeB.name); got.UploadBps != 1000000 || got.DownloadBps != 3000000 {
+			t.Fatalf("nodeB bandwidth after partial=%+v, want 1000000/3000000", got)
+		}
+
+		// Clear upload_bps with 0 while keeping download_bps intact.
+		code, body, err = nodeA.apiPut(pathB, map[string]any{"upload_bps": 0})
+		requireOK(t, "PUT nodeB bandwidth clear upload", code, body, err)
+		if got := getNodeBW(nodeB, nodeB.name); got.UploadBps != 0 || got.DownloadBps != 3000000 {
+			t.Fatalf("nodeB bandwidth after clear upload=%+v, want 0/3000000", got)
+		}
+
+		// 6. Fan-out PUT /api/node/all/bandwidth updates ALL 3 nodes.
+		code, body, err = nodeA.apiPut("/api/node/all/bandwidth", map[string]any{"upload_bps": 500000, "download_bps": 750000})
+		requireOK(t, "PUT /api/node/all/bandwidth set", code, body, err)
+		st = getStatusBW(nodeA)
+		for _, name := range c.nodeNames() {
+			if st[name].UploadBps != 500000 || st[name].DownloadBps != 750000 {
+				t.Fatalf("status %s after target=all set=%+v, want 500000/750000", name, st[name])
+			}
+			if got := getNodeBW(nodeB, name); got.UploadBps != 500000 || got.DownloadBps != 750000 {
+				t.Fatalf("GET node %s after target=all set=%+v, want 500000/750000", name, got)
+			}
+		}
+
+		// Reset ALL 3 nodes to 0/0.
+		code, body, err = nodeB.apiPut("/api/node/all/bandwidth", map[string]any{"upload_bps": 0, "download_bps": 0})
+		requireOK(t, "PUT /api/node/all/bandwidth reset", code, body, err)
+		st = getStatusBW(nodeC)
+		for _, name := range c.nodeNames() {
+			if st[name].UploadBps != 0 || st[name].DownloadBps != 0 {
+				t.Fatalf("status %s after reset=%+v, want 0/0", name, st[name])
+			}
+			if got := getNodeBW(nodeA, name); got.UploadBps != 0 || got.DownloadBps != 0 {
+				t.Fatalf("GET node %s after reset=%+v, want 0/0", name, got)
+			}
+		}
+	})
+
 	// ------------------------------------------------------------ node control
 
 	t.Run("PUT_pingCheck", func(t *testing.T) {
@@ -874,6 +1080,184 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 			"target": nodeA.name, "container": "xray", "name": tag,
 		})
 		requireRouted(t, "DELETE /api/inbounds", code, body, err)
+	})
+
+	t.Run("inbound_bandwidth_lifecycle", func(t *testing.T) {
+		const bwTag = "e2e-bw-fast"
+		t.Cleanup(func() {
+			_, _, _ = nodeA.apiDelete("/api/inbounds", map[string]any{
+				"target": nodeB.name, "container": "mihomo", "name": bwTag,
+			})
+		})
+
+		type bwInboundSummary struct {
+			Container   string `json:"container"`
+			Name        string `json:"name"`
+			UploadBps   int64  `json:"upload_bps"`
+			DownloadBps int64  `json:"download_bps"`
+		}
+		type bwInboundDetail struct {
+			Container   string `json:"container"`
+			Tag         string `json:"tag"`
+			UploadBps   int64  `json:"upload_bps"`
+			DownloadBps int64  `json:"download_bps"`
+		}
+		assertInboundBW := func(label string, wantUp, wantDown int64) {
+			t.Helper()
+			// Check GET /api/inbounds
+			code, body, err := nodeA.apiGet("/api/inbounds", url.Values{"target": {nodeB.name}})
+			requireOK(t, label+" GET /api/inbounds", code, body, err)
+			var listByNode map[string][]bwInboundSummary
+			if err := json.Unmarshal(body, &listByNode); err != nil {
+				t.Fatalf("%s decode GET /api/inbounds: %v (body=%s)", label, err, truncate(string(body), 600))
+			}
+			var foundSummary *bwInboundSummary
+			for i := range listByNode[nodeB.name] {
+				if listByNode[nodeB.name][i].Container == "mihomo" && listByNode[nodeB.name][i].Name == bwTag {
+					foundSummary = &listByNode[nodeB.name][i]
+					break
+				}
+			}
+			if foundSummary == nil {
+				t.Fatalf("%s GET /api/inbounds missing %s on %s: %+v", label, bwTag, nodeB.name, listByNode[nodeB.name])
+			}
+			if foundSummary.UploadBps != wantUp || foundSummary.DownloadBps != wantDown {
+				t.Fatalf("%s GET /api/inbounds %s bw=%d/%d, want %d/%d",
+					label, bwTag, foundSummary.UploadBps, foundSummary.DownloadBps, wantUp, wantDown)
+			}
+
+			// Check GET /api/inbound
+			code, body, err = nodeC.apiGet("/api/inbound", url.Values{
+				"target":    {nodeB.name},
+				"container": {"mihomo"},
+				"src_tag":   {bwTag},
+			})
+			requireOK(t, label+" GET /api/inbound", code, body, err)
+			var detailMap map[string]string
+			if err := json.Unmarshal(body, &detailMap); err != nil {
+				t.Fatalf("%s decode GET /api/inbound map: %v (body=%s)", label, err, truncate(string(body), 600))
+			}
+			var detail bwInboundDetail
+			if err := json.Unmarshal([]byte(detailMap[nodeB.name]), &detail); err != nil {
+				t.Fatalf("%s decode GET /api/inbound detail: %v (raw=%s)", label, err, truncate(detailMap[nodeB.name], 600))
+			}
+			if detail.UploadBps != wantUp || detail.DownloadBps != wantDown {
+				t.Fatalf("%s GET /api/inbound %s bw=%d/%d, want %d/%d",
+					label, bwTag, detail.UploadBps, detail.DownloadBps, wantUp, wantDown)
+			}
+		}
+
+		// 1. POST /api/inbound/fast with initial upload_bps/download_bps persists & echoes.
+		code, body, err := nodeA.apiPost("/api/inbound/fast", map[string]any{
+			"target":       nodeB.name,
+			"tag":          bwTag,
+			"container":    "mihomo",
+			"protocol":     "ss",
+			"method":       "2022-blake3-aes-256-gcm",
+			"upload_bps":   400000,
+			"download_bps": 800000,
+		})
+		requireOK(t, "POST /api/inbound/fast with bandwidth", code, body, err)
+		assertInboundBW("after_fast_add", 400000, 800000)
+
+		rows := readBandwidthLimitsSQLite(t, crNodeDBPath(nodeB))
+		if row, ok := rows["inbound:mihomo:"+bwTag]; !ok || row.UploadBps != 400000 || row.DownloadBps != 800000 {
+			t.Fatalf("SQLite bandwidth_limits after fast_add: got %+v (ok=%v), want 400000/800000", row, ok)
+		}
+
+		// 2. Validation rejections on PUT /api/inbounds/bandwidth.
+		for _, tc := range []struct {
+			name     string
+			body     map[string]any
+			wantCode int
+		}{
+			{"missing_container", map[string]any{"target": nodeB.name, "name": bwTag, "upload_bps": 100}, http.StatusBadRequest},
+			{"missing_name", map[string]any{"target": nodeB.name, "container": "mihomo", "upload_bps": 100}, http.StatusBadRequest},
+			{"missing_limits", map[string]any{"target": nodeB.name, "container": "mihomo", "name": bwTag}, http.StatusBadRequest},
+			{"negative_upload", map[string]any{"target": nodeB.name, "container": "mihomo", "name": bwTag, "upload_bps": -10}, http.StatusBadRequest},
+			{"nonexistent_inbound", map[string]any{"target": nodeB.name, "container": "mihomo", "name": "no-such-bw-inb", "upload_bps": 100}, http.StatusInternalServerError},
+		} {
+			vCode, vBody, vErr := nodeA.apiPut("/api/inbounds/bandwidth", tc.body)
+			if vErr != nil {
+				t.Fatalf("PUT /api/inbounds/bandwidth (%s): %v", tc.name, vErr)
+			}
+			if vCode != tc.wantCode {
+				t.Errorf("PUT /api/inbounds/bandwidth (%s) status=%d, want %d (body=%s)",
+					tc.name, vCode, tc.wantCode, truncate(string(vBody), 300))
+			}
+		}
+
+		// 3. Full update, partial update, clear download, clear upload, then re-set before delete.
+		code, body, err = nodeA.apiPut("/api/inbounds/bandwidth", map[string]any{
+			"target":       nodeB.name,
+			"container":    "mihomo",
+			"name":         bwTag,
+			"upload_bps":   150000,
+			"download_bps": 250000,
+		})
+		requireOK(t, "PUT /api/inbounds/bandwidth full update", code, body, err)
+		assertInboundBW("after_full_update", 150000, 250000)
+
+		code, body, err = nodeC.apiPut("/api/inbounds/bandwidth", map[string]any{
+			"target":     nodeB.name,
+			"container":  "mihomo",
+			"name":       bwTag,
+			"upload_bps": 350000,
+		})
+		requireOK(t, "PUT /api/inbounds/bandwidth partial update", code, body, err)
+		assertInboundBW("after_partial_update", 350000, 250000)
+
+		code, body, err = nodeA.apiPut("/api/inbounds/bandwidth", map[string]any{
+			"target":       nodeB.name,
+			"container":    "mihomo",
+			"name":         bwTag,
+			"download_bps": 0,
+		})
+		requireOK(t, "PUT /api/inbounds/bandwidth clear download", code, body, err)
+		assertInboundBW("after_clear_download", 350000, 0)
+
+		code, body, err = nodeA.apiPut("/api/inbounds/bandwidth", map[string]any{
+			"target":     nodeB.name,
+			"container":  "mihomo",
+			"name":       bwTag,
+			"upload_bps": 0,
+		})
+		requireOK(t, "PUT /api/inbounds/bandwidth clear upload", code, body, err)
+		assertInboundBW("after_clear_upload", 0, 0)
+
+		code, body, err = nodeA.apiPut("/api/inbounds/bandwidth", map[string]any{
+			"target":       nodeB.name,
+			"container":    "mihomo",
+			"name":         bwTag,
+			"upload_bps":   600000,
+			"download_bps": 900000,
+		})
+		requireOK(t, "PUT /api/inbounds/bandwidth reset non-zero", code, body, err)
+		assertInboundBW("before_delete", 600000, 900000)
+
+		// 4. DELETE /api/inbounds removes the inbound AND cleans up its SQLite bandwidth_limits row.
+		code, body, err = nodeA.apiDelete("/api/inbounds", map[string]any{
+			"target":    nodeB.name,
+			"container": "mihomo",
+			"name":      bwTag,
+		})
+		requireOK(t, "DELETE /api/inbounds bwTag", code, body, err)
+
+		rowsAfterDel := readBandwidthLimitsSQLite(t, crNodeDBPath(nodeB))
+		if row, exists := rowsAfterDel["inbound:mihomo:"+bwTag]; exists {
+			t.Fatalf("DELETE /api/inbounds leaked SQLite bandwidth_limits row for %s: %+v", bwTag, row)
+		}
+
+		// 5. Recreating the same tag without limits shows 0/0.
+		code, body, err = nodeA.apiPost("/api/inbound/fast", map[string]any{
+			"target":    nodeB.name,
+			"tag":       bwTag,
+			"container": "mihomo",
+			"protocol":  "ss",
+			"method":    "2022-blake3-aes-256-gcm",
+		})
+		requireOK(t, "POST /api/inbound/fast recreate same tag", code, body, err)
+		assertInboundBW("after_recreate", 0, 0)
 	})
 
 	t.Run("outbounds", func(t *testing.T) {
@@ -2818,6 +3202,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		sort.Strings(gotAdminTools)
 		wantAdminTools := []string{
 			"get_inbound",
+			"get_node_bandwidth",
 			"get_node_groups",
 			"get_node_status",
 			"get_profile",
@@ -3340,7 +3725,7 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		mcpHeaders := map[string]string{
 			"Accept": "application/json, text/event-stream",
 		}
-		// POST /mcp — tools/list returns the 11 read-only tools.
+		// POST /mcp — tools/list returns the 12 read-only tools.
 		code, body, err := nodeA.apiDoWithHeaders(http.MethodPost, "/mcp", nil, mcpHeaders, map[string]any{
 			"jsonrpc": "2.0",
 			"id":      1,
@@ -3358,8 +3743,8 @@ func TestClusterE2E_FullAPI(t *testing.T) {
 		if err := json.Unmarshal(body, &listResp); err != nil {
 			t.Fatalf("POST /mcp tools/list decode: %v (body=%s)", err, truncate(string(body), 600))
 		}
-		if len(listResp.Result.Tools) != 11 {
-			t.Errorf("POST /mcp tools/list: got %d tools, want 11 (body=%s)",
+		if len(listResp.Result.Tools) != 12 {
+			t.Errorf("POST /mcp tools/list: got %d tools, want 12 (body=%s)",
 				len(listResp.Result.Tools), truncate(string(body), 600))
 		}
 
