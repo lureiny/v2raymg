@@ -48,4 +48,7 @@ const (
 	DeleteRoutingRuleReqType
 	ListRoutingRulesReqType
 	RefreshRoutingRulesReqType
+	GetNodeBandwidthReqType
+	SetNodeBandwidthReqType
+	SetInboundBandwidthReqType
 )

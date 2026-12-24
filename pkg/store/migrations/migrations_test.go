@@ -27,8 +27,124 @@ func TestAll_SQLNonEmpty(t *testing.T) {
 }
 
 func TestAll_Count(t *testing.T) {
-	if len(migrations.All) != 24 {
-		t.Errorf("expected 24 migrations, got %d", len(migrations.All))
+	if len(migrations.All) != 25 {
+		t.Errorf("expected 25 migrations, got %d", len(migrations.All))
+	}
+}
+
+func TestVersion25_BandwidthLimits(t *testing.T) {
+	m := migrations.All[24] // version 25
+	if m.Version != 25 {
+		t.Fatalf("expected version 25, got %d", m.Version)
+	}
+	for _, want := range []string{
+		"CREATE TABLE IF NOT EXISTS bandwidth_limits",
+		"PRIMARY KEY (scope, target_key)",
+		"idx_bandwidth_limits_scope",
+	} {
+		if !strings.Contains(m.SQL, want) {
+			t.Errorf("version 25 should contain %q", want)
+		}
+	}
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "v25.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("Migrate v25: %v", err)
+	}
+	if !tableExists(t, db, "bandwidth_limits") {
+		t.Fatal("bandwidth_limits table should exist after v25")
+	}
+	if !indexExists(t, db, "idx_bandwidth_limits_scope") {
+		t.Fatal("idx_bandwidth_limits_scope index should exist after v25")
+	}
+
+	if _, err := db.DB().Exec(
+		`INSERT INTO bandwidth_limits (scope, target_key) VALUES ('node', '')`,
+	); err != nil {
+		t.Fatalf("insert bandwidth_limits: %v", err)
+	}
+	var uploadBps, downloadBps, updatedAt int64
+	if err := db.DB().QueryRow(
+		`SELECT upload_bps, download_bps, updated_at FROM bandwidth_limits WHERE scope='node' AND target_key=''`,
+	).Scan(&uploadBps, &downloadBps, &updatedAt); err != nil {
+		t.Fatalf("scan bandwidth_limits defaults: %v", err)
+	}
+	if uploadBps != 0 || downloadBps != 0 || updatedAt != 0 {
+		t.Errorf("unexpected bandwidth_limits defaults: upload=%d download=%d updated_at=%d",
+			uploadBps, downloadBps, updatedAt)
+	}
+
+	// Re-running Migrate must be idempotent.
+	if err := store.Migrate(db, migrations.All); err != nil {
+		t.Fatalf("idempotent re-migrate v25 failed: %v", err)
+	}
+}
+
+func TestVersion25_UpgradeFromV24(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v24-upgrade.db")
+	db, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := store.Migrate(db, migrations.All[:24]); err != nil {
+		_ = db.Close()
+		t.Fatalf("Migrate v1-24: %v", err)
+	}
+	if _, err := db.DB().Exec(`
+		INSERT INTO routing_rules (container_type, tag, outbound_tag)
+		VALUES ('xray', 'r-default', 'direct');
+		INSERT INTO inbounds (tag, container_type, native_json, inbound_type)
+		VALUES ('in-1', 'xray', '{"tag":"in-1","port":10001}', 'direct');
+	`); err != nil {
+		_ = db.Close()
+		t.Fatalf("seed v24 data: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatalf("Close v24 db: %v", err)
+	}
+
+	sm, err := store.NewStoreManager(dbPath, migrations.All)
+	if err != nil {
+		t.Fatalf("NewStoreManager upgrade v24->v25: %v", err)
+	}
+	defer sm.Close()
+
+	if !tableExists(t, sm.DB(), "bandwidth_limits") {
+		t.Fatal("bandwidth_limits table missing after v24->v25 upgrade")
+	}
+	if !indexExists(t, sm.DB(), "idx_bandwidth_limits_scope") {
+		t.Fatal("idx_bandwidth_limits_scope index missing after v24->v25 upgrade")
+	}
+
+	rule, err := sm.RoutingRuleStore().Get("xray", "r-default")
+	if err != nil || rule == nil {
+		t.Fatalf("existing routing rule lost after v24->v25 upgrade: (%+v, %v)", rule, err)
+	}
+	inb, err := sm.InboundStore().Get("in-1")
+	if err != nil || inb == nil {
+		t.Fatalf("existing inbound lost after v24->v25 upgrade: (%+v, %v)", inb, err)
+	}
+
+	if err := sm.BandwidthLimitStore().Upsert(&store.BandwidthLimitRecord{
+		Scope:       store.BandwidthScopeInbound,
+		TargetKey:   "xray:in-1",
+		UploadBps:   1024,
+		DownloadBps: 2048,
+	}); err != nil {
+		t.Fatalf("BandwidthLimitStore.Upsert after upgrade: %v", err)
+	}
+	got, err := sm.BandwidthLimitStore().Get(store.BandwidthScopeInbound, "xray:in-1")
+	if err != nil || got == nil || got.UploadBps != 1024 || got.DownloadBps != 2048 {
+		t.Fatalf("BandwidthLimitStore.Get after upgrade = (%+v, %v)", got, err)
+	}
+
+	if err := store.Migrate(sm.DB(), migrations.All); err != nil {
+		t.Fatalf("idempotent re-migrate v25 failed: %v", err)
 	}
 }
 

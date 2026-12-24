@@ -42,6 +42,8 @@ type Detail struct {
 	Groups        []string                `json:"groups,omitempty"`
 	Remark        string                  `json:"remark,omitempty"`
 	OutboundTag   string                  `json:"outbound_tag,omitempty"`
+	UploadBps     int64                   `json:"upload_bps,omitempty"`
+	DownloadBps   int64                   `json:"download_bps,omitempty"`
 	ChainProtocol string                  `json:"chain_protocol,omitempty"`
 	ChainTarget   string                  `json:"chain_target,omitempty"`
 	ChainRef      *contracts.ChainRef     `json:"chain_ref,omitempty"`

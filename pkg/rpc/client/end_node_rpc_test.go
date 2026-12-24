@@ -661,3 +661,110 @@ func TestRoutingRuleClientRPC(t *testing.T) {
 		t.Fatalf("expected DeadlineExceeded, got %v", err)
 	}
 }
+
+type mockBandwidthEndNodeAccessClient struct {
+	proto.EndNodeAccessClient
+	gotGet        *proto.GetNodeBandwidthReq
+	gotSetNode    *proto.SetNodeBandwidthReq
+	gotSetInbound *proto.SetInboundBandwidthReq
+	getRsp        *proto.GetNodeBandwidthRsp
+	setNodeRsp    *proto.SetNodeBandwidthRsp
+	setInboundRsp *proto.SetInboundBandwidthRsp
+	err           error
+}
+
+func (m *mockBandwidthEndNodeAccessClient) GetNodeBandwidth(_ context.Context, in *proto.GetNodeBandwidthReq, _ ...grpc.CallOption) (*proto.GetNodeBandwidthRsp, error) {
+	m.gotGet = in
+	return m.getRsp, m.err
+}
+
+func (m *mockBandwidthEndNodeAccessClient) SetNodeBandwidth(_ context.Context, in *proto.SetNodeBandwidthReq, _ ...grpc.CallOption) (*proto.SetNodeBandwidthRsp, error) {
+	m.gotSetNode = in
+	return m.setNodeRsp, m.err
+}
+
+func (m *mockBandwidthEndNodeAccessClient) SetInboundBandwidth(_ context.Context, in *proto.SetInboundBandwidthReq, _ ...grpc.CallOption) (*proto.SetInboundBandwidthRsp, error) {
+	m.gotSetInbound = in
+	return m.setInboundRsp, m.err
+}
+
+func TestBandwidthClientRPC(t *testing.T) {
+	for _, rt := range []ReqToEndNodeType{
+		GetNodeBandwidthReqType,
+		SetNodeBandwidthReqType,
+		SetInboundBandwidthReqType,
+	} {
+		if getReqAndCallbakcFunc(rt) == nil {
+			t.Fatalf("req type %v must be registered by init()", rt)
+		}
+	}
+
+	auth := NewNodeAuthInfo("tok", &proto.Node{Name: "n1"}, &proto.Node{Name: "dst"})
+	mc := &mockBandwidthEndNodeAccessClient{
+		getRsp:        &proto.GetNodeBandwidthRsp{Code: 0, UploadBps: 1000, DownloadBps: 2000},
+		setNodeRsp:    &proto.SetNodeBandwidthRsp{Code: 0, UploadBps: 3000, DownloadBps: 0},
+		setInboundRsp: &proto.SetInboundBandwidthRsp{Code: 0, UploadBps: 500, DownloadBps: 1500},
+	}
+
+	getBytes, _ := pb.Marshal(&proto.GetNodeBandwidthReq{})
+	if res, err := ReqGetNodeBandwidth(context.Background(), getBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqGetNodeBandwidth failed: %v", err)
+	} else if rsp, ok := res.(*proto.GetNodeBandwidthRsp); !ok || rsp.GetUploadBps() != 1000 || rsp.GetDownloadBps() != 2000 || mc.gotGet.GetNodeAuthInfo() == nil {
+		t.Fatalf("unexpected GetNodeBandwidth response: %#v", res)
+	}
+
+	setNodeBytes, _ := pb.Marshal(&proto.SetNodeBandwidthReq{UploadBps: 3000, DownloadBps: -1})
+	if res, err := ReqSetNodeBandwidth(context.Background(), setNodeBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqSetNodeBandwidth failed: %v", err)
+	} else if rsp, ok := res.(*proto.SetNodeBandwidthRsp); !ok || rsp.GetUploadBps() != 3000 || rsp.GetDownloadBps() != 0 ||
+		mc.gotSetNode.GetNodeAuthInfo() == nil || mc.gotSetNode.GetUploadBps() != 3000 || mc.gotSetNode.GetDownloadBps() != -1 {
+		t.Fatalf("unexpected SetNodeBandwidth response/req: rsp=%#v req=%+v", res, mc.gotSetNode)
+	}
+
+	setInbBytes, _ := pb.Marshal(&proto.SetInboundBandwidthReq{Container: "xray", Name: "vless-1", UploadBps: 500, DownloadBps: 1500})
+	if res, err := ReqSetInboundBandwidth(context.Background(), setInbBytes, mc, auth, "tok"); err != nil {
+		t.Fatalf("ReqSetInboundBandwidth failed: %v", err)
+	} else if rsp, ok := res.(*proto.SetInboundBandwidthRsp); !ok || rsp.GetUploadBps() != 500 || rsp.GetDownloadBps() != 1500 ||
+		mc.gotSetInbound.GetNodeAuthInfo() == nil || mc.gotSetInbound.GetContainer() != "xray" || mc.gotSetInbound.GetName() != "vless-1" {
+		t.Fatalf("unexpected SetInboundBandwidth response/req: rsp=%#v req=%+v", res, mc.gotSetInbound)
+	}
+
+	// Non-zero code returns [code=N] msg (or fallback when msg is empty).
+	mcErr := &mockBandwidthEndNodeAccessClient{
+		getRsp:        &proto.GetNodeBandwidthRsp{Code: 500, Msg: "store error"},
+		setNodeRsp:    &proto.SetNodeBandwidthRsp{Code: 400, Msg: ""},
+		setInboundRsp: &proto.SetInboundBandwidthRsp{Code: 604, Msg: "inbound not found"},
+	}
+	if _, err := ReqGetNodeBandwidth(context.Background(), getBytes, mcErr, auth, "tok"); err == nil || err.Error() != "[code=500] store error" {
+		t.Fatalf("unexpected GetNodeBandwidth error: %v", err)
+	}
+	if _, err := ReqSetNodeBandwidth(context.Background(), setNodeBytes, mcErr, auth, "tok"); err == nil || err.Error() != "[code=400] bandwidth rpc failed with code 400" {
+		t.Fatalf("unexpected SetNodeBandwidth error: %v", err)
+	}
+	if _, err := ReqSetInboundBandwidth(context.Background(), setInbBytes, mcErr, auth, "tok"); err == nil || err.Error() != "[code=604] inbound not found" {
+		t.Fatalf("unexpected SetInboundBandwidth error: %v", err)
+	}
+
+	// Transport errors propagate.
+	mcNet := &mockBandwidthEndNodeAccessClient{err: context.DeadlineExceeded}
+	if _, err := ReqGetNodeBandwidth(context.Background(), getBytes, mcNet, auth, "tok"); err != context.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded from GetNodeBandwidth, got %v", err)
+	}
+	if _, err := ReqSetNodeBandwidth(context.Background(), setNodeBytes, mcNet, auth, "tok"); err != context.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded from SetNodeBandwidth, got %v", err)
+	}
+	if _, err := ReqSetInboundBandwidth(context.Background(), setInbBytes, mcNet, auth, "tok"); err != context.DeadlineExceeded {
+		t.Fatalf("expected DeadlineExceeded from SetInboundBandwidth, got %v", err)
+	}
+
+	// Invalid protobuf bytes fail to unmarshal.
+	if _, err := ReqGetNodeBandwidth(context.Background(), []byte{0xff}, mc, auth, "tok"); err == nil {
+		t.Fatal("expected unmarshal error from GetNodeBandwidth")
+	}
+	if _, err := ReqSetNodeBandwidth(context.Background(), []byte{0xff}, mc, auth, "tok"); err == nil {
+		t.Fatal("expected unmarshal error from SetNodeBandwidth")
+	}
+	if _, err := ReqSetInboundBandwidth(context.Background(), []byte{0xff}, mc, auth, "tok"); err == nil {
+		t.Fatal("expected unmarshal error from SetInboundBandwidth")
+	}
+}

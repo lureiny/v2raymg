@@ -4,6 +4,7 @@ package store
 type Provider interface {
 	UserStore() UserStore
 	InboundStore() InboundStore
+	BandwidthLimitStore() BandwidthLimitStore
 }
 
 // SQLiteProvider implements Provider using a single SQLite DB.
@@ -24,4 +25,9 @@ func (p *SQLiteProvider) UserStore() UserStore {
 // InboundStore returns an InboundStore backed by the provider's DB.
 func (p *SQLiteProvider) InboundStore() InboundStore {
 	return NewSQLiteInboundStore(p.db)
+}
+
+// BandwidthLimitStore returns a BandwidthLimitStore backed by the provider's DB.
+func (p *SQLiteProvider) BandwidthLimitStore() BandwidthLimitStore {
+	return NewSQLiteBandwidthLimitStore(p.db)
 }

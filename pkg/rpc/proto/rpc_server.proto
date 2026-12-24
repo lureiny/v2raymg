@@ -351,6 +351,8 @@ message InboundInfo {
     string chain_target = 7;
     ChainRef chain_ref = 8;
     string outbound_tag = 9;
+    int64 upload_bps = 10;
+    int64 download_bps = 11;
 }
 
 message SetInboundGroupsReq {
@@ -445,6 +447,8 @@ message FastAddInboundReq {
     string remark = 18;
     ChainRef chain_ref = 19;
     string outbound_tag = 20;
+    int64 upload_bps = 21;
+    int64 download_bps = 22;
 }
 
 message FastAddInboundRsp {
@@ -563,6 +567,8 @@ message NodeStatus {
   double net_rx_speed         = 12;  // bytes/sec
   double net_tx_speed         = 13;  // bytes/sec
   string version              = 14;  // build-time injected version string
+  int64  bandwidth_upload_bps   = 15;
+  int64  bandwidth_download_bps = 16;
 }
 
 message GetStatusReq {
@@ -651,6 +657,11 @@ service EndNodeAccess {
     rpc DeleteRoutingRule(DeleteRoutingRuleReq) returns (RoutingRuleOpRsp) {}
     rpc ListRoutingRules(ListRoutingRulesReq) returns (ListRoutingRulesRsp) {}
     rpc RefreshRoutingRules(RefreshRoutingRulesReq) returns (RefreshRoutingRulesRsp) {}
+
+    // bandwidth limit
+    rpc GetNodeBandwidth(GetNodeBandwidthReq) returns (GetNodeBandwidthRsp) {}
+    rpc SetNodeBandwidth(SetNodeBandwidthReq) returns (SetNodeBandwidthRsp) {}
+    rpc SetInboundBandwidth(SetInboundBandwidthReq) returns (SetInboundBandwidthRsp) {}
 }
 
 message GetNodeGroupsReq {
@@ -902,6 +913,46 @@ message RefreshRoutingRulesRsp {
     int32 code = 1;
     string msg = 2;
     bool changed = 3;
+}
+
+// Bandwidth limits (bytes/sec). Sentinel on Set*: 0=no change, -1=remove, >0=set.
+message GetNodeBandwidthReq {
+    NodeAuthInfo node_auth_info = 1;
+}
+
+message GetNodeBandwidthRsp {
+    int32 code = 1;
+    string msg = 2;
+    int64 upload_bps = 3;
+    int64 download_bps = 4;
+}
+
+message SetNodeBandwidthReq {
+    NodeAuthInfo node_auth_info = 1;
+    int64 upload_bps = 2;
+    int64 download_bps = 3;
+}
+
+message SetNodeBandwidthRsp {
+    int32 code = 1;
+    string msg = 2;
+    int64 upload_bps = 3;
+    int64 download_bps = 4;
+}
+
+message SetInboundBandwidthReq {
+    NodeAuthInfo node_auth_info = 1;
+    string container = 2;
+    string name = 3;
+    int64 upload_bps = 4;
+    int64 download_bps = 5;
+}
+
+message SetInboundBandwidthRsp {
+    int32 code = 1;
+    string msg = 2;
+    int64 upload_bps = 3;
+    int64 download_bps = 4;
 }
 
 // The center node was removed in 2026-07. Discovery is handled entirely by

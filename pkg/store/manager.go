@@ -10,7 +10,7 @@ import (
 
 // StoreManager provides unified access to all persistence stores.
 // It manages the database connection and provides access to UserStore, InboundStore,
-// ContainerStateStore, ChainRelayStore, OneTimeSubTokenStore, OutboundStore, and RoutingRuleStore.
+// ContainerStateStore, ChainRelayStore, OneTimeSubTokenStore, OutboundStore, RoutingRuleStore, and BandwidthLimitStore.
 type StoreManager struct {
 	db                   *DB
 	migrateMu            sync.Mutex
@@ -21,6 +21,7 @@ type StoreManager struct {
 	oneTimeSubTokenStore OneTimeSubTokenStore
 	outboundStore        OutboundStore
 	routingRuleStore     RoutingRuleStore
+	bandwidthLimitStore  BandwidthLimitStore
 	routingCacheDir      string
 }
 
@@ -64,6 +65,7 @@ func NewStoreManager(dsn string, migrations []Migration) (*StoreManager, error) 
 		oneTimeSubTokenStore: NewSQLiteOneTimeSubTokenStore(db),
 		outboundStore:        NewSQLiteOutboundStore(db),
 		routingRuleStore:     NewSQLiteRoutingRuleStore(db),
+		bandwidthLimitStore:  NewSQLiteBandwidthLimitStore(db),
 		routingCacheDir:      routingCacheDir,
 	}
 
@@ -133,6 +135,11 @@ func (m *StoreManager) OutboundStore() OutboundStore {
 // RoutingRuleStore returns the routing rule store.
 func (m *StoreManager) RoutingRuleStore() RoutingRuleStore {
 	return m.routingRuleStore
+}
+
+// BandwidthLimitStore returns the bandwidth limit store.
+func (m *StoreManager) BandwidthLimitStore() BandwidthLimitStore {
+	return m.bandwidthLimitStore
 }
 
 // RoutingCacheDir returns the directory used to cache remote routing rule lists

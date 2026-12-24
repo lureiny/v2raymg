@@ -104,6 +104,10 @@ func init() {
 	registerReqToEndNodeFunc(DeleteRoutingRuleReqType, ReqDeleteRoutingRule)
 	registerReqToEndNodeFunc(ListRoutingRulesReqType, ReqListRoutingRules)
 	registerReqToEndNodeFunc(RefreshRoutingRulesReqType, ReqRefreshRoutingRules)
+	// bandwidth limit
+	registerReqToEndNodeFunc(GetNodeBandwidthReqType, ReqGetNodeBandwidth)
+	registerReqToEndNodeFunc(SetNodeBandwidthReqType, ReqSetNodeBandwidth)
+	registerReqToEndNodeFunc(SetInboundBandwidthReqType, ReqSetInboundBandwidth)
 }
 
 func registerReqToEndNodeFunc(reqType ReqToEndNodeType, f ReqToEndNodeFunc) {
@@ -974,6 +978,64 @@ func ReqRefreshRoutingRules(ctx context.Context, reqData []byte, endNodeAccessCl
 	}
 	if rsp.GetCode() != 0 {
 		return nil, formatRoutingRuleRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+func formatBandwidthRPCErr(code int32, msg string) error {
+	if msg == "" {
+		msg = fmt.Sprintf("bandwidth rpc failed with code %d", code)
+	}
+	return fmt.Errorf("[code=%d] %s", code, msg)
+}
+
+// ReqGetNodeBandwidth invokes GetNodeBandwidth on a target node and returns the typed response.
+func ReqGetNodeBandwidth(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.GetNodeBandwidthReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to GetNodeBandwidthReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.GetNodeBandwidth(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatBandwidthRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+// ReqSetNodeBandwidth invokes SetNodeBandwidth on a target node and returns the typed response.
+func ReqSetNodeBandwidth(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.SetNodeBandwidthReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to SetNodeBandwidthReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.SetNodeBandwidth(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatBandwidthRPCErr(rsp.GetCode(), rsp.GetMsg())
+	}
+	return rsp, nil
+}
+
+// ReqSetInboundBandwidth invokes SetInboundBandwidth on a target node and returns the typed response.
+func ReqSetInboundBandwidth(ctx context.Context, reqData []byte, endNodeAccessClient proto.EndNodeAccessClient, nodeAuthInfo *proto.NodeAuthInfo, token string) (interface{}, error) {
+	req := &proto.SetInboundBandwidthReq{}
+	if err := pb.Unmarshal(reqData, req); err != nil {
+		return nil, fmt.Errorf("can't unmarshal req to SetInboundBandwidthReq > %v", err)
+	}
+	req.NodeAuthInfo = nodeAuthInfo
+	rsp, err := endNodeAccessClient.SetInboundBandwidth(ctx, req, grpc.ForceCodec(rpc.NewEncryptMessageCodec(token)))
+	if err != nil {
+		return nil, err
+	}
+	if rsp.GetCode() != 0 {
+		return nil, formatBandwidthRPCErr(rsp.GetCode(), rsp.GetMsg())
 	}
 	return rsp, nil
 }

@@ -71,6 +71,9 @@ const (
 	EndNodeAccess_DeleteRoutingRule_FullMethodName    = "/proto.EndNodeAccess/DeleteRoutingRule"
 	EndNodeAccess_ListRoutingRules_FullMethodName     = "/proto.EndNodeAccess/ListRoutingRules"
 	EndNodeAccess_RefreshRoutingRules_FullMethodName  = "/proto.EndNodeAccess/RefreshRoutingRules"
+	EndNodeAccess_GetNodeBandwidth_FullMethodName     = "/proto.EndNodeAccess/GetNodeBandwidth"
+	EndNodeAccess_SetNodeBandwidth_FullMethodName     = "/proto.EndNodeAccess/SetNodeBandwidth"
+	EndNodeAccess_SetInboundBandwidth_FullMethodName  = "/proto.EndNodeAccess/SetInboundBandwidth"
 )
 
 // EndNodeAccessClient is the client API for EndNodeAccess service.
@@ -141,6 +144,10 @@ type EndNodeAccessClient interface {
 	DeleteRoutingRule(ctx context.Context, in *DeleteRoutingRuleReq, opts ...grpc.CallOption) (*RoutingRuleOpRsp, error)
 	ListRoutingRules(ctx context.Context, in *ListRoutingRulesReq, opts ...grpc.CallOption) (*ListRoutingRulesRsp, error)
 	RefreshRoutingRules(ctx context.Context, in *RefreshRoutingRulesReq, opts ...grpc.CallOption) (*RefreshRoutingRulesRsp, error)
+	// bandwidth limit
+	GetNodeBandwidth(ctx context.Context, in *GetNodeBandwidthReq, opts ...grpc.CallOption) (*GetNodeBandwidthRsp, error)
+	SetNodeBandwidth(ctx context.Context, in *SetNodeBandwidthReq, opts ...grpc.CallOption) (*SetNodeBandwidthRsp, error)
+	SetInboundBandwidth(ctx context.Context, in *SetInboundBandwidthReq, opts ...grpc.CallOption) (*SetInboundBandwidthRsp, error)
 }
 
 type endNodeAccessClient struct {
@@ -671,6 +678,36 @@ func (c *endNodeAccessClient) RefreshRoutingRules(ctx context.Context, in *Refre
 	return out, nil
 }
 
+func (c *endNodeAccessClient) GetNodeBandwidth(ctx context.Context, in *GetNodeBandwidthReq, opts ...grpc.CallOption) (*GetNodeBandwidthRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(GetNodeBandwidthRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_GetNodeBandwidth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) SetNodeBandwidth(ctx context.Context, in *SetNodeBandwidthReq, opts ...grpc.CallOption) (*SetNodeBandwidthRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetNodeBandwidthRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_SetNodeBandwidth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *endNodeAccessClient) SetInboundBandwidth(ctx context.Context, in *SetInboundBandwidthReq, opts ...grpc.CallOption) (*SetInboundBandwidthRsp, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SetInboundBandwidthRsp)
+	err := c.cc.Invoke(ctx, EndNodeAccess_SetInboundBandwidth_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // EndNodeAccessServer is the server API for EndNodeAccess service.
 // All implementations must embed UnimplementedEndNodeAccessServer
 // for forward compatibility.
@@ -739,6 +776,10 @@ type EndNodeAccessServer interface {
 	DeleteRoutingRule(context.Context, *DeleteRoutingRuleReq) (*RoutingRuleOpRsp, error)
 	ListRoutingRules(context.Context, *ListRoutingRulesReq) (*ListRoutingRulesRsp, error)
 	RefreshRoutingRules(context.Context, *RefreshRoutingRulesReq) (*RefreshRoutingRulesRsp, error)
+	// bandwidth limit
+	GetNodeBandwidth(context.Context, *GetNodeBandwidthReq) (*GetNodeBandwidthRsp, error)
+	SetNodeBandwidth(context.Context, *SetNodeBandwidthReq) (*SetNodeBandwidthRsp, error)
+	SetInboundBandwidth(context.Context, *SetInboundBandwidthReq) (*SetInboundBandwidthRsp, error)
 	mustEmbedUnimplementedEndNodeAccessServer()
 }
 
@@ -904,6 +945,15 @@ func (UnimplementedEndNodeAccessServer) ListRoutingRules(context.Context, *ListR
 }
 func (UnimplementedEndNodeAccessServer) RefreshRoutingRules(context.Context, *RefreshRoutingRulesReq) (*RefreshRoutingRulesRsp, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method RefreshRoutingRules not implemented")
+}
+func (UnimplementedEndNodeAccessServer) GetNodeBandwidth(context.Context, *GetNodeBandwidthReq) (*GetNodeBandwidthRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method GetNodeBandwidth not implemented")
+}
+func (UnimplementedEndNodeAccessServer) SetNodeBandwidth(context.Context, *SetNodeBandwidthReq) (*SetNodeBandwidthRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetNodeBandwidth not implemented")
+}
+func (UnimplementedEndNodeAccessServer) SetInboundBandwidth(context.Context, *SetInboundBandwidthReq) (*SetInboundBandwidthRsp, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetInboundBandwidth not implemented")
 }
 func (UnimplementedEndNodeAccessServer) mustEmbedUnimplementedEndNodeAccessServer() {}
 func (UnimplementedEndNodeAccessServer) testEmbeddedByValue()                       {}
@@ -1862,6 +1912,60 @@ func _EndNodeAccess_RefreshRoutingRules_Handler(srv interface{}, ctx context.Con
 	return interceptor(ctx, in, info, handler)
 }
 
+func _EndNodeAccess_GetNodeBandwidth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetNodeBandwidthReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).GetNodeBandwidth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_GetNodeBandwidth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).GetNodeBandwidth(ctx, req.(*GetNodeBandwidthReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_SetNodeBandwidth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetNodeBandwidthReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).SetNodeBandwidth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_SetNodeBandwidth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).SetNodeBandwidth(ctx, req.(*SetNodeBandwidthReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _EndNodeAccess_SetInboundBandwidth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetInboundBandwidthReq)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(EndNodeAccessServer).SetInboundBandwidth(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: EndNodeAccess_SetInboundBandwidth_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(EndNodeAccessServer).SetInboundBandwidth(ctx, req.(*SetInboundBandwidthReq))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // EndNodeAccess_ServiceDesc is the grpc.ServiceDesc for EndNodeAccess service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -2076,6 +2180,18 @@ var EndNodeAccess_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RefreshRoutingRules",
 			Handler:    _EndNodeAccess_RefreshRoutingRules_Handler,
+		},
+		{
+			MethodName: "GetNodeBandwidth",
+			Handler:    _EndNodeAccess_GetNodeBandwidth_Handler,
+		},
+		{
+			MethodName: "SetNodeBandwidth",
+			Handler:    _EndNodeAccess_SetNodeBandwidth_Handler,
+		},
+		{
+			MethodName: "SetInboundBandwidth",
+			Handler:    _EndNodeAccess_SetInboundBandwidth_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

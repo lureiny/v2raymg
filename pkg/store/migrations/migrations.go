@@ -287,4 +287,16 @@ CREATE INDEX IF NOT EXISTS idx_inbounds_outbound ON inbounds(container_type, out
 CREATE INDEX IF NOT EXISTS idx_routing_rules_container_prio ON routing_rules(container_type, priority, tag);
 CREATE INDEX IF NOT EXISTS idx_routing_rules_outbound ON routing_rules(container_type, outbound_tag);`,
 	},
+	{
+		Version: 25,
+		SQL: `CREATE TABLE IF NOT EXISTS bandwidth_limits (
+    scope        TEXT NOT NULL,
+    target_key   TEXT NOT NULL,
+    upload_bps   INTEGER NOT NULL DEFAULT 0,
+    download_bps INTEGER NOT NULL DEFAULT 0,
+    updated_at   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (scope, target_key)
+);
+CREATE INDEX IF NOT EXISTS idx_bandwidth_limits_scope ON bandwidth_limits(scope);`,
+	},
 }
