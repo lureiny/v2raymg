@@ -293,7 +293,7 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 			if _, hasFailed := parsed.Failed["dup-node"]; !hasFailed {
 				t.Fatalf("%s: expected dup-node in failed map, got %+v", path, parsed.Failed)
 			}
-			// Verify all 13 JSON keys on node status item.
+			// Verify all 15 JSON keys on node status item.
 			rawNodes := raw["nodes"].([]any)
 			assertExactJSONKeys(t, rawNodes[0].(map[string]any),
 				"node_name", "cluster_user_enabled",
@@ -301,6 +301,7 @@ func TestClusterEndpoints_HTTPBackwardsCompat_AndLegacyHandlers(t *testing.T) {
 				"num_goroutine", "cpu_percent",
 				"net_rx_bytes", "net_tx_bytes", "tcp_connections",
 				"net_rx_speed", "net_tx_speed", "version",
+				"bandwidth_upload_bps", "bandwidth_download_bps",
 			)
 		}
 	})

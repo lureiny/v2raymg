@@ -219,6 +219,10 @@ Makefile                   # build / build-full (full_dns tag) / proto
     - **单快照不变量与开关策略**:`UserManager.ListDigestsAndSum` / `UsersSum` 在单次 `m.mu.RLock()` 内经 `listDigestsLocked()` 获取摘要快照并在释放锁后计算哈希。`cluster_user.enabled=true` 时始终启用，无新增配置开关。
     - **独立对账、退避与安全约束**:`reconcileUsersWithPeer` 与 `sendUserDigestsReconcile` 独立于节点目录同步运行（保留 `NodesSum`、省略 `Nodes` 避免触发多余 `NodesMap`）；reconcile 心跳与 `UpsertClusterUsers` 均使用全新 `NewNodeAuthInfo` nonce；退避阈值 `usersReconcileStreakLimit=3` / `usersReconcileBackoffRounds=6`（`usersSumMismatchRounds` 与 `nodesSumMismatchRounds` 互不干扰）；本地 `len(userDigests)==0` 时跳过空 reconcile 且不递增退避计数；reconcile 请求失败不清空 `outToken`。
     - **乐观探测与旧版自动回退**:客户端每轮快照一次 `(userDigests, usersSum)`，默认仅发送 `users_sum` 探测；收到空 `users_sum` 时在 `cluster.Node.peerLegacyUserSync`（`mu` 保护并在 `handOffRuntimeTo` 中与 `usersSumMismatchRounds` 一并迁移）标记旧节点、清零退避计数并做一次摘要补发（若有本地用户），后续心跳直发 `user_digests`（1 RTT），直到对端重新返回非空 `users_sum` 自动切回乐观模式。回归见 `pkg/rpc/server/end_node_users_sync_test.go` 与 `TestClusterE2E_UserSumSyncSettles`。
+21. **三层聚合带宽限速（User -> Inbound -> Node, Migration v25）**:
+    - **转发层组合限速与零容器改动**:在 `pkg/proxy/forward/` 引入 `ScopeBandwidthController`（管理 node 级与 `(container, inbound)` 级共享令牌桶）及 `CompositeLimiter`（按 `user -> inbound -> node` 顺序串联限速），在转发层统一生效而无需修改任何代理容器实现；`ChainRelay` 隔离流量（`__relay:<relay_id>`）无人类用户桶，仅受 `inbound -> node` 两层聚合限速约束。
+    - **持久化与 RPC 契约**:新增 SQLite Migration v25 `bandwidth_limits` 表与 `store.BandwidthLimitStore`（持久化 node 与 inbound 级别上下行字节/秒限速）；proto 新增 `GetNodeBandwidth` / `SetNodeBandwidth` / `SetInboundBandwidth`（`Set*` 哨兵约定：`0`=保持不变、`-1`=取消限制、`>0`=设定限速），并扩展 `FastAddInboundReq.{upload_bps,download_bps}`、`InboundInfo.{upload_bps,download_bps}`、`NodeStatus.{bandwidth_upload_bps,bandwidth_download_bps}` 及 `inbound.Detail.{UploadBps,DownloadBps}`。
+    - **HTTP / MCP / CLI 契约与路由约束**:新增 `GET /api/node/:name/bandwidth`（MCP `get_node_bandwidth`，禁止 `"all"`，重名歧义返回 `400` 引导改传 `node_id`）、`PUT /api/node/:name/bandwidth`（MCP `set_node_bandwidth`，支持 `"all"`）及 `PUT /api/inbounds/bandwidth`（MCP `set_inbound_bandwidth`）。为避免与已有 `/api/node/:name/groups` 的 Gin radix 树冲突，节点带宽路由必须使用 `/api/node/:name/bandwidth`（绝不使用 `/api/node/bandwidth`）；全部 3 条路由在 `adminGroup` 下无条件注册（不依赖 `clusterEnabled`，确保单机部署同样可配置）。MCP 管理员工具由 41 增至 44 个（12 只读 + 32 写，12 破坏性；关闭集群同步时为 42 个）。CLI 新增 `GetNodeBandwidth` / `SetNodeBandwidth` / `SetInboundBandwidth`、支持 `FastAddInbound -upload_bps/-download_bps` 并在 `ListInbounds` / `GetStatus` 中展示限速。
 
 > **新增 container 必读** — `docs/container-design-principles.md` 把上述 #1/#3/#4/#5 落成三条可操作的 container 开发原则,并给出"底层是否支持多 inbound / 是否有运行时 API"的适配模式矩阵(A/B/C)。接入新代理内核前必须读完并在设计文档里声明模式。
 
@@ -326,7 +330,7 @@ go test ./pkg/http -run TestMCP_RouteDriftGuard -v
   - `cluster-user-*` — 集群用户体系各阶段设计
   - `inbound-user-tracker-refactor.md` — 延后的用户追踪架构统一方案
   - `http-api-reference.md` — HTTP API 参考
-  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、36 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
+  - `mcp-guide.md` — 内嵌 MCP Server（`/mcp`）使用与开发指南（配置、鉴权/脱敏、44 工具参考与 `Endpoint[Req, Resp]` 扩展方式）
   - `chain-proxy-design.md` — **服务端链式代理（Chained Proxy）与统一分组访问控制设计方案**（`pkg/proxy/core/chain`、Migration 18、统一 `user.group` 访问控制与运行期改组）
   - `certmgmt-design.md` — 证书管理设计
   - `user-placement-controller-design.md` / `user-sync-design.md` — 多节点用户编排

@@ -14,7 +14,7 @@ import (
 const statusHelp = `GET /api/status
 	Header: Authorization: Bearer <token> 或 X-Token: <token>
 	query: target — 目标节点名或 node_id（默认 "all"，查询所有节点）
-	返回: {"nodes": [{"node_name":"...", "cluster_user_enabled":true, "mem_total":..., "mem_used":..., "mem_available":..., "num_goroutine":..., "cpu_percent":..., "net_rx_bytes":..., "net_tx_bytes":..., "tcp_connections":..., "net_rx_speed":..., "net_tx_speed":..., "version":"..."}], "failed": {"node2": "error msg"}}`
+	返回: {"nodes": [{"node_name":"...", "cluster_user_enabled":true, "mem_total":..., "mem_used":..., "mem_available":..., "num_goroutine":..., "cpu_percent":..., "net_rx_bytes":..., "net_tx_bytes":..., "tcp_connections":..., "net_rx_speed":..., "net_tx_speed":..., "version":"...", "bandwidth_upload_bps":0, "bandwidth_download_bps":0}], "failed": {"node2": "error msg"}}`
 
 // StatusReq is the request payload for GET /status (MCP tool: get_node_status).
 type StatusReq struct {
@@ -23,19 +23,21 @@ type StatusReq struct {
 
 // NodeStatusItem holds runtime status metrics for a single cluster node.
 type NodeStatusItem struct {
-	NodeName           string  `json:"node_name"`
-	ClusterUserEnabled bool    `json:"cluster_user_enabled"`
-	MemTotal           uint64  `json:"mem_total"`
-	MemUsed            uint64  `json:"mem_used"`
-	MemAvailable       uint64  `json:"mem_available"`
-	NumGoroutine       int32   `json:"num_goroutine"`
-	CpuPercent         float64 `json:"cpu_percent"`
-	NetRxBytes         uint64  `json:"net_rx_bytes"`
-	NetTxBytes         uint64  `json:"net_tx_bytes"`
-	TcpConnections     int32   `json:"tcp_connections"`
-	NetRxSpeed         float64 `json:"net_rx_speed"`
-	NetTxSpeed         float64 `json:"net_tx_speed"`
-	Version            string  `json:"version"`
+	NodeName             string  `json:"node_name"`
+	ClusterUserEnabled   bool    `json:"cluster_user_enabled"`
+	MemTotal             uint64  `json:"mem_total"`
+	MemUsed              uint64  `json:"mem_used"`
+	MemAvailable         uint64  `json:"mem_available"`
+	NumGoroutine         int32   `json:"num_goroutine"`
+	CpuPercent           float64 `json:"cpu_percent"`
+	NetRxBytes           uint64  `json:"net_rx_bytes"`
+	NetTxBytes           uint64  `json:"net_tx_bytes"`
+	TcpConnections       int32   `json:"tcp_connections"`
+	NetRxSpeed           float64 `json:"net_rx_speed"`
+	NetTxSpeed           float64 `json:"net_tx_speed"`
+	Version              string  `json:"version"`
+	BandwidthUploadBps   int64   `json:"bandwidth_upload_bps"`
+	BandwidthDownloadBps int64   `json:"bandwidth_download_bps"`
 }
 
 // StatusResp is the response payload for GET /status.
@@ -86,19 +88,21 @@ func (s *HttpServer) statusEndpoint() Endpoint[StatusReq, StatusResp] {
 					continue
 				}
 				nodesList = append(nodesList, NodeStatusItem{
-					NodeName:           ns.GetNodeName(),
-					ClusterUserEnabled: ns.GetClusterUserEnabled(),
-					MemTotal:           ns.GetMemTotal(),
-					MemUsed:            ns.GetMemUsed(),
-					MemAvailable:       ns.GetMemAvailable(),
-					NumGoroutine:       ns.GetNumGoroutine(),
-					CpuPercent:         ns.GetCpuPercent(),
-					NetRxBytes:         ns.GetNetRxBytes(),
-					NetTxBytes:         ns.GetNetTxBytes(),
-					TcpConnections:     ns.GetTcpConnections(),
-					NetRxSpeed:         ns.GetNetRxSpeed(),
-					NetTxSpeed:         ns.GetNetTxSpeed(),
-					Version:            ns.GetVersion(),
+					NodeName:             ns.GetNodeName(),
+					ClusterUserEnabled:   ns.GetClusterUserEnabled(),
+					MemTotal:             ns.GetMemTotal(),
+					MemUsed:              ns.GetMemUsed(),
+					MemAvailable:         ns.GetMemAvailable(),
+					NumGoroutine:         ns.GetNumGoroutine(),
+					CpuPercent:           ns.GetCpuPercent(),
+					NetRxBytes:           ns.GetNetRxBytes(),
+					NetTxBytes:           ns.GetNetTxBytes(),
+					TcpConnections:       ns.GetTcpConnections(),
+					NetRxSpeed:           ns.GetNetRxSpeed(),
+					NetTxSpeed:           ns.GetNetTxSpeed(),
+					Version:              ns.GetVersion(),
+					BandwidthUploadBps:   ns.GetBandwidthUploadBps(),
+					BandwidthDownloadBps: ns.GetBandwidthDownloadBps(),
 				})
 			}
 			sort.Slice(nodesList, func(i, j int) bool {

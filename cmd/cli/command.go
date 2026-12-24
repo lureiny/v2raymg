@@ -31,6 +31,22 @@ func InitPromptAndRegister() *prompt.Prompt {
 	// --- Node ---
 	m.RegisterHandler(listNode, "ListNode")
 
+	m.RegisterHandler(getNodeBandwidth, "GetNodeBandwidth",
+		prompt.WithSuggests([]prompt.Suggest{
+			{Text: "name", Description: "target node name or node_id (not 'all')", Default: ""},
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(setNodeBandwidth, "SetNodeBandwidth",
+		prompt.WithSuggests([]prompt.Suggest{
+			{Text: "name", Description: "target node name, node_id, or 'all'", Default: ""},
+			{Text: "upload_bps", Description: "node upload limit bytes/sec (0=unlimited, -1=skip)", Default: int64(-1)},
+			{Text: "download_bps", Description: "node download limit bytes/sec (0=unlimited, -1=skip)", Default: int64(-1)},
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
 	// --- Cert ---
 	m.RegisterHandler(listCert, "ListCert",
 		prompt.WithSuggests([]prompt.Suggest{
@@ -48,8 +64,8 @@ func InitPromptAndRegister() *prompt.Prompt {
 	)
 
 	// --- Inbound ---
-	m.RegisterHandler(fastAddInbound, "FastAddInbound",
-		prompt.WithSuggests(fastAddInboundSuggests),
+	m.RegisterHandler(fastAddInboundCLI, "FastAddInbound",
+		prompt.WithSuggests(fastAddInboundSuggestsWithBandwidth),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
 
@@ -98,6 +114,17 @@ func InitPromptAndRegister() *prompt.Prompt {
 			containerSuggest,
 			inboundNameSuggest,
 			getSuggestWithTemplate(inboundGroupsSuggest, WihtDescription("comma-separated allowed user groups (non-empty overrides node.groups; empty inherits node.groups, fail-closed if node.groups empty in cluster)")),
+		}),
+		prompt.WithGetSuggestMethod(GetSuggest),
+	)
+
+	m.RegisterHandler(setInboundBandwidth, "SetInboundBandwidth",
+		prompt.WithSuggests([]prompt.Suggest{
+			targetSuggest,
+			containerSuggest,
+			inboundNameSuggest,
+			{Text: "upload_bps", Description: "inbound upload limit bytes/sec (0=unlimited, -1=skip)", Default: int64(-1)},
+			{Text: "download_bps", Description: "inbound download limit bytes/sec (0=unlimited, -1=skip)", Default: int64(-1)},
 		}),
 		prompt.WithGetSuggestMethod(GetSuggest),
 	)
@@ -502,6 +529,12 @@ var fastAddInboundSuggests = []prompt.Suggest{
 	extraParamsSuggest,
 }
 
+var fastAddInboundSuggestsWithBandwidth = append(
+	append([]prompt.Suggest(nil), fastAddInboundSuggests...),
+	prompt.Suggest{Text: "upload_bps", Description: "optional inbound upload limit bytes/sec (0=unlimited)", Default: int64(0)},
+	prompt.Suggest{Text: "download_bps", Description: "optional inbound download limit bytes/sec (0=unlimited)", Default: int64(0)},
+)
+
 func fastAddInbound(
 	target, tag, protocol, stream, domain, container, security,
 	realityTarget, realityServerNames, realityShortIDs string,
@@ -528,6 +561,59 @@ func fastAddInbound(
 	// Explicit cert & extra params
 	certFile, keyFile, extraParamsJSON string,
 ) error {
+	return fastAddInboundCLI(
+		target, tag, protocol, stream, domain, container, security,
+		realityTarget, realityServerNames, realityShortIDs,
+		isXtls, port,
+		skipCertVerify, selfSigned, sniffingEnabled,
+		plugin, pluginMode, pluginHost, pluginPath, pluginPassword, pluginVersion,
+		pluginTLS,
+		obfs, obfsPassword, up, down, masquerade,
+		ignoreClientBandwidth,
+		congestionController, udpRelayMode,
+		zeroRTTHandshake,
+		heartbeatInterval,
+		disableSNI,
+		paddingScheme,
+		idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession,
+		inboundType, chainURI, outboundTag, inboundGroups, remark,
+		chainNode, chainContainer, chainInbound, chainHostOverride,
+		certFile, keyFile, extraParamsJSON,
+		0, 0,
+	)
+}
+
+func fastAddInboundCLI(
+	target, tag, protocol, stream, domain, container, security,
+	realityTarget, realityServerNames, realityShortIDs string,
+	isXtls bool, port int,
+	// Generic
+	skipCertVerify, selfSigned, sniffingEnabled bool,
+	// Shadowsocks plugin
+	plugin, pluginMode, pluginHost, pluginPath, pluginPassword, pluginVersion string,
+	pluginTLS bool,
+	// Hysteria2
+	obfs, obfsPassword, up, down, masquerade string,
+	ignoreClientBandwidth bool,
+	// TUIC
+	congestionController, udpRelayMode string,
+	zeroRTTHandshake bool,
+	heartbeatInterval string,
+	disableSNI bool,
+	// AnyTLS
+	paddingScheme string,
+	idleSessionCheckIntervalSeconds, idleSessionTimeoutSeconds, minIdleSession int,
+	// Chain & inbound group isolation
+	inboundType, chainURI, outboundTag, inboundGroups, remark,
+	chainNode, chainContainer, chainInbound, chainHostOverride,
+	// Explicit cert & extra params
+	certFile, keyFile, extraParamsJSON string,
+	// Per-inbound aggregate bandwidth limits
+	uploadBps, downloadBps int64,
+) error {
+	if uploadBps < 0 || downloadBps < 0 {
+		return fmt.Errorf("upload_bps and download_bps must be >= 0")
+	}
 	hasChainTarget := strings.TrimSpace(chainNode) != "" ||
 		strings.TrimSpace(chainContainer) != "" ||
 		strings.TrimSpace(chainInbound) != "" ||
@@ -657,6 +743,8 @@ func fastAddInbound(
 		OutboundTag:                     trimmedOutboundTag,
 		Groups:                          parsedGroups,
 		Remark:                          remark,
+		UploadBps:                       uploadBps,
+		DownloadBps:                     downloadBps,
 	})
 	if err != nil {
 		return err
@@ -748,6 +836,9 @@ func listInbounds(target string) error {
 			if len(inb.GetGroups()) > 0 {
 				line += fmt.Sprintf(" groups=%v", inb.GetGroups())
 			}
+			if inb.GetUploadBps() > 0 || inb.GetDownloadBps() > 0 {
+				line += fmt.Sprintf(" bandwidth=up:%d/down:%d", inb.GetUploadBps(), inb.GetDownloadBps())
+			}
 			if inb.GetRemark() != "" {
 				line += fmt.Sprintf(" remark=%q", inb.GetRemark())
 			}
@@ -775,6 +866,59 @@ func setInboundGroups(target, containerType, name, inboundGroups string) error {
 		groups = []string{}
 	}
 	result, err := client.SetInboundGroups(getHost(), getAuthToken(), target, containerType, name, groups)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func getNodeBandwidth(name string) error {
+	result, err := client.GetNodeBandwidth(getHost(), getAuthToken(), name)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func setNodeBandwidth(name string, uploadBps, downloadBps int64) error {
+	if uploadBps < -1 || downloadBps < -1 {
+		return fmt.Errorf("bandwidth values must be >= 0 (set limit) or -1 (skip)")
+	}
+	var up, down *int64
+	if uploadBps >= 0 {
+		up = &uploadBps
+	}
+	if downloadBps >= 0 {
+		down = &downloadBps
+	}
+	if up == nil && down == nil {
+		return fmt.Errorf("at least one of upload_bps or download_bps must be specified (>= 0)")
+	}
+	result, err := client.SetNodeBandwidth(getHost(), getAuthToken(), name, up, down)
+	if err != nil {
+		return err
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func setInboundBandwidth(target, containerType, name string, uploadBps, downloadBps int64) error {
+	if uploadBps < -1 || downloadBps < -1 {
+		return fmt.Errorf("bandwidth values must be >= 0 (set limit) or -1 (skip)")
+	}
+	var up, down *int64
+	if uploadBps >= 0 {
+		up = &uploadBps
+	}
+	if downloadBps >= 0 {
+		down = &downloadBps
+	}
+	if up == nil && down == nil {
+		return fmt.Errorf("at least one of upload_bps or download_bps must be specified (>= 0)")
+	}
+	result, err := client.SetInboundBandwidth(getHost(), getAuthToken(), target, containerType, name, up, down)
 	if err != nil {
 		return err
 	}
@@ -1614,6 +1758,13 @@ func formatTrafficLimit(limit int64) string {
 	return formatBytes(uint64(limit))
 }
 
+func formatBandwidthLimit(bps int64) string {
+	if bps <= 0 {
+		return "unlimited"
+	}
+	return formatBytes(uint64(bps)) + "/s"
+}
+
 // ---- Status ----
 
 func getStatus(target string) error {
@@ -1624,18 +1775,20 @@ func getStatus(target string) error {
 
 	var data struct {
 		Nodes []struct {
-			NodeName           string  `json:"node_name"`
-			ClusterUserEnabled bool    `json:"cluster_user_enabled"`
-			MemTotal           uint64  `json:"mem_total"`
-			MemUsed            uint64  `json:"mem_used"`
-			MemAvailable       uint64  `json:"mem_available"`
-			NumGoroutine       int32   `json:"num_goroutine"`
-			CpuPercent         float64 `json:"cpu_percent"`
-			NetRxBytes         uint64  `json:"net_rx_bytes"`
-			NetTxBytes         uint64  `json:"net_tx_bytes"`
-			TcpConnections     int32   `json:"tcp_connections"`
-			NetRxSpeed         float64 `json:"net_rx_speed"`
-			NetTxSpeed         float64 `json:"net_tx_speed"`
+			NodeName             string  `json:"node_name"`
+			ClusterUserEnabled   bool    `json:"cluster_user_enabled"`
+			MemTotal             uint64  `json:"mem_total"`
+			MemUsed              uint64  `json:"mem_used"`
+			MemAvailable         uint64  `json:"mem_available"`
+			NumGoroutine         int32   `json:"num_goroutine"`
+			CpuPercent           float64 `json:"cpu_percent"`
+			NetRxBytes           uint64  `json:"net_rx_bytes"`
+			NetTxBytes           uint64  `json:"net_tx_bytes"`
+			TcpConnections       int32   `json:"tcp_connections"`
+			NetRxSpeed           float64 `json:"net_rx_speed"`
+			NetTxSpeed           float64 `json:"net_tx_speed"`
+			BandwidthUploadBps   int64   `json:"bandwidth_upload_bps"`
+			BandwidthDownloadBps int64   `json:"bandwidth_download_bps"`
 		} `json:"nodes"`
 		Failed map[string]string `json:"failed"`
 	}
@@ -1660,6 +1813,8 @@ func getStatus(target string) error {
 			formatBytes(n.NetRxBytes), formatBytes(n.NetTxBytes))
 		fmt.Printf("  %-22s RX %s/s / TX %s/s\n", "Network Speed:",
 			formatSpeed(n.NetRxSpeed), formatSpeed(n.NetTxSpeed))
+		fmt.Printf("  %-22s Up %s / Down %s\n", "Bandwidth Limit:",
+			formatBandwidthLimit(n.BandwidthUploadBps), formatBandwidthLimit(n.BandwidthDownloadBps))
 		fmt.Printf("  %-22s %d\n", "TCP Connections:", n.TcpConnections)
 	}
 

@@ -76,6 +76,9 @@ func (s *HttpServer) registerRoutes() {
 	registerEndpoint(s, adminGroup, s.setUserRoleEndpoint())
 	registerEndpoint(s, adminGroup, s.setUserBandwidthEndpoint())
 	registerEndpoint(s, adminGroup, s.setUserClientLimitEndpoint())
+	registerEndpoint(s, adminGroup, s.nodeBandwidthGetEndpoint())
+	registerEndpoint(s, adminGroup, s.nodeBandwidthSetEndpoint())
+	registerEndpoint(s, adminGroup, s.inboundBandwidthSetEndpoint())
 	// Node Groups routes — only registered when cluster sync is enabled.
 	if s.clusterEnabled {
 		registerEndpoint(s, adminGroup, s.nodeGroupsGetEndpoint())

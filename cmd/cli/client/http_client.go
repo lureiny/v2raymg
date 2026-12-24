@@ -198,6 +198,9 @@ type FastAddInboundRequest struct {
 	OutboundTag string
 	Groups      []string
 	Remark      string
+	// Per-inbound aggregate bandwidth limits (bytes/sec; 0 = unlimited)
+	UploadBps   int64
+	DownloadBps int64
 }
 
 func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, error) {
@@ -330,6 +333,12 @@ func FastAddInbound(host, token string, req *FastAddInboundRequest) (string, err
 	}
 	if req.Remark != "" {
 		body["remark"] = req.Remark
+	}
+	if req.UploadBps != 0 {
+		body["upload_bps"] = req.UploadBps
+	}
+	if req.DownloadBps != 0 {
+		body["download_bps"] = req.DownloadBps
 	}
 	err := DoPostRequest(reqUrl, token, body, getCallBackFunc(cb))
 	return result, err
@@ -1185,6 +1194,93 @@ func SetUserBandwidth(host, token, target, username string, uploadBps, downloadB
 	body := map[string]interface{}{}
 	if target != "" {
 		body["target"] = target
+	}
+	if uploadBps != nil {
+		body["upload_bps"] = *uploadBps
+	}
+	if downloadBps != nil {
+		body["download_bps"] = *downloadBps
+	}
+	err := DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// GetNodeBandwidth calls GET /api/node/:name/bandwidth for a specific node name or node_id.
+func GetNodeBandwidth(host, token, name string) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", fmt.Errorf("node name is required")
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+	reqUrl := fmt.Sprintf("%s/api/node/%s/bandwidth", host, url.PathEscape(trimmed))
+	err := DoGetRequest(reqUrl, token, nil, getCallBackFunc(cb))
+	return result, err
+}
+
+// SetNodeBandwidth calls PUT /api/node/:name/bandwidth to set node-level aggregate bandwidth limits.
+// name accepts a node name, node_id, or "all".
+// uploadBps/downloadBps: nil = no change, non-nil = set value (0 = unlimited).
+func SetNodeBandwidth(host, token, name string, uploadBps, downloadBps *int64) (string, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "", fmt.Errorf("node name is required")
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+	reqUrl := fmt.Sprintf("%s/api/node/%s/bandwidth", host, url.PathEscape(trimmed))
+	body := map[string]interface{}{}
+	if uploadBps != nil {
+		body["upload_bps"] = *uploadBps
+	}
+	if downloadBps != nil {
+		body["download_bps"] = *downloadBps
+	}
+	err := DoPutRequest(reqUrl, token, body, getCallBackFunc(cb))
+	return result, err
+}
+
+// SetInboundBandwidth calls PUT /api/inbounds/bandwidth to set per-inbound aggregate bandwidth limits.
+// uploadBps/downloadBps: nil = no change, non-nil = set value (0 = unlimited).
+func SetInboundBandwidth(host, token, target, container, name string, uploadBps, downloadBps *int64) (string, error) {
+	ct := strings.TrimSpace(container)
+	if ct == "" {
+		return "", fmt.Errorf("container is required")
+	}
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return "", fmt.Errorf("name is required")
+	}
+	result := ""
+	cb := func(resp *http.Response) error {
+		d, err := readBody(resp)
+		if err != nil {
+			return err
+		}
+		result = string(d)
+		return nil
+	}
+	reqUrl := fmt.Sprintf("%s/api/inbounds/bandwidth", host)
+	body := map[string]interface{}{
+		"container": ct,
+		"name":      trimmedName,
+	}
+	if trimmedTarget := strings.TrimSpace(target); trimmedTarget != "" {
+		body["target"] = trimmedTarget
 	}
 	if uploadBps != nil {
 		body["upload_bps"] = *uploadBps

@@ -30,6 +30,7 @@ const fastAddInboundHelp = `POST /api/inbound/fast
 	outbound_tag: 绑定目标容器内已有的命名出站 (支持多个 chain inbound 复用同一 outbound); direct 时禁止填写, 与 chain_uri、chain_target 互斥
 	groups: 允许访问的用户分组数组 (必须与 user.group 匹配；非空时覆盖节点 groups，空数组表示继承节点 group 限制，集群模式下空节点 groups 为 Fail-Closed)
 	remark: 可选备注 (chain 入口留空时默认取 chain_uri 的 fragment 或出口节点-入站名)
+	upload_bps, download_bps: 可选单入站聚合带宽上限 (bytes/sec, 0 = 不限制)
 	reality_target, reality_server_names, reality_short_ids: Reality 参数
 	flow: VLESS flow, 一般为 "xtls-rprx-vision" (配合 reality 使用)
 	convenience fields: ws_path, grpc_service_name, http_path, http_host(逗号分隔), httpupgrade_path, xhttp_path, xhttp_mode, alpn, flow, sniffing_enabled
@@ -123,6 +124,8 @@ type FastAddInboundReq struct {
 	OutboundTag string           `json:"outbound_tag,omitempty" jsonschema:"Existing named outbound tag in the target container to bind to a 'chain' inbound (mutually exclusive with chain_uri and chain_target; forbidden when 'direct')"`
 	Groups      []string         `json:"groups,omitempty" jsonschema:"Allowed user groups matching user.group (non-empty overrides node.groups; empty inherits node.groups, failing closed when node.groups is empty in cluster mode)"`
 	Remark      string           `json:"remark,omitempty" jsonschema:"Optional human-readable remark (chain inbounds default to the URI fragment if omitted)"`
+	UploadBps   int64            `json:"upload_bps,omitempty" jsonschema:"Optional per-inbound aggregate upload bandwidth limit in bytes/sec (0 = unlimited)"`
+	DownloadBps int64            `json:"download_bps,omitempty" jsonschema:"Optional per-inbound aggregate download bandwidth limit in bytes/sec (0 = unlimited)"`
 }
 
 type FastAddInboundHandler struct{ HttpHandlerImp }
@@ -274,6 +277,12 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 			inboundGroups, err := contracts.NormalizeGroups(req.Groups)
 			if err != nil {
 				return nil, NewEndpointErr(400, fmt.Sprintf("invalid groups: %v", err))
+			}
+			if req.UploadBps < 0 {
+				return nil, NewEndpointErr(400, "upload_bps must be >= 0")
+			}
+			if req.DownloadBps < 0 {
+				return nil, NewEndpointErr(400, "download_bps must be >= 0")
 			}
 
 			req.Target = resolveTarget(req.Target, s.Name)
@@ -468,6 +477,8 @@ func (s *HttpServer) fastAddInboundEndpoint() Endpoint[FastAddInboundReq, map[st
 				OutboundTag:        outboundTag,
 				Groups:             inboundGroups,
 				Remark:             strings.TrimSpace(req.Remark),
+				UploadBps:          req.UploadBps,
+				DownloadBps:        req.DownloadBps,
 			}, s.GetClusterToken())
 			if len(failedList) != 0 {
 				errMsg := client.SanitizeChainURIError(joinFailedList(failedList), chainURI)
@@ -605,6 +616,8 @@ func (s *HttpServer) executeFastAddWithChainTarget(
 				Groups:             inboundGroups,
 				Remark:             strings.TrimSpace(req.Remark),
 				ChainRef:           chainRefProto,
+				UploadBps:          req.UploadBps,
+				DownloadBps:        req.DownloadBps,
 			},
 			s.GetClusterToken(),
 		)

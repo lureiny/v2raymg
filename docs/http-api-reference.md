@@ -1,6 +1,6 @@
 # v2raymg HTTP API Reference
 
-> 更新时间: 2026-12-21 (v12 - Stage 3 服务端路由规则：Migration v24 `routing_rules`、结构化匹配器、SSRF 防护 `remote_url` 仅存 URL + 本地缓存回退 + 24h 哈希差量自动刷新、手动刷新接口、出站删除引用保护 `409 Conflict`)
+> 更新时间: 2026-12-24 (v13 - 三层聚合带宽限速：user -> inbound -> node，Migration v25 `bandwidth_limits`、新增 `/api/node/:name/bandwidth` 与 `/api/inbounds/bandwidth`、扩展 `fast_add_inbound`/`inbounds`/`inbound`/`status`)
 > 基于 `pkg/http/init.go`、`pkg/http/metric_handler.go`、`pkg/http/mcp.go` 及全部 Handler 源码生成
 
 ## 技术栈
@@ -79,11 +79,12 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | POST | `/api/rotateInboundPort` | User | 指定 inbound 端口轮换 |
 | POST | `/api/rotateAllPorts` | User | 全部端口轮换 |
 | **Inbound 管理** |
-| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，含 `outbound_tag`、`chain_ref`，支持按 `container`/`src_tag` 过滤） |
+| GET | `/api/inbound` | Admin | 获取 inbound 详细配置（跨容器统一 `Detail` 格式，含 `outbound_tag`、`chain_ref`、`upload_bps`/`download_bps`，支持按 `container`/`src_tag` 过滤） |
 | POST | `/api/inbound` | Admin | 添加 inbound（raw JSON） |
-| POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 `direct` / `chain` / 集群内 `chain_target` / 绑定已有 `outbound_tag` 与 inbound `groups`，链式创建返回 `outbound_tag`） |
-| GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、`groups`、`outbound_tag`、`chain_ref` 与脱敏链式摘要） |
+| POST | `/api/inbound/fast` | Admin | 快速添加 inbound（支持 `direct` / `chain` / 集群内 `chain_target` / 绑定已有 `outbound_tag`、inbound `groups` 与可选 `upload_bps`/`download_bps`，链式创建返回 `outbound_tag`） |
+| GET | `/api/inbounds` | Admin | 列出所有 inbound（跨容器，含类型、`groups`、`outbound_tag`、`chain_ref`、`upload_bps`/`download_bps` 与脱敏链式摘要） |
 | PUT | `/api/inbounds/groups` | Admin | 动态更新 inbound 允许的用户组（`groups`），免重启生效 |
+| PUT | `/api/inbounds/bandwidth` | Admin | 动态设置或移除单 inbound 聚合带宽限速（`upload_bps`/`download_bps`） |
 | DELETE | `/api/inbounds` | Admin | 删除 inbound（按容器+名称；支持 `force`、`delete_outbound`、`409 Conflict` 引用保护；默认保留绑定 outbound 及 relay） |
 | **Outbound 管理** |
 | GET | `/api/outbounds` | Admin | 列出所有 outbound（脱敏摘要，不含原始 `uri`，含 `managed_by`） |
@@ -105,10 +106,12 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | GET | `/api/node` | Admin | 获取集群所有节点 |
 | GET | `/api/containers` | Admin | 获取节点 container 列表、运行状态及 `supports_chain` 能力（支持 `include_disabled`） |
 | PUT | `/api/containers/:type` | Admin | 动态启用/禁用指定 container（持久化至 SQLite `container_states`） |
-| GET | `/api/status` | User | 获取节点状态指标 |
+| GET | `/api/status` | User | 获取节点状态指标（含 `bandwidth_upload_bps`/`bandwidth_download_bps`） |
 | PUT | `/api/pingCheck` | Admin | 启用/禁用 ping 检测 |
 | GET | `/api/node/:name/groups` | Admin | 获取节点分组（需启用集群同步） |
 | PUT | `/api/node/:name/groups` | Admin | 设置节点分组（需启用集群同步） |
+| GET | `/api/node/:name/bandwidth` | Admin | 获取单节点聚合带宽限速（单机与集群均注册；不支持 `"all"`） |
+| PUT | `/api/node/:name/bandwidth` | Admin | 设置或移除节点聚合带宽限速（支持 `"all"`；单机与集群均注册） |
 | **订阅** |
 | GET | `/sub` | Public | 获取代理订阅 |
 | POST | `/api/sub/once` | User (仅 JWT / 单节点本地) | 为当前用户创建一次性订阅令牌（`ott_...`） |
@@ -606,6 +609,8 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `groups` | []string | 允许使用该 inbound 的用户组（为空时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（为空时省略） |
 | `outbound_tag` | string | 仅绑定统一 outbound 池的 `chain` 入站返回；指向目标容器内 `outbounds` 表的出站 tag（`chain_protocol`/`chain_target`/`chain_ref` 由该出站实时丰富） |
+| `upload_bps` | int64 | 可选；该 inbound 聚合上行带宽限速（字节/秒；未设置/为 `0` 时省略） |
+| `download_bps` | int64 | 可选；该 inbound 聚合下行带宽限速（字节/秒；未设置/为 `0` 时省略） |
 | `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（统一从绑定 outbound 解析） |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址（统一从绑定 outbound 解析） |
 | `chain_ref` | object | 仅关联集群内 relay 的链式入站返回（所有权已迁移至对应 outbound）：`exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
@@ -701,6 +706,8 @@ X-Token 持有者自动被视为 admin 角色，但 **没有用户上下文**（
 | `outbound_tag` | string | 条件必填 | 目标容器内已存在的命名出站 tag（允许多个 `chain` 入站共享复用同一 outbound，包括独立出站与迁移后的托管出站）；与 `chain_uri`、`chain_target` 三选一且互斥，`"direct"` 时禁止传入；需匹配 `ValidateOutboundTag`，不存在返回 `404` |
 | `groups` | []string | 否 | 允许访问的用户分组数组（需匹配 `^[a-zA-Z0-9._-]{1,64}$`）。非空时覆盖 `node.groups`（仅要求 `user.group` 在该列表内即可访问）；为空（`[]`）时继承 `node.groups`（集群模式下空 `node.groups` 为 Fail-Closed） |
 | `remark` | string | 否 | 可选展示备注；`chain` 入站省略时自动取 `chain_uri` 的 `#fragment`（使用 `outbound_tag` 时取目标出站的 `remark`/URI fragment；使用 `chain_target` 时默认为 `<exit_node>-<exit_inbound>`），仍为空时回退为 `tag` |
+| `upload_bps` | int64 | 否 | 可选单 inbound 聚合上行带宽限速（字节/秒，`0` = 不限制；负数返回 `400`） |
+| `download_bps` | int64 | 否 | 可选单 inbound 聚合下行带宽限速（字节/秒，`0` = 不限制；负数返回 `400`） |
 
 **`chain_target` 子字段说明（集群内节点联动下游）:**
 
@@ -1108,6 +1115,8 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `groups` | []string | 允许访问的用户组（为空或未设置时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（非空时返回） |
 | `outbound_tag` | string | 仅绑定统一 outbound 池的 `chain` 入站返回 |
+| `upload_bps` | int64 | 该 inbound 聚合上行带宽限速（字节/秒；`0` 表示不限制） |
+| `download_bps` | int64 | 该 inbound 聚合下行带宽限速（字节/秒；`0` 表示不限制） |
 | `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`snell`、`socks5`，从绑定 outbound 实时解析） |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址（从绑定 outbound 实时解析） |
 | `chain_ref` | object | 仅关联集群内 relay 的链式入站返回（从绑定 outbound 实时解析），包含 `exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
@@ -1146,6 +1155,42 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 - `400` `"container is required"` / `"name is required"` / `"invalid groups: ..."`
 - `500` 节点执行失败（如目标容器不存在、指定 inbound tag 不存在或不支持分组更新）
 - `502` `"no available node"`
+
+---
+
+#### PUT /api/inbounds/bandwidth - 设置 Inbound 聚合带宽限速
+
+动态设置或移除指定 inbound（含绑定到该出口 inbound 的 `ChainRelay` 流量）的聚合上下行带宽上限，持久化于 SQLite `bandwidth_limits`（Migration v25），无需重启代理容器。单机与集群模式下均无条件注册。
+
+**Request:**
+```json
+{
+  "target": "node1",
+  "container": "mihomo",
+  "name": "chain-home-sh",
+  "upload_bps": 10485760,
+  "download_bps": 0
+}
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+|------|------|------|------|
+| `target` | string | 否 | 目标节点名、`node_id` 或 `"all"`（省略时默认本节点） |
+| `container` | string | **是** | 所属容器（经 `NormalizeContainerType` 归一化） |
+| `name` | string | **是** | inbound tag/名称 |
+| `upload_bps` | *int64 | 否 | 上行限速（字节/秒）。`upload_bps` 与 `download_bps` 至少提供其一；省略保持不变，`0` 移除限速（映射为 proto `-1`），`>0` 设定限速，负数返回 `400` |
+| `download_bps` | *int64 | 否 | 下行限速（字节/秒），语义同 `upload_bps` |
+
+**Response (200):**
+```json
+{"code": 0, "msg": "ok"}
+```
+
+**Error:**
+- `400` `"container is required"` / `"name is required"` / `"at least one of upload_bps or download_bps required"` / `"upload_bps must be >= 0"` / `"download_bps must be >= 0"`
+- `500` 节点执行失败
+- `502` `"no available node"`
+> **CLI 对应命令**：`SetInboundBandwidth -target <node|all> -container <type> -name <tag> -upload_bps <-1|0|N> -download_bps <-1|0|N>`。
 
 ---
 
@@ -1781,7 +1826,9 @@ Path `:tag` 覆盖 body 中的 `tag`；请求字段、默认值、返回结构�
       "tcp_connections": 1500,
       "net_rx_speed": 10485760.0,
       "net_tx_speed": 20971520.0,
-      "version": "v1.0.0"
+      "version": "v1.0.0",
+      "bandwidth_upload_bps": 50000000,
+      "bandwidth_download_bps": 100000000
     }
   ],
   "failed": {
@@ -1844,6 +1891,57 @@ Path `:tag` 覆盖 body 中的 `tag`；请求字段、默认值、返回结构�
 ```json
 {"code": 0, "msg": "ok"}
 ```
+
+---
+
+#### GET /api/node/:name/bandwidth - 获取节点聚合带宽限速
+
+> 单机与集群模式均无条件注册。为避免与 `/api/node/:name/groups` 的 Gin radix 树冲突，路径必须包含 `:name`。
+
+**Path:** `:name` - 目标节点名或 `node_id`（**不支持 `"all"`**；查询全部节点请使用 `GET /api/status?target=all`）
+
+**Response (200):**
+```json
+{
+  "upload_bps": 50000000,
+  "download_bps": 100000000
+}
+```
+> `0` 表示不限制。
+
+**Error:**
+- `400` `:name` 为空、为 `"all"`，或重名节点匹配多个条目（需改传 `node_id`）
+- `500` 节点 RPC 调用失败
+- `502` `"no available node"`
+> **CLI 对应命令**：`GetNodeBandwidth -name <node|node_id>`。
+
+---
+
+#### PUT /api/node/:name/bandwidth - 设置节点聚合带宽限速
+
+> 单机与集群模式均无条件注册。节点级限速同时约束普通用户与 `ChainRelay` 经 forward 层转发的聚合流量。
+
+**Path:** `:name` - 目标节点名、`node_id` 或 `"all"`
+
+**Request:**
+```json
+{
+  "upload_bps": 50000000,
+  "download_bps": 0
+}
+```
+- `upload_bps` 与 `download_bps` 至少提供其一；省略保持不变，`0` 移除限速（映射为 proto `-1`），`>0` 设定限速，负数返回 `400`。
+
+**Response (200):**
+```json
+{"code": 0, "msg": "ok"}
+```
+
+**Error:**
+- `400` `:name` 为空、两字段均省略，或任一字段 `< 0`
+- `500` 节点 RPC 调用失败
+- `502` `"no available node"`
+> **CLI 对应命令**：`SetNodeBandwidth -name <node|node_id|all> -upload_bps <-1|0|N> -download_bps <-1|0|N>`。
 
 ---
 
@@ -2123,7 +2221,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 
 - **启用开关**：配置项 `end_node.mcp.enabled`（默认 `false`，关闭时 `/mcp` 返回 `404`）；`end_node.mcp.read_only`（默认 `true`，仅暴露只读工具；设 `false` 后开放写工具，高危写工具标记 `DestructiveHint: true`）。
 - **请求方法**：`POST /mcp` 处理 JSON-RPC 2.0（`initialize`、`tools/list`、`tools/call`）；无状态模式下 `GET /mcp` 返回 `405`，`DELETE /mcp` 返回 `204`。
-- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 36 个工具 / 只读 10 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
+- **鉴权与隔离**：复用 `AuthMiddleware`（`X-Token` 或 `Authorization: Bearer <jwt>`），按角色物理隔离 `adminServer`（全开 44 个工具 / 只读 12 个）与 `userServer`（全开 7 个工具 / 只读 3 个）。
 - **凭证脱敏**：MCP 响应对 `auth_token` 统一替换为 `"[REDACTED]"`，`get_inbound` 通过 `MCPSanitize`（`inbound.SanitizeDetailJSONForMCP`）自动将 `native`/`extensions` 中的 `password`/`passwd`/`psk`/`privateKey`/`private_key`/`reality_private_key`/`mldsa65Seed`/`reality_mldsa65_seed`/`secretKey`/`echServerKeys`/`obfs_password`/`obfs-password`/`traffic_stats_secret`/`auth_token`/`chain_uri`/`chain_outbound_uri`/`uuid`/`clients[].id`/`users`/`certificates[].key`/`quicSettings.key`/`kcpSettings.seed`/`extensions.seed`/`settings.accounts[].pass` 等凭据脱敏为 `"[REDACTED]"`（HTTP Admin `GET /api/inbound` 保持原样，且两者均不暴露原始 `chain_uri` 或 hysteria `traffic_stats_secret`）；`list_inbounds` 对 `chain` 入站仅返回 `chain_protocol` 与 `chain_target`；`list_outbounds` / `add_outbound` / `update_outbound` 仅返回脱敏摘要（绝不含原始 `uri`）。使用 `chain_target` 时，`fast_add_inbound` / `list_inbounds` / `get_inbound` / `add_outbound` / `update_outbound` / `list_outbounds` 均保留非敏感拓扑字段 `chain_ref`，且 `outbound_uri` 与 relay `auth_token` 绝不进入 MCP 响应或错误文本。详见 [mcp-guide.md](mcp-guide.md)。
 
 ---
@@ -2185,7 +2283,7 @@ Subscription-Userinfo: upload=1.53 GB; expire=2026-09-15 14:32:22
 | 服务端路由规则管理 | `pkg/http/routing_handler.go`, `pkg/proxy/core/routing/` |
 | 链式 URI 解析与准入 | `pkg/proxy/core/chain/`, `pkg/proxy/chainrelay/` |
 | 证书 | `pkg/http/cert_handler.go`, `pkg/http/get_certs_handler.go`, `pkg/http/tranfer_cert_handler.go`, `pkg/http/delete_cert_handler.go` |
-| 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go` |
+| 节点 | `pkg/http/node_handler.go`, `pkg/http/node_groups_handler.go`, `pkg/http/node_containers_handler.go`, `pkg/http/bandwidth_handler.go` |
 | 状态/开关/指标/升级 | `pkg/http/status_handler.go`, `pkg/http/check_server_handler.go`, `pkg/http/metric_handler.go`, `pkg/http/update_handler.go` |
 | 订阅与 Hysteria2 认证 | `pkg/http/sub_handler.go`, `pkg/http/sub_userinfo_format.go`, `pkg/http/one_time_sub_handler.go`, `pkg/http/auth_hysteria.go` |
 | 帮助 | `pkg/http/help_handler.go` |

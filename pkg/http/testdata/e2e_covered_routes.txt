@@ -54,6 +54,7 @@ POST /api/inbound
 GET /api/inbounds
 DELETE /api/inbounds
 PUT /api/inbounds/groups
+PUT /api/inbounds/bandwidth
 POST /api/inbound/fast
 
 # --- admin scope: outbounds ---
@@ -84,6 +85,8 @@ PUT /api/pingCheck
 POST /api/update
 GET /api/node/:name/groups
 PUT /api/node/:name/groups
+GET /api/node/:name/bandwidth
+PUT /api/node/:name/bandwidth
 
 # --- embedded MCP server (Streamable HTTP, X-Token or JWT) ---
 POST /mcp

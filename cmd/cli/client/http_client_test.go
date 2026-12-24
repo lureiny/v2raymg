@@ -1207,3 +1207,136 @@ func TestRoutingRulesHTTPClient(t *testing.T) {
 		t.Fatalf("expected HTTP 409 error, got %v", err)
 	}
 }
+
+// --- GetNodeBandwidth / SetNodeBandwidth / SetInboundBandwidth / FastAddInbound bandwidth tests ---
+
+func TestBandwidthHTTPClient(t *testing.T) {
+	var hits int
+	var capturedMethod, capturedEscapedPath string
+	var capturedXToken, capturedAuth string
+	var capturedBody map[string]any
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		capturedMethod = r.Method
+		capturedEscapedPath = r.URL.EscapedPath()
+		capturedXToken = r.Header.Get("X-Token")
+		capturedAuth = r.Header.Get("Authorization")
+		capturedBody = nil
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&capturedBody)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","upload_bps":1024,"download_bps":2048}`))
+	}))
+	defer srv.Close()
+
+	// Validation rejects empty inputs before making HTTP calls.
+	if _, err := GetNodeBandwidth(srv.URL, "tok", "  "); err == nil {
+		t.Fatal("expected error for blank node name on GetNodeBandwidth")
+	}
+	up := int64(5000)
+	if _, err := SetNodeBandwidth(srv.URL, "tok", "  ", &up, nil); err == nil {
+		t.Fatal("expected error for blank node name on SetNodeBandwidth")
+	}
+	if _, err := SetInboundBandwidth(srv.URL, "tok", "node-a", " ", "in-1", &up, nil); err == nil {
+		t.Fatal("expected error for blank container on SetInboundBandwidth")
+	}
+	if _, err := SetInboundBandwidth(srv.URL, "tok", "node-a", "xray", " ", &up, nil); err == nil {
+		t.Fatal("expected error for blank name on SetInboundBandwidth")
+	}
+	if hits != 0 {
+		t.Fatalf("expected 0 HTTP hits on validation errors, got %d", hits)
+	}
+
+	// GetNodeBandwidth path-escapes node name/id and sends GET.
+	res, err := GetNodeBandwidth(srv.URL, "admin-tok", "node a/1")
+	if err != nil {
+		t.Fatalf("GetNodeBandwidth failed: %v", err)
+	}
+	if !strings.Contains(res, `"upload_bps":1024`) {
+		t.Fatalf("unexpected GetNodeBandwidth response: %s", res)
+	}
+	if capturedMethod != http.MethodGet || capturedEscapedPath != "/api/node/node%20a%2F1/bandwidth" {
+		t.Fatalf("unexpected GetNodeBandwidth route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if capturedXToken != "admin-tok" || capturedAuth != "" {
+		t.Fatalf("unexpected headers: X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+
+	// SetNodeBandwidth omits nil fields and sends explicit 0.
+	zero := int64(0)
+	if _, err := SetNodeBandwidth(srv.URL, "Bearer jwt-tok", "all", &zero, nil); err != nil {
+		t.Fatalf("SetNodeBandwidth failed: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedEscapedPath != "/api/node/all/bandwidth" {
+		t.Fatalf("unexpected SetNodeBandwidth route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if capturedAuth != "Bearer jwt-tok" || capturedXToken != "" {
+		t.Fatalf("unexpected headers: X-Token=%q Authorization=%q", capturedXToken, capturedAuth)
+	}
+	if capturedBody["upload_bps"] != float64(0) {
+		t.Fatalf("expected upload_bps=0, got %+v", capturedBody)
+	}
+	if _, exists := capturedBody["download_bps"]; exists {
+		t.Fatalf("expected nil download_bps omitted, got %+v", capturedBody)
+	}
+
+	// SetInboundBandwidth omits empty target and nil pointers, sends populated fields.
+	if _, err := SetInboundBandwidth(srv.URL, "tok", " ", " mihomo ", " hy2-in ", nil, &up); err != nil {
+		t.Fatalf("SetInboundBandwidth without target failed: %v", err)
+	}
+	if capturedMethod != http.MethodPut || capturedEscapedPath != "/api/inbounds/bandwidth" {
+		t.Fatalf("unexpected SetInboundBandwidth route: %s %s", capturedMethod, capturedEscapedPath)
+	}
+	if !reflect.DeepEqual(capturedBody, map[string]any{
+		"container":    "mihomo",
+		"name":         "hy2-in",
+		"download_bps": float64(5000),
+	}) {
+		t.Fatalf("unexpected SetInboundBandwidth body: %+v", capturedBody)
+	}
+
+	if _, err := SetInboundBandwidth(srv.URL, "tok", " node-b ", "xray", "vless-1", &up, &zero); err != nil {
+		t.Fatalf("SetInboundBandwidth with target failed: %v", err)
+	}
+	if !reflect.DeepEqual(capturedBody, map[string]any{
+		"target":       "node-b",
+		"container":    "xray",
+		"name":         "vless-1",
+		"upload_bps":   float64(5000),
+		"download_bps": float64(0),
+	}) {
+		t.Fatalf("unexpected SetInboundBandwidth with target body: %+v", capturedBody)
+	}
+
+	// FastAddInbound omits zero bandwidth fields and sends non-zero values.
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{Protocol: "vless"}); err != nil {
+		t.Fatalf("FastAddInbound zero bw: %v", err)
+	}
+	for _, k := range []string{"upload_bps", "download_bps"} {
+		if _, exists := capturedBody[k]; exists {
+			t.Fatalf("expected zero %q omitted in FastAddInbound, got %+v", k, capturedBody)
+		}
+	}
+	if _, err := FastAddInbound(srv.URL, "tok", &FastAddInboundRequest{
+		Protocol:    "vless",
+		UploadBps:   12345,
+		DownloadBps: 67890,
+	}); err != nil {
+		t.Fatalf("FastAddInbound non-zero bw: %v", err)
+	}
+	if capturedBody["upload_bps"] != float64(12345) || capturedBody["download_bps"] != float64(67890) {
+		t.Fatalf("unexpected FastAddInbound bandwidth body: %+v", capturedBody)
+	}
+
+	// Non-2xx propagates error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"code":400,"msg":"target 'all' is not supported"}`))
+	}))
+	defer errSrv.Close()
+	if _, err := GetNodeBandwidth(errSrv.URL, "tok", "all"); err == nil || !strings.Contains(err.Error(), "HTTP 400") {
+		t.Fatalf("expected HTTP 400 error, got %v", err)
+	}
+}

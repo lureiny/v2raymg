@@ -787,7 +787,7 @@ func TestMCP_FullWiredHttpServerInit(t *testing.T) {
 
 	ctx := context.Background()
 
-	t.Run("clusterEnabled=true MCPReadOnly=true admin sees exact 11 read-only tools and normal user sees 3", func(t *testing.T) {
+	t.Run("clusterEnabled=true MCPReadOnly=true admin sees exact 12 read-only tools and normal user sees 3", func(t *testing.T) {
 		s, ts := newWiredServer(t, true, true, true)
 
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
@@ -798,6 +798,7 @@ func TestMCP_FullWiredHttpServerInit(t *testing.T) {
 
 		wantAdmin := []string{
 			"get_inbound",
+			"get_node_bandwidth",
 			"get_node_groups",
 			"get_node_status",
 			"get_profile",
@@ -842,7 +843,7 @@ func TestMCP_FullWiredHttpServerInit(t *testing.T) {
 		}
 	})
 
-	t.Run("clusterEnabled=false admin sees 10 tools without get_node_groups", func(t *testing.T) {
+	t.Run("clusterEnabled=false admin sees 11 tools without get_node_groups", func(t *testing.T) {
 		s, ts := newWiredServer(t, false, true, true)
 
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
@@ -853,6 +854,7 @@ func TestMCP_FullWiredHttpServerInit(t *testing.T) {
 
 		want := []string{
 			"get_inbound",
+			"get_node_bandwidth",
 			"get_node_status",
 			"get_profile",
 			"list_certs",
@@ -925,7 +927,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 
 	ctx := context.Background()
 
-	t.Run("MCPReadOnly=true clusterEnabled=true exposes only 11 admin and 3 user read-only tools", func(t *testing.T) {
+	t.Run("MCPReadOnly=true clusterEnabled=true exposes only 12 admin and 3 user read-only tools", func(t *testing.T) {
 		s, ts := newWiredServer(t, true, true)
 
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
@@ -936,6 +938,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 
 		wantAdmin := []string{
 			"get_inbound",
+			"get_node_bandwidth",
 			"get_node_groups",
 			"get_node_status",
 			"get_profile",
@@ -974,7 +977,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 		}
 	})
 
-	t.Run("MCPReadOnly=false clusterEnabled=true exposes exact 41 admin tools and 7 user tools with annotations", func(t *testing.T) {
+	t.Run("MCPReadOnly=false clusterEnabled=true exposes exact 44 admin tools and 7 user tools with annotations", func(t *testing.T) {
 		s, ts := newWiredServer(t, true, false)
 
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
@@ -997,6 +1000,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 			"delete_user",
 			"fast_add_inbound",
 			"get_inbound",
+			"get_node_bandwidth",
 			"get_node_groups",
 			"get_node_status",
 			"get_profile",
@@ -1014,7 +1018,9 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 			"rotate_all_ports",
 			"rotate_inbound_port",
 			"set_container_enabled",
+			"set_inbound_bandwidth",
 			"set_inbound_groups",
+			"set_node_bandwidth",
 			"set_node_groups",
 			"set_ping_check",
 			"set_user_bandwidth",
@@ -1027,7 +1033,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 			"update_user",
 		}
 		gotAdmin := toolNames(adminRes.Tools)
-		if len(gotAdmin) != 41 || strings.Join(gotAdmin, ",") != strings.Join(wantAdmin, ",") {
+		if len(gotAdmin) != 44 || strings.Join(gotAdmin, ",") != strings.Join(wantAdmin, ",") {
 			t.Fatalf("admin tools mismatch: got %d %v, want %d %v", len(gotAdmin), gotAdmin, len(wantAdmin), wantAdmin)
 		}
 
@@ -1052,8 +1058,8 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 				destructiveTools = append(destructiveTools, tl.Name)
 			}
 		}
-		if readOnlyCount != 11 || writeCount != 30 {
-			t.Errorf("ReadOnlyHint counts mismatch: got readOnly=%d write=%d, want readOnly=11 write=30", readOnlyCount, writeCount)
+		if readOnlyCount != 12 || writeCount != 32 {
+			t.Errorf("ReadOnlyHint counts mismatch: got readOnly=%d write=%d, want readOnly=12 write=32", readOnlyCount, writeCount)
 		}
 
 		sort.Strings(destructiveTools)
@@ -1097,7 +1103,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 		}
 	})
 
-	t.Run("MCPReadOnly=false clusterEnabled=false exposes 39 admin tools without node_groups tools", func(t *testing.T) {
+	t.Run("MCPReadOnly=false clusterEnabled=false exposes 42 admin tools without node_groups tools", func(t *testing.T) {
 		s, ts := newWiredServer(t, false, false)
 
 		adminSess := connectMCPClient(t, ts.URL, map[string]string{"X-Token": s.token})
@@ -1120,6 +1126,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 			"delete_user",
 			"fast_add_inbound",
 			"get_inbound",
+			"get_node_bandwidth",
 			"get_node_status",
 			"get_profile",
 			"list_certs",
@@ -1136,7 +1143,9 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 			"rotate_all_ports",
 			"rotate_inbound_port",
 			"set_container_enabled",
+			"set_inbound_bandwidth",
 			"set_inbound_groups",
+			"set_node_bandwidth",
 			"set_ping_check",
 			"set_user_bandwidth",
 			"set_user_client_limit",
@@ -1148,7 +1157,7 @@ func TestMCP_FullWired_ReadWriteMode(t *testing.T) {
 			"update_user",
 		}
 		gotAdmin := toolNames(adminRes.Tools)
-		if len(gotAdmin) != 39 || strings.Join(gotAdmin, ",") != strings.Join(wantAdmin, ",") {
+		if len(gotAdmin) != 42 || strings.Join(gotAdmin, ",") != strings.Join(wantAdmin, ",") {
 			t.Fatalf("clusterEnabled=false admin tools mismatch: got %d %v, want %d %v", len(gotAdmin), gotAdmin, len(wantAdmin), wantAdmin)
 		}
 	})
