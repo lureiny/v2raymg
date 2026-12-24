@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lureiny/v2raymg/pkg/log"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	errs "github.com/lureiny/v2raymg/pkg/proxy/errors"
 )
 
@@ -60,6 +61,8 @@ func NewForwardManager(opts ...ForwardManagerOption) (*DefaultForwardManager, er
 		traffic:                NewTrafficRegistry(),
 		rules:                  make(map[string]*managedRule),
 		userBandwidth:          make(map[string]*userBandwidthLimiter),
+		inboundBandwidth:       make(map[string]*userBandwidthLimiter),
+		nodeBandwidth:          newUserBandwidthLimiter(0, 0, false, false),
 		userClientLimiters:     make(map[string]ClientLimiter),
 		userClientLimitConfigs: make(map[string]ClientLimitConfig),
 		defaultListenStack:     ListenStackDual,
@@ -101,6 +104,8 @@ type DefaultForwardManager struct {
 	rules                  map[string]*managedRule // key = ruleKey
 	closed                 bool
 	userBandwidth          map[string]*userBandwidthLimiter // key = username
+	inboundBandwidth       map[string]*userBandwidthLimiter // key = InboundBandwidthKey
+	nodeBandwidth          *userBandwidthLimiter            // always non-nil via constructors
 	userClientLimiters     map[string]ClientLimiter         // key = username, active limiter instances
 	userClientLimitConfigs map[string]ClientLimitConfig     // key = username, stored config (may have no active limiter)
 	// defaultListenStack is the fallback IP stack for wildcard listeners when a
@@ -137,6 +142,8 @@ func NewDefaultForwardManager(allocCfg PortAllocatorConfig) (*DefaultForwardMana
 		traffic:                NewTrafficRegistry(),
 		rules:                  make(map[string]*managedRule),
 		userBandwidth:          make(map[string]*userBandwidthLimiter),
+		inboundBandwidth:       make(map[string]*userBandwidthLimiter),
+		nodeBandwidth:          newUserBandwidthLimiter(0, 0, false, false),
 		userClientLimiters:     make(map[string]ClientLimiter),
 		userClientLimitConfigs: make(map[string]ClientLimitConfig),
 		defaultListenStack:     listenStack,
@@ -225,8 +232,25 @@ func (m *DefaultForwardManager) AddRule(rule ForwardRule) (*ForwardRule, error) 
 	}
 	userLimiter := m.userBandwidth[rule.Username]
 	userBandwidthLim = userLimiter
-	limiterUp = userLimiter.UploadLimiter()
-	limiterDown = userLimiter.DownloadLimiter()
+
+	var inboundUp, inboundDown *TokenBucketLimiter
+	if inbKey := InboundBandwidthKey(rule.ContainerType, rule.InboundTag); inbKey != "" {
+		if m.inboundBandwidth == nil {
+			m.inboundBandwidth = make(map[string]*userBandwidthLimiter)
+		}
+		inbLim, ok := m.inboundBandwidth[inbKey]
+		if !ok || inbLim == nil {
+			inbLim = newUserBandwidthLimiter(0, 0, false, false)
+			m.inboundBandwidth[inbKey] = inbLim
+		}
+		inboundUp = inbLim.uploadLimiter
+		inboundDown = inbLim.downloadLimiter
+	}
+	if m.nodeBandwidth == nil {
+		m.nodeBandwidth = newUserBandwidthLimiter(0, 0, false, false)
+	}
+	limiterUp = NewCompositeLimiter(userLimiter.uploadLimiter, inboundUp, m.nodeBandwidth.uploadLimiter)
+	limiterDown = NewCompositeLimiter(userLimiter.downloadLimiter, inboundDown, m.nodeBandwidth.downloadLimiter)
 
 	// Determine effective client limit config with priority: rule > stored config > default
 	var effectiveMaxClients int
@@ -829,6 +853,140 @@ func (m *DefaultForwardManager) GetUserBandwidthLimit(username string, kind Band
 	return lim.DownloadRate(), true
 }
 
+func updateBandwidthLimiter(lim *userBandwidthLimiter, kind BandwidthLimitKind, bytesPerSec int64) {
+	if bytesPerSec == 0 {
+		if kind == BandwidthUpload {
+			lim.UpdateRates(0, lim.DownloadRate(), false, lim.IsDownloadSet())
+		} else {
+			lim.UpdateRates(lim.UploadRate(), 0, lim.IsUploadSet(), false)
+		}
+		return
+	}
+	if kind == BandwidthUpload {
+		lim.UpdateRates(bytesPerSec, lim.DownloadRate(), true, lim.IsDownloadSet())
+	} else {
+		lim.UpdateRates(lim.UploadRate(), bytesPerSec, lim.IsUploadSet(), true)
+	}
+}
+
+func readBandwidthLimiter(lim *userBandwidthLimiter, kind BandwidthLimitKind) (int64, bool) {
+	if lim == nil {
+		return 0, false
+	}
+	if kind == BandwidthUpload {
+		if !lim.IsUploadSet() {
+			return 0, false
+		}
+		return lim.UploadRate(), true
+	}
+	if !lim.IsDownloadSet() {
+		return 0, false
+	}
+	return lim.DownloadRate(), true
+}
+
+// SetNodeBandwidthLimit implements ScopeBandwidthController.
+func (m *DefaultForwardManager) SetNodeBandwidthLimit(kind BandwidthLimitKind, bytesPerSec int64) error {
+	if err := ValidateBandwidthLimitKind(kind); err != nil {
+		return err
+	}
+	if bytesPerSec < 0 {
+		return fmt.Errorf("forward_manager: bandwidth limit must not be negative")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.nodeBandwidth == nil {
+		if bytesPerSec == 0 {
+			return nil
+		}
+		m.nodeBandwidth = newUserBandwidthLimiter(0, 0, false, false)
+	}
+	updateBandwidthLimiter(m.nodeBandwidth, kind, bytesPerSec)
+	return nil
+}
+
+// GetNodeBandwidthLimit implements ScopeBandwidthController.
+func (m *DefaultForwardManager) GetNodeBandwidthLimit(kind BandwidthLimitKind) (int64, bool) {
+	if err := ValidateBandwidthLimitKind(kind); err != nil {
+		return 0, false
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	return readBandwidthLimiter(m.nodeBandwidth, kind)
+}
+
+// SetInboundBandwidthLimit implements ScopeBandwidthController.
+func (m *DefaultForwardManager) SetInboundBandwidthLimit(containerType contracts.ContainerType, inboundTag string, kind BandwidthLimitKind, bytesPerSec int64) error {
+	key := InboundBandwidthKey(containerType, inboundTag)
+	if key == "" {
+		return fmt.Errorf("forward_manager: container_type and inbound_tag must not be empty")
+	}
+	if err := ValidateBandwidthLimitKind(kind); err != nil {
+		return err
+	}
+	if bytesPerSec < 0 {
+		return fmt.Errorf("forward_manager: bandwidth limit must not be negative")
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if bytesPerSec == 0 {
+		lim, exists := m.inboundBandwidth[key]
+		if !exists || lim == nil {
+			return nil
+		}
+		updateBandwidthLimiter(lim, kind, 0)
+		return nil
+	}
+
+	if m.inboundBandwidth == nil {
+		m.inboundBandwidth = make(map[string]*userBandwidthLimiter)
+	}
+	lim, exists := m.inboundBandwidth[key]
+	if !exists || lim == nil {
+		lim = newUserBandwidthLimiter(0, 0, false, false)
+		m.inboundBandwidth[key] = lim
+	}
+	updateBandwidthLimiter(lim, kind, bytesPerSec)
+	return nil
+}
+
+// GetInboundBandwidthLimit implements ScopeBandwidthController.
+func (m *DefaultForwardManager) GetInboundBandwidthLimit(containerType contracts.ContainerType, inboundTag string, kind BandwidthLimitKind) (int64, bool) {
+	key := InboundBandwidthKey(containerType, inboundTag)
+	if key == "" {
+		return 0, false
+	}
+	if err := ValidateBandwidthLimitKind(kind); err != nil {
+		return 0, false
+	}
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	return readBandwidthLimiter(m.inboundBandwidth[key], kind)
+}
+
+// DropInboundBandwidth implements ScopeBandwidthController.
+func (m *DefaultForwardManager) DropInboundBandwidth(containerType contracts.ContainerType, inboundTag string) bool {
+	key := InboundBandwidthKey(containerType, inboundTag)
+	if key == "" {
+		return false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	_, existed := m.inboundBandwidth[key]
+	delete(m.inboundBandwidth, key)
+	return existed
+}
+
 // SetUserClientLimitConfig sets the client limit config for a user and, if
 // the user already has a shared limiter attached to active rules, applies it
 // in-place. Passing MaxClients <= 0 puts that limiter into passthrough mode
@@ -1060,3 +1218,4 @@ func (m *DefaultForwardManager) Close() error {
 
 // Verify interface compliance at compile time.
 var _ ForwardManager = (*DefaultForwardManager)(nil)
+var _ ScopeBandwidthController = (*DefaultForwardManager)(nil)

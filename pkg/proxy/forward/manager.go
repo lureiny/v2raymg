@@ -1,5 +1,52 @@
 package forward
 
+import (
+	"strings"
+
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
+)
+
+// ScopeBandwidthController manages node-wide and per-inbound aggregate
+// bandwidth limits. It is kept separate from ForwardManager so existing
+// implementations and test mocks do not need to be expanded.
+type ScopeBandwidthController interface {
+	// SetNodeBandwidthLimit sets the aggregate node-wide bandwidth limit.
+	// kind specifies "upload" or "download". bytesPerSec == 0 clears the limit.
+	SetNodeBandwidthLimit(kind BandwidthLimitKind, bytesPerSec int64) error
+
+	// GetNodeBandwidthLimit returns the node-wide bandwidth limit for kind.
+	// Returns ok=false if not explicitly set.
+	GetNodeBandwidthLimit(kind BandwidthLimitKind) (bytesPerSec int64, ok bool)
+
+	// SetInboundBandwidthLimit sets the aggregate bandwidth limit for an inbound.
+	// containerType is normalized via contracts.NormalizeContainerType.
+	// bytesPerSec == 0 clears the limit.
+	SetInboundBandwidthLimit(containerType contracts.ContainerType, inboundTag string, kind BandwidthLimitKind, bytesPerSec int64) error
+
+	// GetInboundBandwidthLimit returns the aggregate bandwidth limit for an inbound.
+	// Returns ok=false if not explicitly set or if the inbound key is empty.
+	GetInboundBandwidthLimit(containerType contracts.ContainerType, inboundTag string, kind BandwidthLimitKind) (bytesPerSec int64, ok bool)
+
+	// DropInboundBandwidth removes the stored inbound bandwidth entry.
+	// Callers should remove the inbound's rules first; existing relays hold
+	// direct pointers to the limiter objects so dropping does not cause UAF.
+	// Returns true if an entry existed, false otherwise (including empty keys).
+	DropInboundBandwidth(containerType contracts.ContainerType, inboundTag string) bool
+}
+
+// InboundBandwidthKey builds the canonical map key for inbound-scoped
+// bandwidth limits by normalizing containerType (e.g. "sing-box" -> "singbox",
+// "hysteria2" -> "hysteria") and trimming inboundTag. Returns "" if either
+// side is empty.
+func InboundBandwidthKey(containerType contracts.ContainerType, inboundTag string) string {
+	ct := string(contracts.NormalizeContainerType(string(containerType)))
+	tag := strings.TrimSpace(inboundTag)
+	if ct == "" || tag == "" {
+		return ""
+	}
+	return ct + ":" + tag
+}
+
 // ForwardManager manages all TCP forwarding rules for the entire process.
 // It is intended to be a single shared instance to prevent port conflicts.
 //

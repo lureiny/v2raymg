@@ -340,8 +340,148 @@ func (NoopLimiter) LimitReader(r io.Reader) io.Reader    { return r }
 func (NoopLimiter) LimitWriter(w io.Writer) io.Writer    { return w }
 func (NoopLimiter) WaitN(_ context.Context, _ int) error { return nil }
 
+// CompositeLimiter enforces multiple TokenBucketLimiters together (e.g.
+// [user, inbound, node], ordered narrowest to widest) while avoiding phantom
+// quota drain on wider buckets when a narrower bucket clamps, a read/write is
+// short, or a UDP WaitN fails/times out.
+type CompositeLimiter struct {
+	limiters []*TokenBucketLimiter
+}
+
+// NewCompositeLimiter creates a CompositeLimiter from the given limiters,
+// filtering out nil entries. Callers should order limiters narrowest to widest
+// (e.g. user, inbound, node) so tighter scopes fail fast without touching wider
+// buckets.
+func NewCompositeLimiter(limiters ...*TokenBucketLimiter) *CompositeLimiter {
+	filtered := make([]*TokenBucketLimiter, 0, len(limiters))
+	for _, l := range limiters {
+		if l != nil {
+			filtered = append(filtered, l)
+		}
+	}
+	return &CompositeLimiter{limiters: filtered}
+}
+
+// allUnlimited returns true when every member limiter is currently unlimited.
+// Uses atomic bool loads only, bypassing all mutexes on the fast path.
+func (c *CompositeLimiter) allUnlimited() bool {
+	if c == nil {
+		return true
+	}
+	for _, lim := range c.limiters {
+		if !lim.IsUnlimited() {
+			return false
+		}
+	}
+	return true
+}
+
+// acquire requests up to n tokens across all limiters (narrowest to widest).
+// Whenever a later limiter grants fewer tokens than earlier ones, the surplus
+// is immediately refunded to all earlier limiters so every bucket is charged
+// the same final allowed count.
+func (c *CompositeLimiter) acquire(n int) int {
+	allowed := n
+	for i, lim := range c.limiters {
+		got := lim.waitForTokens(allowed)
+		if got < allowed {
+			diff := allowed - got
+			for j := 0; j < i; j++ {
+				c.limiters[j].refundTokens(diff)
+			}
+			allowed = got
+		}
+	}
+	return allowed
+}
+
+// refundAll returns k unused tokens to every limiter in the composite.
+func (c *CompositeLimiter) refundAll(k int) {
+	if k <= 0 {
+		return
+	}
+	for _, lim := range c.limiters {
+		lim.refundTokens(k)
+	}
+}
+
+// LimitReader returns a reader limited by all member limiters.
+// Always wraps so subsequent in-place SetRate updates apply immediately to
+// already-open streams.
+func (c *CompositeLimiter) LimitReader(r io.Reader) io.Reader {
+	return &compositeLimitedReader{r: r, limiter: c}
+}
+
+// LimitWriter returns a writer limited by all member limiters.
+// Always wraps for the same reason as LimitReader.
+func (c *CompositeLimiter) LimitWriter(w io.Writer) io.Writer {
+	return &compositeLimitedWriter{w: w, limiter: c}
+}
+
+type compositeLimitedReader struct {
+	r       io.Reader
+	limiter *CompositeLimiter
+}
+
+func (lr *compositeLimitedReader) Read(p []byte) (int, error) {
+	if len(p) == 0 || lr.limiter.allUnlimited() {
+		return lr.r.Read(p)
+	}
+	allowed := lr.limiter.acquire(len(p))
+	n, err := lr.r.Read(p[:allowed])
+	if n < allowed {
+		lr.limiter.refundAll(allowed - n)
+	}
+	return n, err
+}
+
+type compositeLimitedWriter struct {
+	w       io.Writer
+	limiter *CompositeLimiter
+}
+
+func (lw *compositeLimitedWriter) Write(p []byte) (int, error) {
+	if len(p) == 0 || lw.limiter.allUnlimited() {
+		return lw.w.Write(p)
+	}
+	totalWritten := 0
+	for totalWritten < len(p) {
+		remaining := p[totalWritten:]
+		allowed := lw.limiter.acquire(len(remaining))
+		n, err := lw.w.Write(remaining[:allowed])
+		if n < allowed {
+			lw.limiter.refundAll(allowed - n)
+		}
+		totalWritten += n
+		if err != nil {
+			return totalWritten, err
+		}
+	}
+	return totalWritten, nil
+}
+
+// WaitN acquires n tokens from all member limiters (narrowest to widest).
+// If any limiter fails or times out, all previously acquired tokens from
+// earlier limiters are refunded so dropped UDP packets never drain wider
+// buckets.
+func (c *CompositeLimiter) WaitN(ctx context.Context, n int) error {
+	if n <= 0 || c.allUnlimited() {
+		return nil
+	}
+	for i, lim := range c.limiters {
+		if err := lim.WaitN(ctx, n); err != nil {
+			for j := 0; j < i; j++ {
+				c.limiters[j].refundTokens(n)
+			}
+			return err
+		}
+	}
+	return nil
+}
+
 // Verify interface compliance at compile time.
 var _ Limiter = (*TokenBucketLimiter)(nil)
+var _ Limiter = (*CompositeLimiter)(nil)
 var _ Limiter = NoopLimiter{}
 
 // --- User-level bandwidth limiting ---
