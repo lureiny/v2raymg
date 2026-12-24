@@ -261,21 +261,24 @@ func (s *EndNodeServer) GetStatus(ctx context.Context, in *proto.GetStatusReq) (
 	}
 
 	rxBytes, txBytes, rxSpeed, txSpeed := getCachedNetStats()
+	bwUp, bwDown := s.currentNodeBandwidth()
 
 	rsp.Status = &proto.NodeStatus{
-		NodeName:           s.cfg.Name,
-		ClusterUserEnabled: s.userMgr.IsClusterEnabled(),
-		MemTotal:           memTotal,
-		MemUsed:            memUsed,
-		MemAvailable:       memAvail,
-		NumGoroutine:       int32(runtime.NumGoroutine()),
-		CpuPercent:         getCachedCPUPercent(),
-		NetRxBytes:         rxBytes,
-		NetTxBytes:         txBytes,
-		TcpConnections:     getCachedTCPConns(),
-		NetRxSpeed:         rxSpeed,
-		NetTxSpeed:         txSpeed,
-		Version:            buildinfo.Version,
+		NodeName:             s.cfg.Name,
+		ClusterUserEnabled:   s.userMgr.IsClusterEnabled(),
+		MemTotal:             memTotal,
+		MemUsed:              memUsed,
+		MemAvailable:         memAvail,
+		NumGoroutine:         int32(runtime.NumGoroutine()),
+		CpuPercent:           getCachedCPUPercent(),
+		NetRxBytes:           rxBytes,
+		NetTxBytes:           txBytes,
+		TcpConnections:       getCachedTCPConns(),
+		NetRxSpeed:           rxSpeed,
+		NetTxSpeed:           txSpeed,
+		Version:              buildinfo.Version,
+		BandwidthUploadBps:   bwUp,
+		BandwidthDownloadBps: bwDown,
 	}
 	return rsp, nil
 }

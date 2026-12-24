@@ -19,6 +19,7 @@ import (
 	"github.com/lureiny/v2raymg/pkg/proxy/chainrelay"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription"
+	"github.com/lureiny/v2raymg/pkg/proxy/forward"
 	"github.com/lureiny/v2raymg/pkg/proxy/usermanager"
 	"github.com/lureiny/v2raymg/pkg/rpc/proto"
 	"github.com/lureiny/v2raymg/pkg/store"
@@ -59,12 +60,19 @@ type EndNodeServer struct {
 	inboundStore     store.InboundStore
 	routingRuleStore store.RoutingRuleStore
 	chainRelayMgr    *chainrelay.Manager
+	bandwidthCtrl    forward.ScopeBandwidthController
+	bandwidthStore   store.BandwidthLimitStore
 
 	// inboundOpMu serializes cross-container tag uniqueness checks and
 	// inbound mutations (FastAddInbound / AddInbound / DeleteInboundByName)
 	// so two concurrent requests targeting different containers with the same
 	// tag cannot race past the check and overwrite SQLite records.
 	inboundOpMu sync.Mutex
+
+	// bandwidthOpMu serializes node and inbound bandwidth limit read-modify-write
+	// operations. When combined with inboundOpMu and WithContainer(ct), always
+	// acquire locks in the order: inboundOpMu -> WithContainer(ct) -> bandwidthOpMu.
+	bandwidthOpMu sync.Mutex
 
 	srvMu      sync.Mutex
 	grpcServer *grpc.Server
@@ -130,6 +138,22 @@ func (s *EndNodeServer) SetChainRelayManager(mgr *chainrelay.Manager) {
 		return
 	}
 	s.chainRelayMgr = mgr
+}
+
+// SetBandwidthController injects the node- and inbound-scoped bandwidth controller.
+func (s *EndNodeServer) SetBandwidthController(ctrl forward.ScopeBandwidthController) {
+	if s == nil {
+		return
+	}
+	s.bandwidthCtrl = ctrl
+}
+
+// SetBandwidthLimitStore injects the persistent store for node and inbound bandwidth limits.
+func (s *EndNodeServer) SetBandwidthLimitStore(st store.BandwidthLimitStore) {
+	if s == nil {
+		return
+	}
+	s.bandwidthStore = st
 }
 
 // heartbeatInterval returns the configured cluster heartbeat period, falling back
@@ -201,6 +225,9 @@ var methodRspMap = map[string]interface{}{
 	"DeleteRoutingRule":    &proto.RoutingRuleOpRsp{},
 	"ListRoutingRules":     &proto.ListRoutingRulesRsp{},
 	"RefreshRoutingRules":  &proto.RefreshRoutingRulesRsp{},
+	"GetNodeBandwidth":     &proto.GetNodeBandwidthRsp{},
+	"SetNodeBandwidth":     &proto.SetNodeBandwidthRsp{},
+	"SetInboundBandwidth":  &proto.SetInboundBandwidthRsp{},
 }
 
 // newEmptyRsp returns a fresh, per-call response instance for the given method.

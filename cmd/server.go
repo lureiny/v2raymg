@@ -24,6 +24,7 @@ import (
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/snell"    // register snell factory
 	_ "github.com/lureiny/v2raymg/pkg/proxy/containers/xray"     // register xray factory
 	"github.com/lureiny/v2raymg/pkg/proxy/core/container"
+	"github.com/lureiny/v2raymg/pkg/proxy/core/contracts"
 	"github.com/lureiny/v2raymg/pkg/proxy/core/subscription"
 	converter "github.com/lureiny/v2raymg/pkg/proxy/core/subscription/converter" // register converters + configure clash template URLs
 	"github.com/lureiny/v2raymg/pkg/proxy/forward"
@@ -144,6 +145,7 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	//     only loads rows, and forward rules are not created until containers
 	//     start (step 12).
 	preClaimPersistedInboundPorts(storeMgr, forwardMgr, cfg)
+	restorePersistedBandwidthLimits(storeMgr.BandwidthLimitStore(), forwardMgr)
 
 	// 2c. Resolve the management API token.
 	httpToken, err := resolveHTTPToken(storeMgr, cfg)
@@ -294,6 +296,8 @@ func runEndNode(cfg *appconfig.AppConfig) {
 	rpcServer.SetInboundStore(storeMgr.InboundStore())
 	rpcServer.SetChainRelayManager(chainRelayMgr)
 	rpcServer.SetRoutingRuleStore(storeMgr.RoutingRuleStore())
+	rpcServer.SetBandwidthController(forwardMgr)
+	rpcServer.SetBandwidthLimitStore(storeMgr.BandwidthLimitStore())
 
 	// 9a. Cluster sync — enable on UserManager when configured.
 	if cfg.ClusterUser.Enabled {
@@ -547,4 +551,74 @@ func initClusterSync(cfg *appconfig.AppConfig, storeMgr *store.StoreManager, use
 	log.Info("cluster sync enabled",
 		"default_group", defaultGroup,
 	)
+}
+
+// restorePersistedBandwidthLimits loads persisted node and inbound bandwidth
+// limits into ctrl before containers or chain relays start accepting traffic.
+// Malformed or invalid rows are logged and skipped so boot continues.
+func restorePersistedBandwidthLimits(bwStore store.BandwidthLimitStore, ctrl forward.ScopeBandwidthController) {
+	if bwStore == nil || ctrl == nil {
+		return
+	}
+	records, err := bwStore.List("")
+	if err != nil {
+		log.Warn("load persisted bandwidth limits failed", "err", err)
+		return
+	}
+	restored := 0
+	for _, rec := range records {
+		if rec == nil {
+			continue
+		}
+		switch rec.Scope {
+		case store.BandwidthScopeNode:
+			if rec.TargetKey != "" {
+				log.Warn("skipping malformed node bandwidth limit record", "target_key", rec.TargetKey)
+				continue
+			}
+			if rec.UploadBps < 0 || rec.DownloadBps < 0 {
+				log.Warn("skipping negative node bandwidth limit record",
+					"upload_bps", rec.UploadBps, "download_bps", rec.DownloadBps)
+				continue
+			}
+			if err := ctrl.SetNodeBandwidthLimit(forward.BandwidthUpload, rec.UploadBps); err != nil {
+				log.Warn("restore node upload bandwidth limit failed", "upload_bps", rec.UploadBps, "err", err)
+				continue
+			}
+			if err := ctrl.SetNodeBandwidthLimit(forward.BandwidthDownload, rec.DownloadBps); err != nil {
+				log.Warn("restore node download bandwidth limit failed", "download_bps", rec.DownloadBps, "err", err)
+				continue
+			}
+			restored++
+		case store.BandwidthScopeInbound:
+			rawCT, rawTag, ok := strings.Cut(rec.TargetKey, ":")
+			ct := contracts.NormalizeContainerType(rawCT)
+			tag := strings.TrimSpace(rawTag)
+			if !ok || ct == "" || tag == "" {
+				log.Warn("skipping malformed inbound bandwidth limit record", "target_key", rec.TargetKey)
+				continue
+			}
+			if rec.UploadBps < 0 || rec.DownloadBps < 0 {
+				log.Warn("skipping negative inbound bandwidth limit record",
+					"target_key", rec.TargetKey, "upload_bps", rec.UploadBps, "download_bps", rec.DownloadBps)
+				continue
+			}
+			if err := ctrl.SetInboundBandwidthLimit(ct, tag, forward.BandwidthUpload, rec.UploadBps); err != nil {
+				log.Warn("restore inbound upload bandwidth limit failed",
+					"target_key", rec.TargetKey, "upload_bps", rec.UploadBps, "err", err)
+				continue
+			}
+			if err := ctrl.SetInboundBandwidthLimit(ct, tag, forward.BandwidthDownload, rec.DownloadBps); err != nil {
+				log.Warn("restore inbound download bandwidth limit failed",
+					"target_key", rec.TargetKey, "download_bps", rec.DownloadBps, "err", err)
+				continue
+			}
+			restored++
+		default:
+			log.Warn("skipping unknown bandwidth limit scope", "scope", rec.Scope, "target_key", rec.TargetKey)
+		}
+	}
+	if restored > 0 {
+		log.Info("restored persisted bandwidth limits", "count", restored)
+	}
 }

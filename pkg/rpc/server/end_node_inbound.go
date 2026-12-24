@@ -146,6 +146,9 @@ func (s *EndNodeServer) GetInbound(ctx context.Context, getInboundReq *proto.Get
 			getInboundRsp.Msg = err.Error()
 			return getInboundRsp, nil
 		}
+		if detail != nil {
+			detail.UploadBps, detail.DownloadBps = s.enrichInboundBandwidth(detail.Container, detail.Tag)
+		}
 		data, err := json.Marshal(detail)
 		if err != nil {
 			log.Error("encode inbound failed", "err", err.Error(), "tag", tag)
@@ -166,6 +169,11 @@ func (s *EndNodeServer) GetInbound(ctx context.Context, getInboundReq *proto.Get
 	}
 	if details == nil {
 		details = []*inbound.Detail{}
+	}
+	for _, detail := range details {
+		if detail != nil {
+			detail.UploadBps, detail.DownloadBps = s.enrichInboundBandwidth(detail.Container, detail.Tag)
+		}
 	}
 	data, err := json.Marshal(details)
 	if err != nil {
@@ -217,6 +225,18 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 	if s == nil || s.containerMgr == nil {
 		fastAddInboundRsp.Code = 1020
 		fastAddInboundRsp.Msg = fmt.Sprintf("container %q (resolved from %q) not found or not enabled", ct, rawContainerType)
+		return fastAddInboundRsp, nil
+	}
+	reqUploadBps := fastAddInboundReq.GetUploadBps()
+	reqDownloadBps := fastAddInboundReq.GetDownloadBps()
+	if reqUploadBps < 0 || reqDownloadBps < 0 {
+		fastAddInboundRsp.Code = 601
+		fastAddInboundRsp.Msg = "upload_bps and download_bps must be >= 0"
+		return fastAddInboundRsp, nil
+	}
+	if (reqUploadBps > 0 || reqDownloadBps > 0) && s.bandwidthCtrl == nil && s.bandwidthStore == nil {
+		fastAddInboundRsp.Code = 600
+		fastAddInboundRsp.Msg = "bandwidth controller and store not initialized"
 		return fastAddInboundRsp, nil
 	}
 
@@ -604,6 +624,17 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 			addErrMsg = err.Error()
 			return err
 		}
+		if reqUploadBps > 0 || reqDownloadBps > 0 {
+			if bwErr := s.persistAndApplyInboundBandwidth(c.Type(), tag, reqUploadBps, reqDownloadBps); bwErr != nil {
+				if rmErr := c.RemoveInboundConfig(tag); rmErr != nil {
+					log.Warn("rollback inbound after bandwidth limit failure failed",
+						"container", string(c.Type()), "tag", tag, "err", rmErr)
+				}
+				addErrCode = 600
+				addErrMsg = fmt.Sprintf("configure inbound bandwidth failed: %v", bwErr)
+				return bwErr
+			}
+		}
 		if mp, ok := c.(container.InboundMetaProvider); ok {
 			if meta, found := mp.GetInboundMeta(tag); found {
 				fastAddInboundRsp.OutboundTag = strings.TrimSpace(meta.OutboundTag)
@@ -748,6 +779,7 @@ func (s *EndNodeServer) ListInbound(ctx context.Context, req *proto.ListInboundR
 				Container: string(ct),
 				Name:      inb.Tag(),
 			}
+			info.UploadBps, info.DownloadBps = s.enrichInboundBandwidth(ct, inb.Tag())
 			if hasMeta {
 				if meta, ok := metaProvider.GetInboundMeta(inb.Tag()); ok {
 					inboundType := meta.InboundType
@@ -898,6 +930,7 @@ func (s *EndNodeServer) DeleteInboundByName(ctx context.Context, req *proto.Dele
 		if removeErr != nil {
 			return removeErr
 		}
+		s.cleanupInboundBandwidth(ct, name)
 
 		if s.chainRelayMgr != nil && len(relays) > 0 {
 			if revokeErr := s.chainRelayMgr.RevokeByInbound(ct, name); revokeErr != nil {
