@@ -95,17 +95,20 @@ func (b *bwTestInbound) ToNative() ([]byte, error) { return []byte(`{"tag":"` + 
 func (b *bwTestInbound) Validate() error           { return nil }
 
 type bwTestContainer struct {
-	kind     contracts.ContainerType
-	inbounds map[string]inbound.Inbound
-	metas    map[string]contracts.InboundMeta
-	removed  []string
+	kind             contracts.ContainerType
+	inbounds         map[string]inbound.Inbound
+	metas            map[string]contracts.InboundMeta
+	outbounds        map[string]contracts.OutboundSpec
+	removed          []string
+	removedOutbounds []string
 }
 
 func newBWTestContainer(kind contracts.ContainerType, tags ...string) *bwTestContainer {
 	c := &bwTestContainer{
-		kind:     kind,
-		inbounds: make(map[string]inbound.Inbound),
-		metas:    make(map[string]contracts.InboundMeta),
+		kind:      kind,
+		inbounds:  make(map[string]inbound.Inbound),
+		metas:     make(map[string]contracts.InboundMeta),
+		outbounds: make(map[string]contracts.OutboundSpec),
 	}
 	for i, tag := range tags {
 		c.inbounds[tag] = &bwTestInbound{
@@ -160,7 +163,54 @@ func (c *bwTestContainer) FastAddInbound(tag string, params map[string]any) erro
 		port:       uint32(port),
 		listenAddr: "127.0.0.1",
 	}
+	if obTag, _ := params["outbound_tag"].(string); strings.TrimSpace(obTag) != "" {
+		c.metas[tag] = contracts.InboundMeta{
+			InboundType: contracts.InboundTypeChain,
+			OutboundTag: strings.TrimSpace(obTag),
+		}
+	} else if chainURI, _ := params["chain_uri"].(string); strings.TrimSpace(chainURI) != "" {
+		obTag := contracts.DeriveChainOutboundTag(tag, func(cand string) bool {
+			_, exists := c.outbounds[cand]
+			return exists
+		})
+		c.outbounds[obTag] = contracts.OutboundSpec{
+			Tag:       obTag,
+			URI:       chainURI,
+			ManagedBy: contracts.OutboundManagedByChainInbound,
+		}
+		c.metas[tag] = contracts.InboundMeta{
+			InboundType: contracts.InboundTypeChain,
+			OutboundTag: obTag,
+		}
+	}
 	return nil
+}
+func (c *bwTestContainer) SupportsChainOutbound() bool   { return true }
+func (c *bwTestContainer) ValidateChainURI(string) error { return nil }
+func (c *bwTestContainer) AddOutbound(context.Context, contracts.OutboundSpec) error {
+	return nil
+}
+func (c *bwTestContainer) UpdateOutbound(context.Context, contracts.OutboundSpec) error {
+	return nil
+}
+func (c *bwTestContainer) RemoveOutbound(_ context.Context, tag string) error {
+	c.removedOutbounds = append(c.removedOutbounds, tag)
+	if _, ok := c.outbounds[tag]; !ok {
+		return contracts.ErrOutboundNotFound
+	}
+	delete(c.outbounds, tag)
+	return nil
+}
+func (c *bwTestContainer) GetOutbound(tag string) (contracts.OutboundSpec, bool) {
+	ob, ok := c.outbounds[tag]
+	return ob, ok
+}
+func (c *bwTestContainer) ListOutbounds() []contracts.OutboundSpec {
+	out := make([]contracts.OutboundSpec, 0, len(c.outbounds))
+	for _, ob := range c.outbounds {
+		out = append(out, ob)
+	}
+	return out
 }
 func (c *bwTestContainer) RemoveInboundConfig(tag string) error {
 	c.removed = append(c.removed, tag)
@@ -292,7 +342,7 @@ func TestNodeBandwidth_SentinelMergePersistAndFailClosed(t *testing.T) {
 	assert.True(t, ok)
 	assert.Equal(t, int64(4096), down)
 
-	// Restore real store; test partial controller failure rolls back upload.
+	// Restore real store; test partial controller failure rolls back BOTH upload AND SQLite record.
 	srv.SetBandwidthLimitStore(sm.BandwidthLimitStore())
 	srv.SetBandwidthController(&failingBandwidthController{
 		ScopeBandwidthController: fm,
@@ -309,6 +359,11 @@ func TestNodeBandwidth_SentinelMergePersistAndFailClosed(t *testing.T) {
 	up, ok = fm.GetNodeBandwidthLimit(forward.BandwidthUpload)
 	assert.True(t, ok)
 	assert.Equal(t, int64(1024), up)
+	rec, err = sm.BandwidthLimitStore().Get(store.BandwidthScopeNode, "")
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	assert.Equal(t, int64(1024), rec.UploadBps)
+	assert.Equal(t, int64(4096), rec.DownloadBps)
 
 	// Restore real controller; verify removing both deletes SQLite row.
 	srv.SetBandwidthController(fm)
@@ -320,6 +375,21 @@ func TestNodeBandwidth_SentinelMergePersistAndFailClosed(t *testing.T) {
 	rec, err = sm.BandwidthLimitStore().Get(store.BandwidthScopeNode, "")
 	require.NoError(t, err)
 	assert.Nil(t, rec)
+
+	// Controller failure when no prior store row existed deletes the newly written row.
+	srv.SetBandwidthController(&failingBandwidthController{
+		ScopeBandwidthController: fm,
+		setNodeErr: func(kind forward.BandwidthLimitKind, bps int64) error {
+			return errors.New("boom initial")
+		},
+	})
+	setRsp, err = srv.SetNodeBandwidth(ctx, &proto.SetNodeBandwidthReq{UploadBps: 777})
+	require.NoError(t, err)
+	assert.Equal(t, int32(600), setRsp.GetCode())
+	rec, err = sm.BandwidthLimitStore().Get(store.BandwidthScopeNode, "")
+	require.NoError(t, err)
+	assert.Nil(t, rec)
+	srv.SetBandwidthController(fm)
 
 	// Both ctrl and store nil -> Code=600.
 	uninit := &EndNodeServer{}
@@ -433,6 +503,28 @@ func TestInboundBandwidth_ValidationAliasesAndFailClosed(t *testing.T) {
 	assert.Equal(t, int64(2000), down)
 	_, ok = fm.GetInboundBandwidthLimit("singbox", "sb-in", forward.BandwidthUpload)
 	assert.False(t, ok)
+
+	// Controller apply failure restores previous SQLite record for inbound.
+	srv.SetBandwidthLimitStore(sm.BandwidthLimitStore())
+	srv.SetBandwidthController(&failingBandwidthController{
+		ScopeBandwidthController: fm,
+		setInboundErr: func(ct contracts.ContainerType, tag string, kind forward.BandwidthLimitKind, bps int64) error {
+			return errors.New("ctrl down")
+		},
+	})
+	rsp, err = srv.SetInboundBandwidth(ctx, &proto.SetInboundBandwidthReq{
+		Container:   "sing-box",
+		Name:        "sb-in",
+		UploadBps:   7777,
+		DownloadBps: 9999,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(600), rsp.GetCode())
+	rec, err = sm.BandwidthLimitStore().Get(store.BandwidthScopeInbound, "singbox:sb-in")
+	require.NoError(t, err)
+	require.NotNil(t, rec)
+	assert.Equal(t, int64(0), rec.UploadBps)
+	assert.Equal(t, int64(2000), rec.DownloadBps)
 }
 
 func TestBandwidth_ReloadSimulationFromSQLite(t *testing.T) {
@@ -663,6 +755,56 @@ func TestFastAddAndDeleteInbound_BandwidthLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, rec)
 
+	// FastAddInbound with chain_uri rolls back auto-created chain outbound on bandwidth failure.
+	srv.SetBandwidthLimitStore(&failingBandwidthStore{
+		BandwidthLimitStore: sm.BandwidthLimitStore(),
+		upsertErr:           errors.New("write denied"),
+	})
+	srv.SetBandwidthController(fm)
+	chainFailRsp, err := srv.FastAddInbound(ctx, &proto.FastAddInboundReq{
+		ContainerType:      "xray",
+		Tag:                "rollback-chain",
+		InboundBuilderType: proto.BuilderType_VMESSSettingBuilderType,
+		Port:               22005,
+		Transport:          "tcp",
+		Security:           "none",
+		InboundType:        "chain",
+		ChainUri:           "socks5://u:p@198.51.100.11:1080#Exit",
+		UploadBps:          100,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(600), chainFailRsp.GetCode())
+	_, exists = xrayC.inbounds["rollback-chain"]
+	assert.False(t, exists)
+	_, obExists := xrayC.outbounds["chain-rollback-chain"]
+	assert.False(t, obExists, "auto-created chain outbound must be rolled back on bandwidth failure")
+	assert.Contains(t, xrayC.removedOutbounds, "chain-rollback-chain")
+
+	// FastAddInbound reusing a pre-existing outbound_tag must NOT delete that outbound on bandwidth failure.
+	xrayC.outbounds["shared-ob"] = contracts.OutboundSpec{
+		Tag:       "shared-ob",
+		URI:       "socks5://u:p@198.51.100.12:1080#Shared",
+		ManagedBy: contracts.OutboundManagedByChainInbound,
+	}
+	reuseFailRsp, err := srv.FastAddInbound(ctx, &proto.FastAddInboundReq{
+		ContainerType:      "xray",
+		Tag:                "rollback-reuse",
+		InboundBuilderType: proto.BuilderType_VMESSSettingBuilderType,
+		Port:               22006,
+		Transport:          "tcp",
+		Security:           "none",
+		InboundType:        "chain",
+		OutboundTag:        "shared-ob",
+		UploadBps:          100,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int32(600), reuseFailRsp.GetCode())
+	_, exists = xrayC.inbounds["rollback-reuse"]
+	assert.False(t, exists)
+	_, obExists = xrayC.outbounds["shared-ob"]
+	assert.True(t, obExists, "pre-existing outbound must not be deleted on rollback")
+	srv.SetBandwidthLimitStore(sm.BandwidthLimitStore())
+
 	// DeleteInboundByName removes bandwidth_limits row & drops controller entry.
 	srv.SetBandwidthController(fm)
 	delRsp, err := srv.DeleteInboundByName(ctx, &proto.DeleteInboundByNameReq{
@@ -701,7 +843,15 @@ func TestGRPCDispatch_BandwidthMethodsEndToEnd(t *testing.T) {
 	res := clusterMgr.ResolveRegistration(callerClaim, "caller-in-tok", time.Now().Unix())
 	require.NotNil(t, res.Node)
 	res.Node.SetRecvHeartBeatTime(time.Now().Unix())
-	callerLocal := &cluster.LocalNode{Node: *callerClaim, Token: "caller-in-tok"}
+	callerLocal := &cluster.LocalNode{
+		Node: proto.Node{
+			Name:   "bw-caller",
+			NodeId: "bw-caller-id",
+			Host:   "10.0.0.9",
+			Port:   5001,
+		},
+		Token: "caller-in-tok",
+	}
 
 	srv, sm, fm, cm := newBandwidthTestEnv(t)
 	srv.Name = "bw-self"

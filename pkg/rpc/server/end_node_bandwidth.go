@@ -182,9 +182,28 @@ func (s *EndNodeServer) GetNodeBandwidth(ctx context.Context, req *proto.GetNode
 	return rsp, nil
 }
 
+func (s *EndNodeServer) restoreBandwidthStoreRecord(scope, targetKey string, prev *store.BandwidthLimitRecord) {
+	if s == nil || s.bandwidthStore == nil {
+		return
+	}
+	if prev == nil {
+		if err := s.bandwidthStore.Delete(scope, targetKey); err != nil {
+			log.Warn("rollback bandwidth limit in store (delete) failed",
+				"scope", scope, "target_key", targetKey, "err", err)
+		}
+		return
+	}
+	if err := s.bandwidthStore.Upsert(prev); err != nil {
+		log.Warn("rollback bandwidth limit in store (restore) failed",
+			"scope", scope, "target_key", targetKey,
+			"upload_bps", prev.UploadBps, "download_bps", prev.DownloadBps, "err", err)
+	}
+}
+
 // SetNodeBandwidth updates node-wide upload and/or download bandwidth limits.
 // Sentinel values: 0 = keep current, -1 = remove limit, > 0 = set limit.
-// Persists to SQLite before mutating the runtime controller (fail-closed).
+// Persists to SQLite before mutating the runtime controller (fail-closed) and
+// restores the previous store record if applying to the controller fails.
 func (s *EndNodeServer) SetNodeBandwidth(ctx context.Context, req *proto.SetNodeBandwidthReq) (*proto.SetNodeBandwidthRsp, error) {
 	rsp := &proto.SetNodeBandwidthRsp{Code: 0}
 	if err := validateBandwidthSentinels(req.GetUploadBps(), req.GetDownloadBps()); err != nil {
@@ -216,7 +235,15 @@ func (s *EndNodeServer) SetNodeBandwidth(ctx context.Context, req *proto.SetNode
 		return rsp, nil
 	}
 
+	var prevRec *store.BandwidthLimitRecord
 	if s.bandwidthStore != nil {
+		prevRec, err = s.bandwidthStore.Get(store.BandwidthScopeNode, "")
+		if err != nil {
+			log.Error("SetNodeBandwidth read previous store record failed", "err", err)
+			rsp.Code = 600
+			rsp.Msg = fmt.Sprintf("read node bandwidth limit failed: %v", err)
+			return rsp, nil
+		}
 		if err := s.bandwidthStore.Upsert(&store.BandwidthLimitRecord{
 			Scope:       store.BandwidthScopeNode,
 			TargetKey:   "",
@@ -231,8 +258,9 @@ func (s *EndNodeServer) SetNodeBandwidth(ctx context.Context, req *proto.SetNode
 	}
 
 	if err := s.applyBandwidthToController(store.BandwidthScopeNode, "", "", "", newUp, newDown); err != nil {
-		log.Error("SetNodeBandwidth apply to controller failed after store write",
+		log.Error("SetNodeBandwidth apply to controller failed after store write; rolling back store",
 			"upload_bps", newUp, "download_bps", newDown, "err", err)
+		s.restoreBandwidthStoreRecord(store.BandwidthScopeNode, "", prevRec)
 		rsp.Code = 600
 		rsp.Msg = fmt.Sprintf("apply node bandwidth limit failed: %v", err)
 		return rsp, nil
@@ -321,7 +349,17 @@ func (s *EndNodeServer) SetInboundBandwidth(ctx context.Context, req *proto.SetI
 		}
 
 		key := forward.InboundBandwidthKey(ct, name)
+		var prevRec *store.BandwidthLimitRecord
 		if s.bandwidthStore != nil {
+			var prevErr error
+			prevRec, prevErr = s.bandwidthStore.Get(store.BandwidthScopeInbound, key)
+			if prevErr != nil {
+				log.Error("SetInboundBandwidth read previous store record failed",
+					"container", string(ct), "name", name, "err", prevErr)
+				errCode = 600
+				errMsg = fmt.Sprintf("read inbound bandwidth limit failed: %v", prevErr)
+				return prevErr
+			}
 			if upsertErr := s.bandwidthStore.Upsert(&store.BandwidthLimitRecord{
 				Scope:       store.BandwidthScopeInbound,
 				TargetKey:   key,
@@ -338,9 +376,10 @@ func (s *EndNodeServer) SetInboundBandwidth(ctx context.Context, req *proto.SetI
 		}
 
 		if applyErr := s.applyBandwidthToController(store.BandwidthScopeInbound, key, ct, name, newUp, newDown); applyErr != nil {
-			log.Error("SetInboundBandwidth apply to controller failed after store write",
+			log.Error("SetInboundBandwidth apply to controller failed after store write; rolling back store",
 				"container", string(ct), "name", name,
 				"upload_bps", newUp, "download_bps", newDown, "err", applyErr)
+			s.restoreBandwidthStoreRecord(store.BandwidthScopeInbound, key, prevRec)
 			errCode = 600
 			errMsg = fmt.Sprintf("apply inbound bandwidth limit failed: %v", applyErr)
 			return applyErr

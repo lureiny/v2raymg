@@ -619,6 +619,19 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 			}
 		}
 
+		var preExistingOutbounds map[string]struct{}
+		om, hasOM := c.(container.OutboundManager)
+		trackAutoOutbound := inboundType == contracts.InboundTypeChain && outboundTag == "" && (reqUploadBps > 0 || reqDownloadBps > 0) && hasOM
+		if trackAutoOutbound {
+			existing := om.ListOutbounds()
+			preExistingOutbounds = make(map[string]struct{}, len(existing))
+			for _, ob := range existing {
+				if obTag := strings.TrimSpace(ob.Tag); obTag != "" {
+					preExistingOutbounds[obTag] = struct{}{}
+				}
+			}
+		}
+
 		if err := c.FastAddInbound(tag, reqParams); err != nil {
 			addErrCode = 1021
 			addErrMsg = err.Error()
@@ -626,9 +639,30 @@ func (s *EndNodeServer) FastAddInbound(ctx context.Context, fastAddInboundReq *p
 		}
 		if reqUploadBps > 0 || reqDownloadBps > 0 {
 			if bwErr := s.persistAndApplyInboundBandwidth(c.Type(), tag, reqUploadBps, reqDownloadBps); bwErr != nil {
+				var autoOutboundTag string
+				if trackAutoOutbound {
+					if mp, ok := c.(container.InboundMetaProvider); ok {
+						if meta, found := mp.GetInboundMeta(tag); found {
+							autoOutboundTag = strings.TrimSpace(meta.OutboundTag)
+						}
+					}
+				}
 				if rmErr := c.RemoveInboundConfig(tag); rmErr != nil {
 					log.Warn("rollback inbound after bandwidth limit failure failed",
 						"container", string(c.Type()), "tag", tag, "err", rmErr)
+				} else if autoOutboundTag != "" {
+					if _, existed := preExistingOutbounds[autoOutboundTag]; !existed {
+						if ob, found := om.GetOutbound(autoOutboundTag); found && ob.ManagedBy == contracts.OutboundManagedByChainInbound {
+							otherRefs, otherErr := s.findInboundsReferencingOutbound(c, c.Type(), autoOutboundTag, tag)
+							ruleRefs, ruleErr := s.findRoutingRulesReferencingOutbound(c, c.Type(), autoOutboundTag)
+							if otherErr == nil && len(otherRefs) == 0 && ruleErr == nil && len(ruleRefs) == 0 {
+								if rmOBErr := om.RemoveOutbound(ctx, autoOutboundTag); rmOBErr != nil && !errors.Is(rmOBErr, contracts.ErrOutboundNotFound) {
+									log.Warn("rollback auto-created chain outbound after bandwidth limit failure failed",
+										"container", string(c.Type()), "tag", tag, "outbound_tag", autoOutboundTag, "err", rmOBErr)
+								}
+							}
+						}
+					}
 				}
 				addErrCode = 600
 				addErrMsg = fmt.Sprintf("configure inbound bandwidth failed: %v", bwErr)
