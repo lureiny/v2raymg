@@ -1115,8 +1115,8 @@ Trojan+TLS 需要提供证书来源(`cert_file/key_file`、`certificate/key`、`
 | `groups` | []string | 允许访问的用户组（为空或未设置时省略，表示继承 `node.groups`） |
 | `remark` | string | 展示备注（非空时返回） |
 | `outbound_tag` | string | 仅绑定统一 outbound 池的 `chain` 入站返回 |
-| `upload_bps` | int64 | 该 inbound 聚合上行带宽限速（字节/秒；`0` 表示不限制） |
-| `download_bps` | int64 | 该 inbound 聚合下行带宽限速（字节/秒；`0` 表示不限制） |
+| `upload_bps` | int64 | 该 inbound 聚合上行带宽限速（字节/秒；未设置/为 `0` 时在 JSON 中省略，与 `GET /api/inbound` 一致；`GET /api/status` 与 `GET /api/node/:name/bandwidth` 始终输出 `0`） |
+| `download_bps` | int64 | 该 inbound 聚合下行带宽限速（字节/秒；未设置/为 `0` 时在 JSON 中省略，与 `GET /api/inbound` 一致；`GET /api/status` 与 `GET /api/node/:name/bandwidth` 始终输出 `0`） |
 | `chain_protocol` | string | 仅 `chain` 入站返回，后端出站协议摘要（如 `hysteria2`、`snell`、`socks5`，从绑定 outbound 实时解析） |
 | `chain_target` | string | 仅 `chain` 入站返回，脱敏后的 `host:port` 目标地址（从绑定 outbound 实时解析） |
 | `chain_ref` | object | 仅关联集群内 relay 的链式入站返回（从绑定 outbound 实时解析），包含 `exit_node_id`、`exit_node_name`、`exit_container`、`exit_inbound_tag`、`relay_id` |
