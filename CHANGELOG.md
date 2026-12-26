@@ -4,6 +4,26 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-26 — v2.19.1 适配 Xray 26.12.22+ 扁平 Outbound Settings 格式
+
+本次补丁版本修复了在 Xray `26.12.22+` 上创建链式 outbound（如 Shadowsocks / SS2022 等协议）因旧版 `settings.servers` / `settings.vnext` 被移除而报 `PRX-CNT-007` 失败的问题，并将全部 6 个 Xray outbound 协议及系统测试夹具统一迁移为扁平 `settings` 格式。
+
+### Highlights
+
+- **全协议迁移至 Xray 26+ 扁平 Outbound `settings`**（`pkg/proxy/core/chain/render_xray.go`、`PROJECT_GUIDE.md`）：
+  - `RenderXrayOutbound` 的全部 6 个协议（`vless`、`vmess`、`trojan`、`shadowsocks`、`socks`、`http`）统一移除已废弃的 `settings.vnext` 与 `settings.servers` 嵌套数组，直接输出扁平 `settings` 字段。
+  - `vmess` 不再输出已移除的 `alterId`；`socks` / `http` 在用户名与密码均为空时省略 `user` / `pass`。
+  - 无需版本分支或降级重试：Xray `26.2.6` 已原生接受全部 6 个协议的扁平 `settings`。
+- **单元测试与系统测试夹具同步适配**（`pkg/proxy/core/chain/render_xray_test.go`、`pkg/proxy/systemtest/`）：
+  - 单元测试强制断言 `settings` 不含 `vnext`/`servers` 并校验精确扁平字段，新增 `shadowsocks` AEAD / SS2022（128/256）及无认证 `socks5` 省略凭据断言。
+  - `chain_binary_matrix_integration_test.go` 新增 `shadowsocks-2022-256`（32B base64 key）校验并将 4 条 `rawInvalid` 用例改写为扁平 `settings`（避免 Xray `26.12.22+` 提前拦截旧版 `vnext` 而掩盖目标报错）；同步扁平化其余 4 个 `systemtest` 测试文件中的 Xray 客户端 outbound 夹具（`chain_proxy_integration_test.go`、`mihomo_protocol_matrix_test.go`、`mihomo_restore_test.go`、`xray_fastadd_connectivity_test.go`）。
+  - 已在真实 Xray `26.2.6` 与 `26.12.22` 二进制上完成矩阵校验、`xray api ado`（8/8）及 SS2022 128/256 实测转发验证。
+
+### ⚠️ 升级注意
+
+- **无配置或数据库迁移**：无需修改 `config.yaml`，不涉及 SQLite schema 变更。
+- **Xray 版本兼容性**：同时兼容 Xray `26.2.6` 与 `26.12.22+`；不再兼容仍要求 `settings.vnext` / `settings.servers` 的 Xray `< 26.x` 旧版本。
+
 ## 2026-12-24 — v2.19.0 Node 级与 Inbound 级带宽限速及三层组合限速
 
 本次版本在现有用户级带宽限速基础上，新增 **Node 级（整节点聚合）** 与 **Inbound 级（单入站聚合）** 动态带宽限速，在 `forward` 转发层实现 `User → Inbound → Node` 三层叠加组合限速（5 个代理容器零代码改动、链式出口中继 `ChainRelay` 自动受控），同时修复了高并发共享令牌桶下的微碎片分片问题并补齐了全链路与真实内核组合限速测试矩阵。
