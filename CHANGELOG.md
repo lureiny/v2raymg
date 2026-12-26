@@ -4,6 +4,27 @@
 > 对应的 annotated tag message 里(`git tag -l --format='%(contents)' v2.9.0`),
 > 这里只留"改了什么、升级要注意什么"。
 
+## 2026-12-26 — v2.19.2 修复链式代理 TCP 半关闭与写入停滞连接未及时回收导致 `tcp_mem` 耗尽
+
+本次补丁版本修复了高并发链式代理（及普通 TCP 端口转发）在客户端停止接收/确认数据或单向关闭（`CLOSE-WAIT` / `FIN-WAIT-2`）后，TCP 连接长时间无法释放、缓冲内存持续占用并触发 Linux `tcp_mem` 内存压力与整机接收窗口骤降的问题。
+
+### Highlights
+
+- **单连接独立半关闭与写停滞回收，彻底解耦 `max_clients` 与 `remoteIP`**（`pkg/proxy/forward/relay_tcp.go`、`clientlimit.go`）：
+  - `TCPRelay` 不再把半关闭超时挂在 `max_clients > 0` 或按 IP 共享的 `ClientLimiter.drainEnd[remoteIP]` 上：每条连接独立维护原子写入进度时间戳与单次 `time.Timer`（默认 `30s`），无论是否配置 `max_clients`（含出口节点 `ChainRelay` `__relay:<id>` 规则）均生效，同 IP 下其他健康连接的活动不再为卡死连接续命；当启用 `max_clients` 且 `client_drain_sec` 更短时仍按更短值收紧单连接半关闭窗口。
+  - 进度改为在实际 `Write()` 成功写入字节（`n > 0`）后刷新，避免在阻塞 `Write()` 前被 `Read()` 误刷新；引入节流滚动 `SetWriteDeadline`（默认 `30s`）并在单方向返回非 `EOF` 错误时立即双端中止，解决 `CLOSE-WAIT` 与 `ESTABLISHED` 满 Send-Q 死锁。
+- **Linux `TCP_USER_TIMEOUT` 与联动 KeepAlive + 超时 `SO_LINGER(0)` 立即释放缓冲**（`pkg/proxy/forward/sockopt_linux.go`、`sockopt_other.go`、`relay_tcp.go`）：
+  - 在接受与拨号的 TCP socket 上配置 Linux `TCP_USER_TIMEOUT`（默认 `30s`）及配对 `net.KeepAliveConfig`（默认 `Idle=15s, Interval=5s, Count=3`，满足 `Idle + Interval*Count == TCP_USER_TIMEOUT`，既防止单次 KeepAlive 丢包误杀健康长连接，又让未确认数据/零窗口停滞与孤儿 socket 在 ~30s 内结束，不再悬挂 ~15 分钟）。
+  - 仅在超时/停滞强杀时设置 `SO_LINGER(0)` 发送 `RST`，立即丢弃卡死的 Send-Q 内核缓冲并触发上游代理容器（Mihomo/Xray/Singbox）同步释放对应连接；正常双向 `EOF` 与服务停机仍保持优雅 `Close()`。
+- **新增可选超时配置与真实双跳 Mihomo 回归验证**（`pkg/proxy/forward/port_allocator.go`、`forward_manager.go`、`pkg/proxy/appconfig/loader.go`、`config/config.example.yaml`、`pkg/proxy/forward/relay_tcp_timeout_test.go`、`sockopt_linux_test.go`、`pkg/proxy/systemtest/mihomo_chain_tcp_leak_integration_test.go`）：
+  - 新增 `forward.tcp_half_close_timeout_sec`、`forward.tcp_write_timeout_sec`、`forward.tcp_user_timeout_sec`（默认均 `30s`，`0` 取默认，校验拒绝负数）。
+  - 已在真实双跳 `Mihomo v1.19.32` SS2022 链路上完成改前/改后 `/proc/net/tcp` 对比实证：改前 8 条卡死连接在 `v2raymg(A)`/`Mihomo(A)`/`v2raymg(B)`/`Mihomo(B)` 全部冻结在 `CLOSE_WAIT=8`/`FIN_WAIT2=8` 并积压 >200 MiB 队列；改后全部 4 个进程均在 ~2.5s 内清零（`CLOSE_WAIT=0`/`FIN_WAIT2=0`/`tx_queue=0B`/`rx_queue=0B`），同 IP 健康连接全程不受影响。
+
+### ⚠️ 升级注意
+
+- **零配置升级与向后兼容**：无需修改现有 `config.yaml`，不涉及数据库迁移或 proto/API 变更；所有默认超时均为 `30s`，长空闲健康连接（如 SSH/gRPC/WebSocket）由 TCP KeepAlive 维持不会被误断。
+- **部署建议**：链式代理场景下建议入口节点与出口节点同步升级至 `v2.19.2`，以保证两侧 `v2raymg` 转发层均具备独立超时回收与 `TCP_USER_TIMEOUT` 保护。
+
 ## 2026-12-26 — v2.19.1 适配 Xray 26.12.22+ 扁平 Outbound Settings 格式
 
 本次补丁版本修复了在 Xray `26.12.22+` 上创建链式 outbound（如 Shadowsocks / SS2022 等协议）因旧版 `settings.servers` / `settings.vnext` 被移除而报 `PRX-CNT-007` 失败的问题，并将全部 6 个 Xray outbound 协议及系统测试夹具统一迁移为扁平 `settings` 格式。
