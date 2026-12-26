@@ -212,22 +212,18 @@ func buildMihomoXrayClient(tc mihomoProtocolCase, serverPort, socksPort int, par
 	case "vmess":
 		uuid, _ := params["uuid"].(string)
 		outbound["settings"] = map[string]any{
-			"vnext": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort,
-				"users": []map[string]any{{
-					"id":       uuid,
-					"security": "auto",
-					"alterId":  0,
-				}},
-			}},
+			"address":  "127.0.0.1",
+			"port":     serverPort,
+			"id":       uuid,
+			"security": "auto",
 		}
 
 	case "trojan":
 		pw, _ := params["password"].(string)
 		outbound["settings"] = map[string]any{
-			"servers": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort, "password": pw,
-			}},
+			"address":  "127.0.0.1",
+			"port":     serverPort,
+			"password": pw,
 		}
 		// xray's trojan outbound normally expects TLS. P2-9 is exactly the
 		// question of whether xray will speak plain TCP when streamSettings
@@ -240,10 +236,10 @@ func buildMihomoXrayClient(tc mihomoProtocolCase, serverPort, socksPort int, par
 		method, _ := params["cipher"].(string)
 		pw, _ := params["password"].(string)
 		outbound["settings"] = map[string]any{
-			"servers": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort,
-				"method": method, "password": pw,
-			}},
+			"address":  "127.0.0.1",
+			"port":     serverPort,
+			"method":   method,
+			"password": pw,
 		}
 	}
 

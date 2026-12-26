@@ -20,6 +20,14 @@ func decodeXrayJSON(t *testing.T, raw []byte) map[string]any {
 	if _, legacy := m["domainStrategy"]; legacy {
 		t.Errorf("unexpected legacy domainStrategy field in xray outbound: %v", m["domainStrategy"])
 	}
+	if settings, ok := m["settings"].(map[string]any); ok {
+		if _, legacy := settings["vnext"]; legacy {
+			t.Errorf("unexpected legacy settings.vnext in xray outbound: %v", settings["vnext"])
+		}
+		if _, legacy := settings["servers"]; legacy {
+			t.Errorf("unexpected legacy settings.servers in xray outbound: %v", settings["servers"])
+		}
+	}
 	return m
 }
 
@@ -39,13 +47,11 @@ func TestRenderXrayOutbound_AllSupportedProtocols(t *testing.T) {
 			t.Errorf("tag/protocol = %v/%v", m["tag"], m["protocol"])
 		}
 		settings := m["settings"].(map[string]any)
-		vnext := settings["vnext"].([]any)[0].(map[string]any)
-		if vnext["address"] != "home.ddns.example" {
-			t.Errorf("address = %v, want preserved DDNS domain", vnext["address"])
+		if settings["address"] != "home.ddns.example" || settings["port"] != float64(443) {
+			t.Errorf("address/port mismatch: %+v", settings)
 		}
-		user := vnext["users"].([]any)[0].(map[string]any)
-		if user["encryption"] != "mlkem768x25519plus.native" || user["id"] != "uuid-1" {
-			t.Errorf("user mismatch: %+v", user)
+		if settings["encryption"] != "mlkem768x25519plus.native" || settings["id"] != "uuid-1" {
+			t.Errorf("flat vless settings mismatch: %+v", settings)
 		}
 		ss := m["streamSettings"].(map[string]any)
 		if ss["network"] != "xhttp" || ss["security"] != "reality" {
@@ -72,6 +78,10 @@ func TestRenderXrayOutbound_AllSupportedProtocols(t *testing.T) {
 			t.Fatalf("RenderXrayOutbound: %v", err)
 		}
 		m := decodeXrayJSON(t, b)
+		settings := m["settings"].(map[string]any)
+		if settings["flow"] != "xtls-rprx-vision" || settings["id"] != "uuid-2" || settings["address"] != "100.64.0.5" {
+			t.Errorf("flat vless httpupgrade settings mismatch: %+v", settings)
+		}
 		ss := m["streamSettings"].(map[string]any)
 		if ss["network"] != "httpupgrade" {
 			t.Errorf("network = %v, want httpupgrade", ss["network"])
@@ -101,9 +111,12 @@ func TestRenderXrayOutbound_AllSupportedProtocols(t *testing.T) {
 		if m["protocol"] != "vmess" {
 			t.Errorf("protocol = %v", m["protocol"])
 		}
-		user := m["settings"].(map[string]any)["vnext"].([]any)[0].(map[string]any)["users"].([]any)[0].(map[string]any)
-		if user["security"] != "chacha20-poly1305" {
-			t.Errorf("vmess cipher = %v, want chacha20-poly1305", user["security"])
+		settings := m["settings"].(map[string]any)
+		if settings["address"] != "vm.ddns.example" || settings["port"] != float64(8443) || settings["id"] != "vm-id" || settings["security"] != "chacha20-poly1305" {
+			t.Errorf("flat vmess settings mismatch: %+v", settings)
+		}
+		if _, hasAlterID := settings["alterId"]; hasAlterID {
+			t.Errorf("unexpected alterId in flat vmess settings: %+v", settings)
 		}
 		tlsSettings := m["streamSettings"].(map[string]any)["tlsSettings"].(map[string]any)
 		alpn, _ := tlsSettings["alpn"].([]any)
@@ -151,24 +164,73 @@ func TestRenderXrayOutbound_AllSupportedProtocols(t *testing.T) {
 		if m["protocol"] != "trojan" {
 			t.Errorf("protocol = %v", m["protocol"])
 		}
+		settings := m["settings"].(map[string]any)
+		if settings["address"] != "tr.example.com" || settings["port"] != float64(443) || settings["password"] != "tpw" {
+			t.Errorf("flat trojan settings mismatch: %+v", settings)
+		}
 		ss := m["streamSettings"].(map[string]any)
 		if ss["network"] != "grpc" || ss["security"] != "tls" {
 			t.Errorf("stream mismatch: %+v", ss)
 		}
 	})
 
-	t.Run("shadowsocks pure 2022", func(t *testing.T) {
-		spec, err := ParseURI("ss://2022-blake3-aes-256-gcm:secret@192.168.1.10:8388")
-		if err != nil {
-			t.Fatalf("ParseURI: %v", err)
+	t.Run("shadowsocks aead and 2022 flat settings", func(t *testing.T) {
+		key16 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+		key32 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+		aeadUI := base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:aead-secret"))
+		cases := []struct {
+			name     string
+			uri      string
+			wantHost string
+			wantPort float64
+			wantMthd string
+			wantPass string
+		}{
+			{
+				name:     "aead",
+				uri:      "ss://" + aeadUI + "@ss.example.com:8387",
+				wantHost: "ss.example.com",
+				wantPort: 8387,
+				wantMthd: "aes-256-gcm",
+				wantPass: "aead-secret",
+			},
+			{
+				name:     "ss2022-128",
+				uri:      "ss://2022-blake3-aes-128-gcm:" + url.QueryEscape(key16) + "@192.168.1.10:8388",
+				wantHost: "192.168.1.10",
+				wantPort: 8388,
+				wantMthd: "2022-blake3-aes-128-gcm",
+				wantPass: key16,
+			},
+			{
+				name:     "ss2022-256",
+				uri:      "ss://2022-blake3-aes-256-gcm:" + url.QueryEscape(key32) + "@192.168.1.11:8389",
+				wantHost: "192.168.1.11",
+				wantPort: 8389,
+				wantMthd: "2022-blake3-aes-256-gcm",
+				wantPass: key32,
+			},
 		}
-		b, err := RenderXrayOutbound("ss-out", spec)
-		if err != nil {
-			t.Fatalf("RenderXrayOutbound: %v", err)
-		}
-		m := decodeXrayJSON(t, b)
-		if m["protocol"] != "shadowsocks" {
-			t.Errorf("protocol = %v", m["protocol"])
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				spec, err := ParseURI(tc.uri)
+				if err != nil {
+					t.Fatalf("ParseURI: %v", err)
+				}
+				b, err := RenderXrayOutbound("ss-out", spec)
+				if err != nil {
+					t.Fatalf("RenderXrayOutbound: %v", err)
+				}
+				m := decodeXrayJSON(t, b)
+				if m["protocol"] != "shadowsocks" {
+					t.Errorf("protocol = %v", m["protocol"])
+				}
+				settings := m["settings"].(map[string]any)
+				if settings["address"] != tc.wantHost || settings["port"] != tc.wantPort ||
+					settings["method"] != tc.wantMthd || settings["password"] != tc.wantPass {
+					t.Errorf("flat shadowsocks settings mismatch: %+v", settings)
+				}
+			})
 		}
 	})
 
@@ -185,6 +247,31 @@ func TestRenderXrayOutbound_AllSupportedProtocols(t *testing.T) {
 		if m5["protocol"] != "socks" {
 			t.Errorf("protocol = %v, want socks", m5["protocol"])
 		}
+		s5Settings := m5["settings"].(map[string]any)
+		if s5Settings["address"] != "10.0.0.5" || s5Settings["port"] != float64(1080) ||
+			s5Settings["user"] != "alice" || s5Settings["pass"] != "pwd" {
+			t.Errorf("flat socks5 auth settings mismatch: %+v", s5Settings)
+		}
+
+		s5NoAuthSpec, err := ParseURI("socks5://10.0.0.6:1081")
+		if err != nil {
+			t.Fatalf("ParseURI noauth: %v", err)
+		}
+		b5NoAuth, err := RenderXrayOutbound("s5-noauth-out", s5NoAuthSpec)
+		if err != nil {
+			t.Fatalf("RenderXrayOutbound socks noauth: %v", err)
+		}
+		m5NoAuth := decodeXrayJSON(t, b5NoAuth)
+		noAuthSettings := m5NoAuth["settings"].(map[string]any)
+		if noAuthSettings["address"] != "10.0.0.6" || noAuthSettings["port"] != float64(1081) {
+			t.Errorf("flat socks5 noauth settings mismatch: %+v", noAuthSettings)
+		}
+		if _, hasUser := noAuthSettings["user"]; hasUser {
+			t.Errorf("unexpected user in socks5 noauth settings: %+v", noAuthSettings)
+		}
+		if _, hasPass := noAuthSettings["pass"]; hasPass {
+			t.Errorf("unexpected pass in socks5 noauth settings: %+v", noAuthSettings)
+		}
 
 		httpsSpec, err := ParseURI("https://alice:pwd@proxy.example.com:443?sni=proxy.example.com")
 		if err != nil {
@@ -197,6 +284,11 @@ func TestRenderXrayOutbound_AllSupportedProtocols(t *testing.T) {
 		mh := decodeXrayJSON(t, bh)
 		if mh["protocol"] != "http" {
 			t.Errorf("protocol = %v, want http", mh["protocol"])
+		}
+		httpSettings := mh["settings"].(map[string]any)
+		if httpSettings["address"] != "proxy.example.com" || httpSettings["port"] != float64(443) ||
+			httpSettings["user"] != "alice" || httpSettings["pass"] != "pwd" {
+			t.Errorf("flat https settings mismatch: %+v", httpSettings)
 		}
 		ss := mh["streamSettings"].(map[string]any)
 		if ss["security"] != "tls" {

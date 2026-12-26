@@ -50,9 +50,10 @@ func TestChainOutboundBinaryValidationMatrix(t *testing.T) {
 	mihomoBin := resolveChainBinary(t, "MIHOMO_BIN", defaultMihomoChainBin, "mihomo")
 	tmpDir := t.TempDir()
 
-	// Valid 32-byte X25519 Reality public key (base64url raw) and 16-byte SS2022 PSK (base64).
+	// Valid 32-byte X25519 Reality public key (base64url raw) and 16B/32B SS2022 PSKs (base64).
 	realityPubKey := base64.RawURLEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 	ss2022Key := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	ss2022Key256 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
 	const validSHA256Hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 	t.Run("Xray_SupportedMatrix_xray_run_test", func(t *testing.T) {
@@ -151,6 +152,10 @@ func TestChainOutboundBinaryValidationMatrix(t *testing.T) {
 				uri:  makeTestSSURI("2022-blake3-aes-128-gcm", ss2022Key, "exit.example.com:8389", "", "SS-2022"),
 			},
 			{
+				name: "shadowsocks-2022-256",
+				uri:  makeTestSSURI("2022-blake3-aes-256-gcm", ss2022Key256, "exit.example.com:8390", "", "SS-2022-256"),
+			},
+			{
 				name: "socks5-auth",
 				uri:  "socks5://user1:pass1@exit.example.com:1080#S5-Auth",
 			},
@@ -180,6 +185,10 @@ func TestChainOutboundBinaryValidationMatrix(t *testing.T) {
 				require.NoError(t, json.Unmarshal(outJSON, &renderedMap))
 				require.Equal(t, "AsIs", renderedMap["targetStrategy"], "rendered outbound must use Xray 26+ targetStrategy=AsIs")
 				require.NotContains(t, renderedMap, "domainStrategy", "rendered outbound must not emit ignored top-level domainStrategy")
+				renderedSettings, ok := renderedMap["settings"].(map[string]any)
+				require.True(t, ok, "rendered outbound must contain flat settings object")
+				require.NotContains(t, renderedSettings, "vnext", "rendered outbound must not emit removed settings.vnext")
+				require.NotContains(t, renderedSettings, "servers", "rendered outbound must not emit removed settings.servers")
 
 				cfgDoc := map[string]any{
 					"log":      map[string]any{"loglevel": "warning"},
@@ -258,12 +267,14 @@ func TestChainOutboundBinaryValidationMatrix(t *testing.T) {
 			})
 		}
 
-		// Confirm real Xray 26.2.6 binary itself rejects raw configs using those removed fields.
+		// Confirm real Xray 26+ binary itself rejects raw configs using those removed fields
+		// (using flat settings so Xray 26.12.22+ evaluates the transport/security errors rather
+		// than rejecting legacy settings.vnext first).
 		rawInvalid := map[string]string{
-			"raw-allowInsecure": `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"exit.example.com","port":443,"users":[{"id":"11111111-1111-4111-8111-111111111111","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"allowInsecure":true}}}]}`,
-			"raw-network-http":  `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"exit.example.com","port":443,"users":[{"id":"11111111-1111-4111-8111-111111111111","encryption":"none"}]}]},"streamSettings":{"network":"http","security":"tls","httpSettings":{"path":"/h2"}}}]}`,
-			"raw-security-xtls": `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"exit.example.com","port":443,"users":[{"id":"11111111-1111-4111-8111-111111111111","encryption":"none"}]}]},"streamSettings":{"network":"tcp","security":"xtls"}}]}`,
-			"raw-legacy-flow":   `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"vnext":[{"address":"exit.example.com","port":443,"users":[{"id":"11111111-1111-4111-8111-111111111111","encryption":"none","flow":"xtls-rprx-direct"}]}]},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
+			"raw-allowInsecure": `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"address":"exit.example.com","port":443,"id":"11111111-1111-4111-8111-111111111111","encryption":"none"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"allowInsecure":true}}}]}`,
+			"raw-network-http":  `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"address":"exit.example.com","port":443,"id":"11111111-1111-4111-8111-111111111111","encryption":"none"},"streamSettings":{"network":"http","security":"tls","httpSettings":{"path":"/h2"}}}]}`,
+			"raw-security-xtls": `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"address":"exit.example.com","port":443,"id":"11111111-1111-4111-8111-111111111111","encryption":"none"},"streamSettings":{"network":"tcp","security":"xtls"}}]}`,
+			"raw-legacy-flow":   `{"outbounds":[{"tag":"o","protocol":"vless","settings":{"address":"exit.example.com","port":443,"id":"11111111-1111-4111-8111-111111111111","encryption":"none","flow":"xtls-rprx-direct"},"streamSettings":{"network":"tcp","security":"tls"}}]}`,
 		}
 		for name, body := range rawInvalid {
 			t.Run("binary-rejects-"+name, func(t *testing.T) {

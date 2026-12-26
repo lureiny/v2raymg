@@ -378,46 +378,46 @@ func buildClientOutbound(tc fastAddCase, serverPort int, extra map[string]any, c
 		"protocol": tc.Protocol,
 	}
 
-	// Protocol-specific settings
+	// Protocol-specific settings (Xray 26+ flat outbound format)
 	switch tc.Protocol {
 	case "vless":
 		uuid := extractUUID(extra)
 		flow := extractFlow(extra)
-		user := map[string]any{"id": uuid, "encryption": "none"}
+		settings := map[string]any{
+			"address":    "127.0.0.1",
+			"port":       serverPort,
+			"id":         uuid,
+			"encryption": "none",
+		}
 		if flow != "" {
-			user["flow"] = flow
+			settings["flow"] = flow
 		}
-		outbound["settings"] = map[string]any{
-			"vnext": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort,
-				"users": []map[string]any{user},
-			}},
-		}
+		outbound["settings"] = settings
 
 	case "vmess":
 		uuid := extractUUID(extra)
 		outbound["settings"] = map[string]any{
-			"vnext": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort,
-				"users": []map[string]any{{"id": uuid, "security": "auto", "alterId": 0}},
-			}},
+			"address":  "127.0.0.1",
+			"port":     serverPort,
+			"id":       uuid,
+			"security": "auto",
 		}
 
 	case "trojan":
 		password := extractPassword(extra)
 		outbound["settings"] = map[string]any{
-			"servers": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort, "password": password,
-			}},
+			"address":  "127.0.0.1",
+			"port":     serverPort,
+			"password": password,
 		}
 
 	case "shadowsocks":
 		method, password := extractSSCredentials(extra)
 		outbound["settings"] = map[string]any{
-			"servers": []map[string]any{{
-				"address": "127.0.0.1", "port": serverPort,
-				"method": method, "password": password,
-			}},
+			"address":  "127.0.0.1",
+			"port":     serverPort,
+			"method":   method,
+			"password": password,
 		}
 	}
 

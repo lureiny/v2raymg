@@ -578,12 +578,10 @@ func spawnXraySSClient(t *testing.T, dir, xrayBin, subURI string) string {
     "tag": "ss-out",
     "protocol": "shadowsocks",
     "settings": {
-      "servers": [{
-        "address": %q,
-        "port": %d,
-        "method": %q,
-        "password": %q
-      }]
+      "address": %q,
+      "port": %d,
+      "method": %q,
+      "password": %q
     }
   }]
 }`, socksPort, ss.Host, ss.Port, ss.Method, ss.Password)

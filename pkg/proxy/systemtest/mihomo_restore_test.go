@@ -158,14 +158,10 @@ func runRestoreHandshake(
 		"outbounds": []map[string]any{{
 			"tag": "proxy", "protocol": "vmess",
 			"settings": map[string]any{
-				"vnext": []map[string]any{{
-					"address": "127.0.0.1", "port": forwardPort,
-					"users": []map[string]any{{
-						"id":       uuidStr,
-						"security": "auto",
-						"alterId":  0,
-					}},
-				}},
+				"address":  "127.0.0.1",
+				"port":     forwardPort,
+				"id":       uuidStr,
+				"security": "auto",
 			},
 		}},
 	}

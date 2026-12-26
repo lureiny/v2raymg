@@ -9,8 +9,10 @@ import (
 )
 
 // RenderXrayOutbound renders a single Xray outbound JSON object (ready for
-// wrapping in `{"outbounds":[...]}` when fed to `xray api ado`) with
-// `targetStrategy: "AsIs"` so DDNS hostnames are not pinned or leaked locally.
+// wrapping in `{"outbounds":[...]}` when fed to `xray api ado`) using Xray 26+
+// flat `settings` (no legacy `vnext`/`servers` arrays, removed in Xray 26.12.22+
+// and accepted by Xray 26.2.6+) and `targetStrategy: "AsIs"` so DDNS hostnames
+// are not pinned or leaked locally.
 //
 // Returns a descriptive error suggesting `mihomo` for protocols Xray does not
 // support natively (hysteria2, tuic, anytls, snell), Shadowsocks SIP003 plugins, or
@@ -44,7 +46,9 @@ func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) 
 		if enc == "" {
 			enc = "none"
 		}
-		user := map[string]any{
+		settings = map[string]any{
+			"address":    spec.Host,
+			"port":       int(spec.Port),
 			"id":         spec.UUID,
 			"encryption": enc,
 		}
@@ -52,16 +56,7 @@ func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) 
 			if isRemovedXrayLegacyXTLSFlow(spec.Flow) {
 				return nil, fmt.Errorf("xray 26+ removed legacy xtls flow %q; use xtls-rprx-vision or use mihomo container instead", spec.Flow)
 			}
-			user["flow"] = spec.Flow
-		}
-		settings = map[string]any{
-			"vnext": []map[string]any{
-				{
-					"address": spec.Host,
-					"port":    int(spec.Port),
-					"users":   []map[string]any{user},
-				},
-			},
+			settings["flow"] = spec.Flow
 		}
 		includeStream = true
 
@@ -75,19 +70,10 @@ func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) 
 			cipher = "auto"
 		}
 		settings = map[string]any{
-			"vnext": []map[string]any{
-				{
-					"address": spec.Host,
-					"port":    int(spec.Port),
-					"users": []map[string]any{
-						{
-							"id":       spec.UUID,
-							"security": cipher,
-							"alterId":  spec.AlterID,
-						},
-					},
-				},
-			},
+			"address":  spec.Host,
+			"port":     int(spec.Port),
+			"id":       spec.UUID,
+			"security": cipher,
 		}
 		includeStream = true
 
@@ -97,13 +83,9 @@ func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) 
 		}
 		protocol = "trojan"
 		settings = map[string]any{
-			"servers": []map[string]any{
-				{
-					"address":  spec.Host,
-					"port":     int(spec.Port),
-					"password": spec.Password,
-				},
-			},
+			"address":  spec.Host,
+			"port":     int(spec.Port),
+			"password": spec.Password,
 		}
 		includeStream = true
 
@@ -119,50 +101,32 @@ func RenderXrayOutbound(outboundTag string, spec *OutboundSpec) ([]byte, error) 
 		}
 		protocol = "shadowsocks"
 		settings = map[string]any{
-			"servers": []map[string]any{
-				{
-					"address":  spec.Host,
-					"port":     int(spec.Port),
-					"method":   spec.Method,
-					"password": spec.Password,
-				},
-			},
+			"address":  spec.Host,
+			"port":     int(spec.Port),
+			"method":   spec.Method,
+			"password": spec.Password,
 		}
 
 	case contracts.ProtocolSOCKS5:
 		protocol = "socks"
-		srv := map[string]any{
+		settings = map[string]any{
 			"address": spec.Host,
 			"port":    int(spec.Port),
 		}
 		if spec.Username != "" || spec.Password != "" {
-			srv["users"] = []map[string]any{
-				{
-					"user": spec.Username,
-					"pass": spec.Password,
-				},
-			}
-		}
-		settings = map[string]any{
-			"servers": []map[string]any{srv},
+			settings["user"] = spec.Username
+			settings["pass"] = spec.Password
 		}
 
 	case contracts.ProtocolHTTP:
 		protocol = "http"
-		srv := map[string]any{
+		settings = map[string]any{
 			"address": spec.Host,
 			"port":    int(spec.Port),
 		}
 		if spec.Username != "" || spec.Password != "" {
-			srv["users"] = []map[string]any{
-				{
-					"user": spec.Username,
-					"pass": spec.Password,
-				},
-			}
-		}
-		settings = map[string]any{
-			"servers": []map[string]any{srv},
+			settings["user"] = spec.Username
+			settings["pass"] = spec.Password
 		}
 		if spec.TLS || strings.EqualFold(spec.Security, "tls") || strings.EqualFold(spec.Security, "xtls") {
 			includeStream = true
