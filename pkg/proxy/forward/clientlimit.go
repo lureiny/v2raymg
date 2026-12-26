@@ -118,6 +118,17 @@ func (l *remoteIPClientLimiter) IsEnabled() bool {
 	return l.config.MaxClients > 0
 }
 
+// DrainTimeout returns the configured single-direction drain duration when
+// client limiting is enabled (MaxClients > 0), or 0 when disabled.
+func (l *remoteIPClientLimiter) DrainTimeout() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.config.MaxClients <= 0 {
+		return 0
+	}
+	return time.Duration(l.config.SingleDirectionDrainSec) * time.Second
+}
+
 // Acquire attempts to acquire a connection for the given remote IP.
 // Increments pending count to reserve the slot during dial.
 func (l *remoteIPClientLimiter) Acquire(remoteIP string) bool {

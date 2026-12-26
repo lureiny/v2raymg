@@ -35,6 +35,13 @@ forward:
   # 未设置时按 dual 处理;单条转发规则可通过 listen_addr / listen_stack 覆盖。
   # 注意 key 必须带下划线(loader 按结构体 yaml tag 解析)。
   listen_stack: dual
+  # TCP 转发连接超时回收参数(秒,0 表示使用默认值 30s,独立于 max_clients 生效):
+  # tcp_half_close_timeout_sec: 单方向正常 EOF 后,另一方向无实际写入进展的回收等待时间。
+  # tcp_write_timeout_sec: 单次 TCP Write 无进展阻塞超时时间(防止对端停收导致 Send-Q 堆积)。
+  # tcp_user_timeout_sec: Linux TCP_USER_TIMEOUT 与联动 KeepAlive 参数(防止未确认数据悬挂约 15 分钟)。
+  tcp_half_close_timeout_sec: 30
+  tcp_write_timeout_sec: 30
+  tcp_user_timeout_sec: 30
 
 cert_mgmt:
   email: ""

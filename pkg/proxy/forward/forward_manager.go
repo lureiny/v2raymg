@@ -66,6 +66,9 @@ func NewForwardManager(opts ...ForwardManagerOption) (*DefaultForwardManager, er
 		userClientLimiters:     make(map[string]ClientLimiter),
 		userClientLimitConfigs: make(map[string]ClientLimitConfig),
 		defaultListenStack:     ListenStackDual,
+		tcpHalfCloseTimeout:    DefaultTCPHalfCloseTimeout,
+		tcpWriteTimeout:        DefaultTCPWriteTimeout,
+		tcpUserTimeout:         DefaultTCPUserTimeout,
 	}
 
 	// Apply options
@@ -110,7 +113,17 @@ type DefaultForwardManager struct {
 	userClientLimitConfigs map[string]ClientLimitConfig     // key = username, stored config (may have no active limiter)
 	// defaultListenStack is the fallback IP stack for wildcard listeners when a
 	// rule does not set ForwardRule.ListenStack: "dual" (default), "ipv4", or "ipv6".
-	defaultListenStack string
+	defaultListenStack  string
+	tcpHalfCloseTimeout time.Duration
+	tcpWriteTimeout     time.Duration
+	tcpUserTimeout      time.Duration
+}
+
+func resolveTCPTimeout(sec int, fallback time.Duration) time.Duration {
+	if sec <= 0 {
+		return fallback
+	}
+	return time.Duration(sec) * time.Second
 }
 
 // NewDefaultForwardManager creates a new ForwardManager with the given port allocator config.
@@ -147,6 +160,9 @@ func NewDefaultForwardManager(allocCfg PortAllocatorConfig) (*DefaultForwardMana
 		userClientLimiters:     make(map[string]ClientLimiter),
 		userClientLimitConfigs: make(map[string]ClientLimitConfig),
 		defaultListenStack:     listenStack,
+		tcpHalfCloseTimeout:    resolveTCPTimeout(allocCfg.TCPHalfCloseTimeoutSec, DefaultTCPHalfCloseTimeout),
+		tcpWriteTimeout:        resolveTCPTimeout(allocCfg.TCPWriteTimeoutSec, DefaultTCPWriteTimeout),
+		tcpUserTimeout:         resolveTCPTimeout(allocCfg.TCPUserTimeoutSec, DefaultTCPUserTimeout),
 	}, nil
 }
 
@@ -342,14 +358,17 @@ func (m *DefaultForwardManager) AddRule(rule ForwardRule) (*ForwardRule, error) 
 			})
 		default:
 			return NewTCPRelay(TCPRelayConfig{
-				ListenAddr:    ep.address,
-				Family:        ep.family,
-				TargetAddr:    rule.TargetAddr,
-				Counter:       counter,
-				LimiterUp:     limiterUp,
-				LimiterDown:   limiterDown,
-				MaxConns:      rule.MaxConnections,
-				ClientLimiter: clientLimiter,
+				ListenAddr:       ep.address,
+				Family:           ep.family,
+				TargetAddr:       rule.TargetAddr,
+				Counter:          counter,
+				LimiterUp:        limiterUp,
+				LimiterDown:      limiterDown,
+				MaxConns:         rule.MaxConnections,
+				ClientLimiter:    clientLimiter,
+				HalfCloseTimeout: m.tcpHalfCloseTimeout,
+				WriteTimeout:     m.tcpWriteTimeout,
+				TCPUserTimeout:   m.tcpUserTimeout,
 			})
 		}
 	}

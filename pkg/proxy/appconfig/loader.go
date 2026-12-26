@@ -328,6 +328,18 @@ func Validate(cfg *AppConfig) error {
 		return fmt.Errorf("appconfig: forward.listen_stack %q is invalid; valid values are %q, %q, %q",
 			cfg.Forward.ListenStack, forward.ListenStackDual, forward.ListenStackIPv4, forward.ListenStackIPv6)
 	}
+	if cfg.Forward.TCPHalfCloseTimeoutSec < 0 {
+		return fmt.Errorf("appconfig: forward.tcp_half_close_timeout_sec (%d) must be >= 0",
+			cfg.Forward.TCPHalfCloseTimeoutSec)
+	}
+	if cfg.Forward.TCPWriteTimeoutSec < 0 {
+		return fmt.Errorf("appconfig: forward.tcp_write_timeout_sec (%d) must be >= 0",
+			cfg.Forward.TCPWriteTimeoutSec)
+	}
+	if cfg.Forward.TCPUserTimeoutSec < 0 {
+		return fmt.Errorf("appconfig: forward.tcp_user_timeout_sec (%d) must be >= 0",
+			cfg.Forward.TCPUserTimeoutSec)
+	}
 
 	if cfg.CertMgmt.Email != "" && !strings.Contains(cfg.CertMgmt.Email, "@") {
 		return fmt.Errorf("appconfig: cert_mgmt.email %q is not a valid email address", cfg.CertMgmt.Email)

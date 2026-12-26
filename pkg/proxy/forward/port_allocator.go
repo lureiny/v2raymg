@@ -46,13 +46,13 @@ func (pa *PortAllocator) bookkeepingFloor() uint32 {
 // PortAllocator manages a pool of ports within a specified range.
 // It is goroutine-safe.
 type PortAllocator struct {
-	mu            sync.Mutex
-	minPort       uint32
-	maxPort       uint32
-	allocated     map[uint32]bool // ports currently allocated
-	reserved      map[uint32]bool // ports reserved (e.g. used by containers)
-	nextHint      uint32          // next port to try (round-robin hint)
-	useRandom     bool            // use random allocation instead of round-robin
+	mu        sync.Mutex
+	minPort   uint32
+	maxPort   uint32
+	allocated map[uint32]bool // ports currently allocated
+	reserved  map[uint32]bool // ports reserved (e.g. used by containers)
+	nextHint  uint32          // next port to try (round-robin hint)
+	useRandom bool            // use random allocation instead of round-robin
 }
 
 // PortAllocatorConfig configures a PortAllocator.
@@ -72,6 +72,15 @@ type PortAllocatorConfig struct {
 	// allocator itself ignores it. Individual rules override via
 	// ForwardRule.ListenStack.
 	ListenStack string `yaml:"listen_stack" json:"listen_stack"`
+	// TCPHalfCloseTimeoutSec is the per-connection idle grace period (seconds)
+	// after one TCP direction closes cleanly. 0 uses DefaultTCPHalfCloseTimeout (30s).
+	TCPHalfCloseTimeoutSec int `yaml:"tcp_half_close_timeout_sec" json:"tcp_half_close_timeout_sec"`
+	// TCPWriteTimeoutSec bounds how long a single TCP relay Write may stall
+	// without progress (seconds). 0 uses DefaultTCPWriteTimeout (30s).
+	TCPWriteTimeoutSec int `yaml:"tcp_write_timeout_sec" json:"tcp_write_timeout_sec"`
+	// TCPUserTimeoutSec sets Linux TCP_USER_TIMEOUT (seconds) and coordinated
+	// TCP keepalive parameters on TCP relay sockets. 0 uses DefaultTCPUserTimeout (30s).
+	TCPUserTimeoutSec int `yaml:"tcp_user_timeout_sec" json:"tcp_user_timeout_sec"`
 }
 
 // NewPortAllocator creates a new PortAllocator.

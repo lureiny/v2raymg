@@ -366,6 +366,66 @@ containers:
 	assert.Equal(t, uint32(50000), cfg.Forward.MaxPort)
 }
 
+func TestLoadFromFile_ForwardTCPTimeoutsAndValidation(t *testing.T) {
+	t.Run("parses_positive_values", func(t *testing.T) {
+		content := `
+forward:
+  min_port: 10000
+  max_port: 20000
+  tcp_half_close_timeout_sec: 15
+  tcp_write_timeout_sec: 20
+  tcp_user_timeout_sec: 25
+containers:
+  containers:
+    - type: xray
+      enabled: true
+`
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+		cfg, err := LoadFromFile(path)
+		require.NoError(t, err)
+		require.NoError(t, Validate(cfg))
+		assert.Equal(t, 15, cfg.Forward.TCPHalfCloseTimeoutSec)
+		assert.Equal(t, 20, cfg.Forward.TCPWriteTimeoutSec)
+		assert.Equal(t, 25, cfg.Forward.TCPUserTimeoutSec)
+	})
+
+	cases := []struct {
+		name   string
+		mutate func(*AppConfig)
+	}{
+		{
+			name:   "negative_half_close_timeout",
+			mutate: func(c *AppConfig) { c.Forward.TCPHalfCloseTimeoutSec = -1 },
+		},
+		{
+			name:   "negative_write_timeout",
+			mutate: func(c *AppConfig) { c.Forward.TCPWriteTimeoutSec = -1 },
+		},
+		{
+			name:   "negative_user_timeout",
+			mutate: func(c *AppConfig) { c.Forward.TCPUserTimeoutSec = -1 },
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &AppConfig{}
+			cfg.NodeType = "end"
+			cfg.Store.DSN = "/tmp/test.db"
+			cfg.Forward.MinPort = 10000
+			cfg.Forward.MaxPort = 60000
+			cfg.Containers.Containers = makeContainers(1)
+			tc.mutate(cfg)
+
+			err := Validate(cfg)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "must be >= 0")
+		})
+	}
+}
+
 func TestLoadFromFileWithValidate_Valid(t *testing.T) {
 	content := `
 end_node:

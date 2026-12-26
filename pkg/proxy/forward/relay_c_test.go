@@ -5,6 +5,7 @@ import (
 	"io"
 	"net"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -105,10 +106,10 @@ func TestRelay_DrainReclaimsIdleHalfOpen(t *testing.T) {
 	_, _ = c.Write([]byte("hi"))
 	_ = c.(*net.TCPConn).CloseWrite()
 
-	// Read should hit EOF (connection reclaimed) well within a few drainSec.
+	// Read should hit EOF or RST (connection reclaimed) well within a few drainSec.
 	_ = c.SetReadDeadline(time.Now().Add(4 * time.Second))
 	_, err = io.ReadAll(c)
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, syscall.ECONNRESET) {
 		// A read deadline error means the idle half-open was NOT reclaimed.
 		t.Fatalf("idle half-open not reclaimed within deadline: %v", err)
 	}

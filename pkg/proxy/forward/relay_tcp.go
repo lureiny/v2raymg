@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -17,18 +18,108 @@ import (
 const (
 	defaultDialTimeout = 5 * time.Second
 	defaultBufferSize  = 32 * 1024 // 32 KB copy buffer
+
+	// DefaultTCPHalfCloseTimeout is the per-connection idle grace period after
+	// one direction finishes cleanly (EOF). It applies independently of
+	// max_clients and independent of other connections sharing the same IP.
+	DefaultTCPHalfCloseTimeout = 30 * time.Second
+	// DefaultTCPWriteTimeout bounds how long a single Write call may stay
+	// stalled without making forward progress (e.g. peer stopped reading/ACKing).
+	DefaultTCPWriteTimeout = 30 * time.Second
+	// DefaultTCPUserTimeout sets Linux TCP_USER_TIMEOUT so sockets with
+	// unacknowledged data or zero-window stalls fail promptly instead of
+	// hanging for ~15 minutes (tcp_retries2=15).
+	DefaultTCPUserTimeout = 30 * time.Second
 )
 
+// keepAliveConfigForUserTimeout derives TCP keepalive parameters coordinated
+// with TCP_USER_TIMEOUT so Linux tcp_keepalive_timer does not tear down healthy
+// idle connections after a single lost keepalive probe.
+//
+// For userTimeout >= 6s, Idle + Interval*Count == userTimeout (rounded down to
+// whole seconds, Count=3), e.g. 30s -> Idle=15s, Interval=5s, Count=3.
+func keepAliveConfigForUserTimeout(userTimeout time.Duration) net.KeepAliveConfig {
+	if userTimeout <= 0 {
+		userTimeout = DefaultTCPUserTimeout
+	}
+	if userTimeout < 6*time.Second {
+		return net.KeepAliveConfig{
+			Enable:   true,
+			Idle:     time.Second,
+			Interval: time.Second,
+			Count:    2,
+		}
+	}
+	totalSec := userTimeout.Truncate(time.Second)
+	const count = 3
+	interval := ((totalSec - totalSec/2) / time.Duration(count)).Truncate(time.Second)
+	if interval < time.Second {
+		interval = time.Second
+	}
+	idle := totalSec - interval*time.Duration(count)
+	if idle < time.Second {
+		idle = time.Second
+	}
+	return net.KeepAliveConfig{
+		Enable:   true,
+		Idle:     idle,
+		Interval: interval,
+		Count:    count,
+	}
+}
+
+func configureTCPConn(conn net.Conn, userTimeout time.Duration) {
+	tc, ok := conn.(*net.TCPConn)
+	if !ok {
+		return
+	}
+	if userTimeout <= 0 {
+		userTimeout = DefaultTCPUserTimeout
+	}
+	if err := tc.SetKeepAliveConfig(keepAliveConfigForUserTimeout(userTimeout)); err != nil {
+		log.Debug("[TCPRelay] failed to configure TCP keepalive", "err", err)
+	}
+	if err := setTCPUserTimeout(tc, userTimeout); err != nil {
+		log.Debug("[TCPRelay] failed to configure TCP_USER_TIMEOUT", "err", err)
+	}
+}
+
+func abortTCPConn(conn net.Conn) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetLinger(0)
+	}
+	_ = conn.Close()
+}
+
+func isTimeoutOrStallErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, syscall.ETIMEDOUT) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+type copyResult struct {
+	err error
+}
+
 // TCPRelay listens on a local TCP port and forwards connections to a target address.
-// It supports traffic counting, rate limiting, and connection limits.
+// It supports traffic counting, rate limiting, connection limits, and
+// per-connection half-close / stalled-write reclamation.
 //
 // Data path:
 // - client -> relay(upload) -> target
 // - target -> relay(download) -> client
 //
 // Shutdown model:
-// - Stop() cancels context, closes listener, and waits for all active connection goroutines.
-// - Each connection half-close signals peer direction to drain gracefully where possible.
+//   - Stop() cancels context, closes listener, and waits for all active connection goroutines.
+//   - Each connection half-close signals the peer direction to drain with an independent
+//     per-connection progress timer, regardless of max_clients.
+//   - Timed-out or stalled connections are aborted with SO_LINGER(0) so queued
+//     kernel buffers are released immediately instead of lingering as orphans.
 type TCPRelay struct {
 	listenAddr string
 	targetAddr string
@@ -43,6 +134,10 @@ type TCPRelay struct {
 
 	clientLimiter ClientLimiter // remote IP based client limiter
 
+	halfCloseTimeout time.Duration
+	writeTimeout     time.Duration
+	tcpUserTimeout   time.Duration
+
 	listener net.Listener
 	ctx      context.Context
 	cancel   context.CancelFunc
@@ -51,31 +146,64 @@ type TCPRelay struct {
 
 // TCPRelayConfig configures a TCPRelay.
 type TCPRelayConfig struct {
-	ListenAddr    string
-	Family        string // address-family network suffix: "" (tcp) | "4" (tcp4) | "6" (tcp6)
-	TargetAddr    string
-	Counter       *TrafficCounter
-	LimiterUp     Limiter       // nil = no limit
-	LimiterDown   Limiter       // nil = no limit
-	MaxConns      int           // 0 = unlimited
-	ClientLimiter ClientLimiter // nil = no client-level limit
+	ListenAddr       string
+	Family           string // address-family network suffix: "" (tcp) | "4" (tcp4) | "6" (tcp6)
+	TargetAddr       string
+	Counter          *TrafficCounter
+	LimiterUp        Limiter       // nil = no limit
+	LimiterDown      Limiter       // nil = no limit
+	MaxConns         int           // 0 = unlimited
+	ClientLimiter    ClientLimiter // nil = no client-level limit
+	HalfCloseTimeout time.Duration // <= 0 uses DefaultTCPHalfCloseTimeout
+	WriteTimeout     time.Duration // <= 0 uses DefaultTCPWriteTimeout
+	TCPUserTimeout   time.Duration // <= 0 uses DefaultTCPUserTimeout
 }
 
 // NewTCPRelay creates a new TCPRelay but does not start listening.
 func NewTCPRelay(cfg TCPRelayConfig) *TCPRelay {
+	halfCloseTimeout := cfg.HalfCloseTimeout
+	if halfCloseTimeout <= 0 {
+		halfCloseTimeout = DefaultTCPHalfCloseTimeout
+	}
+	writeTimeout := cfg.WriteTimeout
+	if writeTimeout <= 0 {
+		writeTimeout = DefaultTCPWriteTimeout
+	}
+	tcpUserTimeout := cfg.TCPUserTimeout
+	if tcpUserTimeout <= 0 {
+		tcpUserTimeout = DefaultTCPUserTimeout
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &TCPRelay{
-		listenAddr:    cfg.ListenAddr,
-		family:        cfg.Family,
-		targetAddr:    cfg.TargetAddr,
-		counter:       cfg.Counter,
-		limiterUp:     cfg.LimiterUp,
-		limiterDown:   cfg.LimiterDown,
-		maxConns:      cfg.MaxConns,
-		clientLimiter: cfg.ClientLimiter,
-		ctx:           ctx,
-		cancel:        cancel,
+		listenAddr:       cfg.ListenAddr,
+		family:           cfg.Family,
+		targetAddr:       cfg.TargetAddr,
+		counter:          cfg.Counter,
+		limiterUp:        cfg.LimiterUp,
+		limiterDown:      cfg.LimiterDown,
+		maxConns:         cfg.MaxConns,
+		clientLimiter:    cfg.ClientLimiter,
+		halfCloseTimeout: halfCloseTimeout,
+		writeTimeout:     writeTimeout,
+		tcpUserTimeout:   tcpUserTimeout,
+		ctx:              ctx,
+		cancel:           cancel,
 	}
+}
+
+func (r *TCPRelay) effectiveHalfCloseTimeout() time.Duration {
+	timeout := r.halfCloseTimeout
+	if timeout <= 0 {
+		timeout = DefaultTCPHalfCloseTimeout
+	}
+	if r.clientLimitEnabled() {
+		if p, ok := r.clientLimiter.(interface{ DrainTimeout() time.Duration }); ok {
+			if d := p.DrainTimeout(); d > 0 && d < timeout {
+				timeout = d
+			}
+		}
+	}
+	return timeout
 }
 
 // isTemporaryAcceptErr reports whether an Accept error is transient and should
@@ -221,7 +349,11 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 
 	// Dial target FIRST - before incrementing any counters
 	// This ensures +1 only happens after connection is fully established
-	targetConn, err := net.DialTimeout("tcp", r.targetAddr, defaultDialTimeout)
+	dialer := net.Dialer{
+		Timeout:         defaultDialTimeout,
+		KeepAliveConfig: keepAliveConfigForUserTimeout(r.tcpUserTimeout),
+	}
+	targetConn, err := dialer.DialContext(r.ctx, "tcp", r.targetAddr)
 	if err != nil {
 		// Dial failed - cancel the pending acquire to clean up the slot
 		if r.clientLimiter != nil && remoteIP != "" {
@@ -231,6 +363,9 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 		return
 	}
 	defer targetConn.Close()
+
+	configureTCPConn(clientConn, r.tcpUserTimeout)
+	configureTCPConn(targetConn, r.tcpUserTimeout)
 
 	// Connection established - now increment counters
 	atomic.AddInt64(&r.activeConns, 1)
@@ -258,141 +393,132 @@ func (r *TCPRelay) handleConn(clientConn net.Conn, remoteIP string) {
 		})
 	}
 
-	// Track single-direction drain state. The deadline itself lives in the
-	// client limiter's drainEnd map, which RecordActivity renews on every read,
-	// so we query IsDrainExpired live each tick instead of freezing a snapshot.
-	var drainActive bool
-	drainMu := sync.Mutex{}
-
-	// Activity tracker for drain reset - called on each real read/write
-	recordActivity := func() {
-		if r.clientLimiter != nil && remoteIP != "" {
-			r.clientLimiter.RecordActivity(remoteIP)
-		}
+	// Track per-connection forward write progress (independent of max_clients
+	// and independent of other connections sharing the same remote IP).
+	var lastProgressNano atomic.Int64
+	lastProgressNano.Store(time.Now().UnixNano())
+	recordProgress := func() {
+		lastProgressNano.Store(time.Now().UnixNano())
 	}
 
-	// Bidirectional copy with counting
 	var copyWg sync.WaitGroup
 	copyWg.Add(2)
 
-	// Channel to signal copy completion
-	uploadDone := make(chan struct{}, 1)
-	downloadDone := make(chan struct{}, 1)
+	uploadDone := make(chan copyResult, 1)
+	downloadDone := make(chan copyResult, 1)
 
 	// Client → Target (upload)
 	go func() {
 		defer copyWg.Done()
-		// Pass recordActivity callback - called on each Read to reset drain deadline
-		r.copyWithCount(targetConn, clientConn, true, recordActivity)
-
-		// Signal direction end and start drain only when client limit is enabled.
-		drainMu.Lock()
-		if r.clientLimitEnabled() && remoteIP != "" {
-			r.clientLimiter.OnSingleDirectionEnd(remoteIP) // seeds drainEnd; renewed by RecordActivity
-			drainActive = true
+		err := r.copyWithCount(targetConn, clientConn, true, recordProgress)
+		if err == nil {
+			if tc, ok := targetConn.(*net.TCPConn); ok {
+				_ = tc.CloseWrite()
+			}
 		}
-		drainMu.Unlock()
-
-		uploadDone <- struct{}{}
-
-		// Signal the other direction to stop
-		if tc, ok := targetConn.(*net.TCPConn); ok {
-			tc.CloseWrite()
-		}
+		uploadDone <- copyResult{err: err}
 	}()
 
 	// Target → Client (download)
 	go func() {
 		defer copyWg.Done()
-		// Pass recordActivity callback - called on each Read to reset drain deadline
-		r.copyWithCount(clientConn, targetConn, false, recordActivity)
-
-		// Signal direction end and start drain only when client limit is enabled.
-		drainMu.Lock()
-		if r.clientLimitEnabled() && remoteIP != "" {
-			r.clientLimiter.OnSingleDirectionEnd(remoteIP) // seeds drainEnd; renewed by RecordActivity
-			drainActive = true
+		err := r.copyWithCount(clientConn, targetConn, false, recordProgress)
+		if err == nil {
+			if tc, ok := clientConn.(*net.TCPConn); ok {
+				_ = tc.CloseWrite()
+			}
 		}
-		drainMu.Unlock()
-
-		downloadDone <- struct{}{}
-
-		if tc, ok := clientConn.(*net.TCPConn); ok {
-			tc.CloseWrite()
-		}
+		downloadDone <- copyResult{err: err}
 	}()
 
-	// Wait for both directions or context cancel or drain timeout
-	idleTick := time.NewTicker(100 * time.Millisecond)
-	defer idleTick.Stop()
+	var (
+		drainTimer *time.Timer
+		drainCh    <-chan time.Time
+	)
+	stopDrainTimer := func() {
+		if drainTimer != nil {
+			if !drainTimer.Stop() {
+				select {
+				case <-drainTimer.C:
+				default:
+				}
+			}
+			drainTimer = nil
+			drainCh = nil
+		}
+	}
+	defer stopDrainTimer()
 
-	// Track completion state
+	armDrainTimer := func(d time.Duration) {
+		if d <= 0 {
+			d = DefaultTCPHalfCloseTimeout
+		}
+		stopDrainTimer()
+		drainTimer = time.NewTimer(d)
+		drainCh = drainTimer.C
+	}
+
+	closeGraceful := func() {
+		_ = clientConn.Close()
+		_ = targetConn.Close()
+	}
+
+	abortConns := func(reset bool) {
+		if reset {
+			abortTCPConn(clientConn)
+			abortTCPConn(targetConn)
+			return
+		}
+		closeGraceful()
+	}
+
+	onDirectionDone := func(res copyResult, otherDone bool) bool {
+		if res.err != nil {
+			abortConns(isTimeoutOrStallErr(res.err))
+			copyWg.Wait()
+			cleanup()
+			return true
+		}
+		if otherDone {
+			closeGraceful()
+			copyWg.Wait()
+			cleanup()
+			return true
+		}
+		// First direction closed cleanly: grant the reverse direction a fresh
+		// per-connection drain window renewed only by real Write progress.
+		lastProgressNano.Store(time.Now().UnixNano())
+		armDrainTimer(r.effectiveHalfCloseTimeout())
+		return false
+	}
+
 	uploadComplete := false
 	downloadComplete := false
 
 	for {
 		select {
-		case <-uploadDone:
+		case res := <-uploadDone:
 			uploadComplete = true
-			// Check drain timeout
-			drainMu.Lock()
-			if drainActive && r.clientLimitEnabled() && r.clientLimiter.IsDrainExpired(remoteIP) {
-				drainMu.Unlock()
-				// Drain expired, force close
-				clientConn.Close()
-				targetConn.Close()
-				if !downloadComplete {
-					<-downloadDone
-				}
-				cleanup()
+			if onDirectionDone(res, downloadComplete) {
 				return
 			}
-			drainMu.Unlock()
-			// If both directions complete, exit normally
-			if downloadComplete {
-				clientConn.Close()
-				targetConn.Close()
-				cleanup()
-				return
-			}
-		case <-downloadDone:
+		case res := <-downloadDone:
 			downloadComplete = true
-			// Check drain timeout
-			drainMu.Lock()
-			if drainActive && r.clientLimitEnabled() && r.clientLimiter.IsDrainExpired(remoteIP) {
-				drainMu.Unlock()
-				// Drain expired, force close
-				clientConn.Close()
-				targetConn.Close()
-				if !uploadComplete {
-					<-uploadDone
-				}
-				cleanup()
+			if onDirectionDone(res, uploadComplete) {
 				return
 			}
-			drainMu.Unlock()
-			// If both directions complete, exit normally
-			if uploadComplete {
-				clientConn.Close()
-				targetConn.Close()
-				cleanup()
-				return
-			}
-		case <-idleTick.C:
-			// Check drain timeout
-			drainMu.Lock()
-			if drainActive && r.clientLimitEnabled() && r.clientLimiter.IsDrainExpired(remoteIP) {
-				drainMu.Unlock()
-				clientConn.Close()
-				targetConn.Close()
+		case <-drainCh:
+			timeout := r.effectiveHalfCloseTimeout()
+			elapsed := time.Since(time.Unix(0, lastProgressNano.Load()))
+			if elapsed >= timeout {
+				abortConns(true)
 				copyWg.Wait()
 				cleanup()
 				return
 			}
-			drainMu.Unlock()
+			armDrainTimer(timeout - elapsed)
 		case <-r.ctx.Done():
-			clientConn.Close()
-			targetConn.Close()
+			closeGraceful()
 			copyWg.Wait()
 			cleanup()
 			return
@@ -410,20 +536,11 @@ func (r *TCPRelay) clientLimitEnabled() bool {
 	return true
 }
 
-// copyWithCount copies from src to dst, counting bytes and optionally rate-limiting.
+// copyWithCount copies from src to dst, counting bytes, rate-limiting, applying
+// a rolling write deadline, and reporting real write progress (n > 0).
 // isUpload: true = client→target (upload), false = target→client (download).
-// onActivity is called on each successful read operation to reset drain deadline.
-func (r *TCPRelay) copyWithCount(dst io.Writer, src io.Reader, isUpload bool, onActivity func()) {
-	var reader io.Reader = src
-	var writer io.Writer = dst
-
-	// Wrap reader to track activity (each Read resets drain deadline)
-	if onActivity != nil {
-		reader = &activityReader{
-			Reader:     reader,
-			onActivity: onActivity,
-		}
-	}
+func (r *TCPRelay) copyWithCount(dst io.Writer, src io.Reader, isUpload bool, onProgress func()) error {
+	reader := src
 
 	if isUpload && r.limiterUp != nil {
 		reader = r.limiterUp.LimitReader(reader)
@@ -432,45 +549,65 @@ func (r *TCPRelay) copyWithCount(dst io.Writer, src io.Reader, isUpload bool, on
 		reader = r.limiterDown.LimitReader(reader)
 	}
 
-	// Use a counting writer
-	cw := &countingWriter{
-		w:        writer,
-		counter:  r.counter,
-		isUpload: isUpload,
+	deadlineConn, _ := dst.(interface{ SetWriteDeadline(time.Time) error })
+	if deadlineConn != nil && r.writeTimeout > 0 {
+		defer func() {
+			_ = deadlineConn.SetWriteDeadline(time.Time{})
+		}()
+	}
+
+	refreshInterval := r.writeTimeout / 5
+	if refreshInterval <= 0 {
+		refreshInterval = r.writeTimeout
+	}
+
+	pw := &progressWriter{
+		w:               dst,
+		counter:         r.counter,
+		isUpload:        isUpload,
+		onProgress:      onProgress,
+		deadlineConn:    deadlineConn,
+		writeTimeout:    r.writeTimeout,
+		refreshInterval: refreshInterval,
 	}
 
 	buf := make([]byte, defaultBufferSize)
-	io.CopyBuffer(cw, reader, buf)
+	_, err := io.CopyBuffer(pw, reader, buf)
+	return err
 }
 
-// activityReader wraps a Reader and calls onActivity on each successful Read.
-type activityReader struct {
-	Reader     io.Reader
-	onActivity func()
+// progressWriter wraps a Writer to apply a throttled rolling write deadline,
+// record TrafficCounter bytes, and notify onProgress only when bytes are written.
+type progressWriter struct {
+	w               io.Writer
+	counter         *TrafficCounter
+	isUpload        bool
+	onProgress      func()
+	deadlineConn    interface{ SetWriteDeadline(time.Time) error }
+	writeTimeout    time.Duration
+	refreshInterval time.Duration
+	lastDeadlineSet time.Time
 }
 
-func (ar *activityReader) Read(p []byte) (int, error) {
-	n, err := ar.Reader.Read(p)
-	if n > 0 && err == nil {
-		ar.onActivity()
+func (pw *progressWriter) Write(p []byte) (int, error) {
+	if pw.deadlineConn != nil && pw.writeTimeout > 0 {
+		now := time.Now()
+		if pw.lastDeadlineSet.IsZero() || now.Sub(pw.lastDeadlineSet) >= pw.refreshInterval {
+			_ = pw.deadlineConn.SetWriteDeadline(now.Add(pw.writeTimeout))
+			pw.lastDeadlineSet = now
+		}
 	}
-	return n, err
-}
-
-// countingWriter wraps a Writer and adds byte counts to a TrafficCounter.
-type countingWriter struct {
-	w        io.Writer
-	counter  *TrafficCounter
-	isUpload bool
-}
-
-func (cw *countingWriter) Write(p []byte) (int, error) {
-	n, err := cw.w.Write(p)
-	if n > 0 && cw.counter != nil {
-		if cw.isUpload {
-			cw.counter.AddUpload(int64(n))
-		} else {
-			cw.counter.AddDownload(int64(n))
+	n, err := pw.w.Write(p)
+	if n > 0 {
+		if pw.counter != nil {
+			if pw.isUpload {
+				pw.counter.AddUpload(int64(n))
+			} else {
+				pw.counter.AddDownload(int64(n))
+			}
+		}
+		if pw.onProgress != nil {
+			pw.onProgress()
 		}
 	}
 	return n, err
